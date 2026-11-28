@@ -8,7 +8,11 @@ from dataclasses import replace
 
 from ai_news_agent.digest_request_builder import resolve_digest_request
 from ai_news_agent.models import DigestEntry
-from ai_news_agent.repositories.digest_store import DigestStore, FollowupContext
+from ai_news_agent.repositories.digest_store import (
+    DigestStore,
+    FollowupContext,
+    ResearchRecord,
+)
 from ai_news_agent.repositories.session_store import SessionStore
 from ai_news_agent.repositories.unit_of_work import SqliteUnitOfWork
 from ai_news_agent.request import DigestRequest
@@ -488,6 +492,7 @@ class SessionService:
         run_id: int | None = None,
         error_code: str | None = None,
         error_message: str | None = None,
+        research_record: ResearchRecord | None = None,
     ) -> int:
         request = self._store.get_request(session_id, request_id)
         if request is None or request.status != "active":
@@ -502,6 +507,39 @@ class SessionService:
                 content=content,
                 run_id=run_id,
             )
+            if research_record is not None:
+                if status != "succeeded" or run_id is not None:
+                    raise RuntimeError("a research record requires successful research completion")
+                persisted = uow.session_store.get_request(session_id, request_id)
+                binding = (persisted.interpretation or {}).get("research") if persisted else None
+                target = binding.get("target") if isinstance(binding, dict) else None
+                if (
+                    research_record.session_id != session_id
+                    or research_record.request_id != request_id
+                    or not isinstance(binding, dict)
+                    or not isinstance(target, dict)
+                    or research_record.digest_id != target.get("digest_id")
+                    or research_record.display_rank != target.get("display_rank")
+                    or research_record.question != binding.get("question")
+                    or research_record.subject != binding.get("subject")
+                    or research_record.continuation_of != binding.get("continuation_of")
+                ):
+                    raise RuntimeError("research record does not match its request")
+                if research_record.continuation_of is not None:
+                    prior = uow.digest_store.get_research_record(
+                        session_id, research_record.continuation_of
+                    )
+                    if (
+                        prior is None
+                        or prior.request_id == request_id
+                        or prior.digest_id != research_record.digest_id
+                        or prior.display_rank != research_record.display_rank
+                        or prior.subject != research_record.subject
+                    ):
+                        raise RuntimeError(
+                            f"invalid continuation for request {request_id}"
+                        )
+                uow.digest_store.save_research_record(research_record)
             if not uow.session_store.mark_terminal_if_active(
                 session_id,
                 request_id,
@@ -520,6 +558,12 @@ class SessionService:
                     run_id,
                 )
         return assistant_message_id
+
+    def get_research_record(
+        self, session_id: str, request_id: str
+    ) -> ResearchRecord | None:
+        """Load the investigation saved for one session request."""
+        return DigestStore(self._store.db_path).get_research_record(session_id, request_id)
 
 
 __all__ = [
