@@ -166,6 +166,8 @@ class ResearchRunResult(BaseModel):
 
     answer: ResearchAnswer | None
     evidence: list[ResearchObservation] = Field(default_factory=list)
+    #: Evidence actually rendered in the model call that produced the outcome.
+    admitted_evidence: list[ResearchObservation] = Field(default_factory=list)
     outcomes: list[SourceOutcome] = Field(default_factory=list)
     stop_reason: StopReason
     limitations: list[str] = Field(default_factory=list)
@@ -194,23 +196,39 @@ class ResearchRunner:
         remaining = overall_deadline - self._clock()
         return min(phase_limit, remaining - self._limits.finalization_reserve_seconds)
 
-    async def run(self, question: str, *, subject: str) -> ResearchRunResult:
+    async def run(
+        self,
+        question: str,
+        *,
+        subject: str,
+        seed_evidence: list[ResearchObservation] | None = None,
+        allow_retrieval: bool = True,
+    ) -> ResearchRunResult:
+        """Investigate; seeds are reused saved evidence, never a new grant."""
         overall_deadline = self._clock() + self._limits.deadline_seconds
-        evidence: list[ResearchObservation] = []
+        evidence: list[ResearchObservation] = list(seed_evidence or [])
         outcomes: list[SourceOutcome] = []
         cached: dict[str, ResearchObservation] = {}
         attempts: dict[str, int] = {}
         exhausted: set[str] = set()
-        seen_passages: set[str] = set()
-        supplied: dict[str, str] = {}
+        supplied: dict[str, str] = {
+            passage.passage_id: passage.text
+            for observation in evidence
+            for passage in observation.passages
+        }
+        seen_passages: set[str] = set(supplied)
         ambiguous: set[str] = set()
         no_progress_streak = 0
-        aggregate_chars = 0
+        aggregate_chars = sum(
+            len(passage.text)
+            for observation in evidence
+            for passage in observation.passages
+        )
         limitations: list[str] = []
         tokens_used = 0
         decisions = 0
         stop_reason: StopReason = "model_stop"
-        while True:
+        while allow_retrieval:
             if decisions >= self._limits.max_decisions:
                 stop_reason = "model_call_limit"
                 break
@@ -354,6 +372,7 @@ class ResearchRunner:
             )
         except _PayloadOverflow:
             return _fallback_result(evidence, outcomes, "payload_limit", limitations)
+        admitted = list(evidence)
         try:
             final_input_tokens = self._count_tokens(prompt)
         except _TokenAccountingUnavailable:
@@ -364,7 +383,11 @@ class ResearchRunner:
             or tokens_used + final_cost > self._limits.max_total_tokens
         ):
             return _fallback_result(
-                evidence, outcomes, "token_limit", [_TOKEN_LIMIT_NOTICE]
+                evidence,
+                outcomes,
+                "token_limit",
+                [_TOKEN_LIMIT_NOTICE],
+                admitted=admitted,
             )
         final_budget = min(
             self._limits.final_timeout_seconds, overall_deadline - self._clock()
@@ -377,26 +400,38 @@ class ResearchRunner:
                     prompt, max_output_tokens=self._limits.final_output_tokens
                 )
         except TimeoutError:
-            return _fallback_result(evidence, outcomes, "deadline", limitations)
+            return _fallback_result(
+                evidence, outcomes, "deadline", limitations, admitted=admitted
+            )
         except Exception:  # noqa: BLE001 - a broken final call must not escape
             return _fallback_result(
                 evidence,
                 outcomes,
                 "final_failure",
                 [*limitations, _FINAL_FORMAT_NOTICE],
+                admitted=admitted,
             )
         try:
             answer = ResearchAnswer.model_validate(json.loads(reply))
         except (ValueError, ValidationError):
             return _fallback_result(
-                evidence, outcomes, "final_failure", [_FINAL_FORMAT_NOTICE]
+                evidence,
+                outcomes,
+                "final_failure",
+                [_FINAL_FORMAT_NOTICE],
+                admitted=admitted,
             )
+        admitted_ids = {
+            passage.passage_id
+            for observation in admitted
+            for passage in observation.passages
+        }
         unknown = sorted(
             {
                 passage_id
                 for finding in answer.findings
                 for passage_id in finding.passage_ids
-                if passage_id not in supplied or passage_id in ambiguous
+                if passage_id not in admitted_ids or passage_id in ambiguous
             }
         )
         if unknown:
@@ -405,21 +440,34 @@ class ResearchRunner:
                 outcomes,
                 "final_failure",
                 [*limitations, _UNCITED_NOTICE],
+                admitted=admitted,
             )
         return ResearchRunResult(
             answer=answer,
             evidence=list(evidence),
+            admitted_evidence=admitted,
             outcomes=list(outcomes),
             stop_reason=stop_reason,
             limitations=list(limitations),
             unresolved_gap=answer.unresolved_gap,
-            continuation_available=False,
+            continuation_available=stop_reason in _CONTINUATION_STOPS,
         )
 
 
 class _TokenAccountingUnavailable(Exception):
     """The adapter cannot bound the outgoing prompt, so no call may be made."""
 
+
+_CONTINUATION_STOPS: frozenset[str] = frozenset(
+    {
+        "retrieval_limit",
+        "model_call_limit",
+        "deadline",
+        "payload_limit",
+        "token_limit",
+        "invalid_decision",
+    }
+)
 
 _CLIPPING_NOTICE = "Some source passages were omitted to stay within the evidence budget."
 _TOKEN_LIMIT_NOTICE = "The token budget was reached before all work could run."
@@ -460,15 +508,17 @@ def _fallback_result(
     outcomes: list[SourceOutcome],
     stop_reason: StopReason,
     limitations: list[str],
+    *,
+    admitted: list[ResearchObservation] | None = None,
 ) -> ResearchRunResult:
     """Application-generated summary state with no model conclusion."""
     merged = list(limitations)
-    for notice in (_TOKEN_LIMIT_NOTICE, _UNRESOLVED_NOTICE):
-        if notice not in merged:
-            merged.append(notice)
+    if _UNRESOLVED_NOTICE not in merged:
+        merged.append(_UNRESOLVED_NOTICE)
     return ResearchRunResult(
         answer=None,
         evidence=list(evidence),
+        admitted_evidence=list(admitted or []),
         outcomes=list(outcomes),
         stop_reason=stop_reason,
         limitations=merged,
@@ -573,12 +623,23 @@ def _evidence_section(
             lines.append(f"publisher: {observation.publisher}")
         lines.append(f"retrieval_outcome: {observation.retrieval_outcome}")
         lines.append(f"completeness: {observation.extraction_completeness}")
+        if not observation.fresh:
+            retrieved = (
+                observation.retrieved_at.isoformat()
+                if observation.retrieved_at is not None
+                else "time not recorded"
+            )
+            lines.append(
+                f"freshness: reused saved evidence, retrieved {retrieved}"
+            )
         formatted = observation.data.get("formatted_text")
         if include_formatted and isinstance(formatted, str) and formatted.strip():
             lines.append("formatted_text:")
             lines.append(formatted[:max_formatted_text_chars])
         for passage in observation.passages:
             lines.append(f"[{passage.passage_id}] {passage.text}")
+        for link in _renderable_candidates(observation.candidate_links):
+            lines.append(f"candidate_link (unapproved): {link}")
         for caveat in observation.caveats:
             lines.append(f"caveat: {caveat}")
     lines.append("READ OUTCOMES:")
@@ -590,6 +651,23 @@ def _evidence_section(
             f"/{outcome.extraction_completeness}"
         )
     return "\n".join(lines)
+
+
+_MAX_RENDERED_CANDIDATES = 8
+
+
+def _renderable_candidates(links: list[str]) -> list[str]:
+    """Candidate URLs the model may consider; never a grant or an instruction."""
+    rendered: list[str] = []
+    for link in links:
+        if len(rendered) >= _MAX_RENDERED_CANDIDATES:
+            break
+        if not link.startswith("https://"):
+            continue
+        if any(character.isspace() for character in link):
+            continue
+        rendered.append(link)
+    return rendered
 
 
 class _PayloadOverflow(Exception):

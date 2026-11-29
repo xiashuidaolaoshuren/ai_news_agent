@@ -951,6 +951,9 @@ def test_research_offer_cannot_be_accepted_after_intervening_failed_turn(tmp_pat
 
 
 def test_research_continuation_reuses_session_binding(tmp_path: Path) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+
     db_path = tmp_path / "research-continuation.db"
     store = DigestStore(db_path)
     store.init_schema()
@@ -962,7 +965,20 @@ def test_research_continuation_reuses_session_binding(tmp_path: Path) -> None:
 
     async def handoff(**kwargs):
         calls.append(kwargs)
-        return "Bound"
+        return ResearchTurn(
+            text="Bound",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                continuation_of=kwargs["continuation_of"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
 
     svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
     common = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
@@ -971,6 +987,60 @@ def test_research_continuation_reuses_session_binding(tmp_path: Path) -> None:
     assert len(calls) == 2
     assert calls[1]["target"] == {"digest_id": digest_id, "display_rank": 1}
     assert calls[1]["continuation_of"] == "prior"
+    assert calls[1]["question"] == "Research this"
+    assert calls[1]["seed_record"].request_id == "prior"
+    assert calls[1]["refresh"] is False
+    saved = service.get_research_record(session.id, "next")
+    assert saved is not None and saved.continuation_of == "prior"
+
+
+def test_continuation_rejects_a_succeeded_research_turn_without_a_record(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "research-continuation-missing.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    prior = service.begin_request(session.id, content="Research this", request_id="prior")
+    service.set_request_interpretation(
+        session.id,
+        prior.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": "Research this",
+                "subject": None,
+                "continuation_of": None,
+            },
+        },
+    )
+    service.complete_request(session.id, prior.id, status="succeeded", content="No record.")
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a recordless continuation must not run")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(
+            _collect_stream_events(
+                svc,
+                "Continue",
+                session_id=session.id,
+                request_id="next",
+                research_continuation_of="prior",
+                chunk_size=1000,
+                chunk_delay_s=0,
+            )
+        )
 
 
 def test_research_target_handoff_uses_older_digest_and_replays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1004,6 +1074,411 @@ def test_research_target_handoff_uses_older_digest_and_replays(tmp_path: Path, m
     assert next(e for e in first if isinstance(e, StartedEvent)).intent == "research"
     assert "Bound research" in "".join(e.text for e in second if isinstance(e, DeltaEvent))
     assert store.get_followup_context_for_session(session.id).run_id == newest
+
+
+def test_research_turn_commits_record_then_exposes_reference_and_replays(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+
+    db_path = tmp_path / "research-atomic.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    newest, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["topic"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    calls: list[dict] = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return ResearchTurn(
+            text="Supported answer.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                stop_reason="model_stop",
+                continuation_available=True,
+            ),
+            continuation_available=True,
+        )
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=unused_runner,
+        session_service=service,
+        research_handoff=handoff,
+    )
+    kwargs = dict(
+        session_id=session.id,
+        request_id="r1",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+        chunk_size=1000,
+        chunk_delay_s=0,
+    )
+    events = asyncio.run(_collect_stream_events(svc, "Research this", **kwargs))
+    text = "".join(e.text for e in events if isinstance(e, DeltaEvent))
+    assert "Supported answer." in text
+    assert 'research record "r1"' in text.lower()
+    assert service.get_research_record(session.id, "r1") is not None
+    done = next(e for e in events if isinstance(e, DoneEvent))
+    assert done.research is not None
+    assert done.research.record_request_id == "r1"
+    assert done.research.continuation_available is True
+
+    replay = asyncio.run(_collect_stream_events(svc, "Research this", **kwargs))
+    assert len(calls) == 1
+    assert "Supported answer." in "".join(
+        e.text for e in replay if isinstance(e, DeltaEvent)
+    )
+    replay_done = next(e for e in replay if isinstance(e, DoneEvent))
+    assert replay_done.research is not None
+    assert replay_done.research.record_request_id == "r1"
+    assert store.get_followup_context_for_session(session.id).run_id == newest
+
+    async def tampered_handoff(**kwargs):
+        calls.append(kwargs)
+        return ResearchTurn(
+            text="Provisional answer.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question="a different question",
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    svc._research_handoff = tampered_handoff
+    failed = asyncio.run(
+        _collect_stream_events(
+            svc, "Research that", **{**kwargs, "request_id": "r2"}
+        )
+    )
+    assert any(isinstance(e, ErrorEvent) for e in failed)
+    assert 'research record "r2"' not in "".join(
+        e.text for e in failed if isinstance(e, DeltaEvent)
+    ).lower()
+    assert service.get_research_record(session.id, "r2") is None
+    assert service.get_request(session.id, "r2").status == "failed"
+
+
+def test_cancelled_research_turn_saves_no_record_and_shows_no_footer(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+
+    db_path = tmp_path / "research-cancel.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["topic"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    commits: list[dict] = []
+    original_complete = service.complete_request
+
+    def spy_complete(*args, **kwargs):
+        commits.append(kwargs)
+        return original_complete(*args, **kwargs)
+
+    service.complete_request = spy_complete  # type: ignore[method-assign]
+
+    async def handoff(**kwargs):
+        assert service.cancel_request(kwargs["session_id"], kwargs["request_id"])
+        return ResearchTurn(
+            text="Provisional answer.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=unused_runner,
+        session_service=service,
+        research_handoff=handoff,
+    )
+    events = asyncio.run(
+        _collect_stream_events(
+            svc,
+            "Research this",
+            session_id=session.id,
+            request_id="cancelled",
+            research_target={"digest_id": digest_id, "display_rank": 1},
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+    cancelled = next(e for e in events if isinstance(e, ErrorEvent))
+    assert cancelled.code == "cancelled"
+    assert 'research record "cancelled"' not in "".join(
+        e.text for e in events if isinstance(e, DeltaEvent)
+    ).lower()
+    assert service.get_research_record(session.id, "cancelled") is None
+    assert service.get_request(session.id, "cancelled").status == "cancelled"
+    assert not any(kwargs.get("research_record") is not None for kwargs in commits)
+
+
+def _seed_saved_research_record(
+    store: DigestStore,
+    sessions: SessionStore,
+    service: SessionService,
+    *,
+    session_id: str,
+    digest_id: int,
+    request_id: str = "req-research",
+):
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    question = "Can it run on my 8 GB GPU?"
+    created = service.begin_request(
+        session_id, content=question, request_id=request_id
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": question,
+                "subject": "community/Model-7B",
+                "continuation_of": None,
+            },
+        },
+    )
+    retrieved_at = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
+    record = ResearchRecord(
+        session_id=session_id,
+        request_id=request_id,
+        question=question,
+        digest_id=digest_id,
+        display_rank=1,
+        subject="community/Model-7B",
+        stop_reason="model_stop",
+        continuation_available=False,
+        evidence=[
+            ResearchObservation(
+                status=ToolObservationStatus.OK,
+                summary="Read the source.",
+                requested_url="https://huggingface.co/community/Model-7B",
+                evidence_id="ev:original",
+                retrieval_outcome="retrieved",
+                extraction_completeness="complete",
+                retrieved_at=retrieved_at,
+                fresh=True,
+                passages=[
+                    ResearchPassage(passage_id="p1", text="Weights are 4-bit.")
+                ],
+            )
+        ],
+    )
+    service.complete_request(
+        session_id,
+        request_id,
+        status="succeeded",
+        content="Saved answer.",
+        research_record=record,
+    )
+    return record
+
+
+def test_saved_record_reference_answers_without_retrieval_or_a_new_record(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "research-record-followup.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["model"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    record = _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+    seen: list[dict] = []
+
+    async def evidence_answer(**kwargs):
+        seen.append(kwargs)
+        return "Answered from saved evidence."
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a saved-record follow-up must not fetch or retrieve")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+        tool_agent_runner=forbidden,
+        research_evidence_answer=evidence_answer,
+    )
+    events = asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-research": Which format are the weights?',
+            session_id=session.id,
+            request_id="followup",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+
+    assert len(seen) == 1
+    assert seen[0]["record"].request_id == "req-research"
+    assert seen[0]["question"] == "Which format are the weights?"
+    text = "".join(e.text for e in events if isinstance(e, DeltaEvent))
+    assert "Answered from saved evidence." in text
+    assert "not freshly checked" in text.lower()
+    assert service.get_research_record(session.id, "followup") is None
+    started = next(e for e in events if isinstance(e, StartedEvent))
+    assert started.intent == "research_followup"
+
+    missing = asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-unknown": What about it?',
+            session_id=session.id,
+            request_id="missing",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+    missing_text = "".join(e.text for e in missing if isinstance(e, DeltaEvent))
+    assert "no saved research record" in missing_text.lower()
+    assert len(seen) == 1
+    assert service.get_research_record(session.id, "missing") is None
+
+    malformed = asyncio.run(
+        _collect_stream_events(
+            svc,
+            "Research record req-research",
+            session_id=session.id,
+            request_id="malformed",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+    malformed_text = "".join(e.text for e in malformed if isinstance(e, DeltaEvent))
+    assert "Research record" in malformed_text
+    assert len(seen) == 1
+
+
+def test_explicit_refresh_is_the_only_continuation_that_may_fetch(tmp_path: Path) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+    from ai_news_agent.services.session_service import RequestConflictError
+
+    db_path = tmp_path / "research-refresh.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store, sessions, session_id=session.id, topics=["model"],
+        request_id="digest", ensure_session=False,
+    )
+    prior = _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+    calls: list[dict] = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return ResearchTurn(
+            text="Refreshed.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                continuation_of=kwargs["continuation_of"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(
+        store=store, workflow_runner=unused_runner,
+        session_service=service, research_handoff=handoff,
+    )
+    kwargs = dict(
+        session_id=session.id, request_id="compare",
+        research_continuation_of="req-research", chunk_size=1000, chunk_delay_s=0,
+    )
+    asyncio.run(
+        _collect_stream_events(
+            svc, "Refresh: Is there a newer deployment note?", **kwargs
+        )
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["refresh"] is True
+    assert calls[0]["question"] == "Is there a newer deployment note?"
+    assert calls[0]["seed_record"].request_id == "req-research"
+    assert service.get_research_record(session.id, "compare").continuation_of == "req-research"
+    stored_prior = service.get_research_record(session.id, "req-research")
+    assert stored_prior == prior
+
+    with pytest.raises(RequestConflictError):
+        asyncio.run(
+            _collect_stream_events(
+                svc, "Refresh: Same id, changed input", **kwargs
+            )
+        )
+    assert len(calls) == 1
 
 
 def test_stream_events_targeted_followup_uses_named_digest_skips_interpreter(

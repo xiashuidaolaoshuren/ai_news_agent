@@ -169,6 +169,16 @@ def _has_ambiguous_path(path: str) -> bool:
     return False
 
 
+def canonical_research_url(url: str) -> str | None:
+    """Public canonical HTTPS identity for scope comparisons, or ``None``."""
+    canonical = _canonical_url(url)
+    if canonical is None:
+        return None
+    if _is_unsafe_host(_origin_host(canonical)):
+        return None
+    return canonical
+
+
 def _checked_url(url: str) -> tuple[str | None, str | None]:
     """Return a canonical URL or the refusal reason that forbids it."""
     canonical = _canonical_url(url)
@@ -230,4 +240,5 @@ __all__ = [
     "ResearchAuthorization",
     "ResearchScopeEntry",
     "authorize_research_url",
+    "canonical_research_url",
 ]

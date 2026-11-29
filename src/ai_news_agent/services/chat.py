@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -31,6 +32,7 @@ from ai_news_agent.history_interface import (
     parse_history_chat_message,
 )
 from ai_news_agent.history_search import search_digest_history, show_historical_item
+from ai_news_agent.repositories.digest_store import ResearchRecord
 from ai_news_agent.rendering import format_connector_warnings_notice
 from ai_news_agent.request import DigestRequest
 from ai_news_agent.services.conversation import (
@@ -41,6 +43,11 @@ from ai_news_agent.services.conversation import (
     request_from_payload,
     request_metadata,
     request_payload,
+)
+from ai_news_agent.services.research import (
+    ResearchTurn,
+    format_saved_evidence_answer,
+    research_record_footer,
 )
 from ai_news_agent.services.session_records import SessionRequestRecord
 from ai_news_agent.services.session_service import (
@@ -70,6 +77,15 @@ StreamingWorkflowRunner = Callable[
 logger = get_logger("chat")
 
 _TARGETED_ASK_UNAVAILABLE = "Question-specific answering is unavailable."
+_RESEARCH_RECORD_COMMAND = re.compile(
+    r'^\s*research\s+record\s+("(?:[^"\\]|\\.)*")\s*:\s*(\S.*)$',
+    re.I | re.S,
+)
+_RESEARCH_RECORD_PREFIX = re.compile(r"^\s*research\s+record\b", re.I)
+_RESEARCH_RECORD_SYNTAX = (
+    'To refer to a saved research record, use: '
+    'Research record "<request-id>": <question>'
+)
 _LLM_UNCONFIGURED_MESSAGE = (
     "Configure an LLM in Settings (API key) to generate digests."
 )
@@ -153,11 +169,21 @@ class DigestEvent:
 
 
 @dataclass(frozen=True)
+class ResearchDone:
+    """Public research outcome attached to a successful research turn."""
+
+    record_request_id: str
+    stop_reason: str
+    continuation_available: bool
+
+
+@dataclass(frozen=True)
 class DoneEvent:
     request_id: str
     message_id: int
     run_id: int | None
     path: str
+    research: ResearchDone | None = None
 
 
 @dataclass(frozen=True)
@@ -166,6 +192,47 @@ class ErrorEvent:
     code: str
     message: str
     correlation_id: str
+
+
+_REFRESH_COMMAND = re.compile(r"^\s*refresh\s*(?::\s*(.+))?$", re.I | re.S)
+_CONTINUE_COMMAND = re.compile(r"^\s*continue\s*[.!]?\s*$", re.I)
+
+
+def _continuation_question(message: str, prior_question: str) -> tuple[str, bool]:
+    """Resolve continuation text into (question, explicit_refresh)."""
+    stripped = message.strip()
+    refresh = _REFRESH_COMMAND.match(stripped)
+    if refresh is not None:
+        return (refresh.group(1).strip() or prior_question), True
+    if _CONTINUE_COMMAND.match(stripped):
+        return prior_question, False
+    return stripped, False
+
+
+def _parse_research_record_reference(message: str) -> tuple[str, str] | None:
+    """Return ``(request_id, question)``, ``("", "")`` when malformed, else None."""
+    match = _RESEARCH_RECORD_COMMAND.match(message)
+    if match is None:
+        return ("", "") if _RESEARCH_RECORD_PREFIX.match(message) else None
+    try:
+        reference_id = json.loads(match.group(1))
+    except ValueError:
+        return ("", "")
+    question = match.group(2).strip()
+    if not isinstance(reference_id, str) or not reference_id.strip() or not question:
+        return ("", "")
+    return reference_id, question
+
+
+def _research_done(record: ResearchRecord | None) -> ResearchDone | None:
+    """Public research outcome, present only for a saved record."""
+    if record is None:
+        return None
+    return ResearchDone(
+        record_request_id=record.request_id,
+        stop_reason=record.stop_reason,
+        continuation_available=record.continuation_available,
+    )
 
 
 ChatEvent = (
@@ -202,7 +269,8 @@ class ChatService:
         conversation_model: Any | None = None,
         huggingface_connector_factory: Callable[[], Any] | None = None,
         juya_connector_factory: Callable[[], Any] | None = None,
-        research_handoff: Callable[..., Awaitable[str]] | None = None,
+        research_handoff: Callable[..., Awaitable[Any]] | None = None,
+        research_evidence_answer: Callable[..., Awaitable[str]] | None = None,
     ) -> None:
         self._store = store
         self._workflow_runner = workflow_runner
@@ -216,6 +284,7 @@ class ChatService:
         self._huggingface_connector_factory = huggingface_connector_factory
         self._juya_connector_factory = juya_connector_factory
         self._research_handoff = research_handoff
+        self._research_evidence_answer = research_evidence_answer
 
     async def stream_events(
         self,
@@ -255,12 +324,22 @@ class ChatService:
                 if not research_continuation_of.strip() or research_continuation_of == request_id:
                     raise ValueError("invalid research continuation")
                 prior = self._session_service.get_request(session_id, research_continuation_of)
-                binding = (prior.interpretation or {}).get("research") if prior is not None else None
-                if prior is None or prior.status != "succeeded" or not isinstance(binding, dict) or not isinstance(binding.get("target"), dict):
+                saved = self._session_service.get_research_record(
+                    session_id, research_continuation_of
+                )
+                if (
+                    prior is None
+                    or prior.status != "succeeded"
+                    or saved is None
+                ):
                     raise ValueError("research continuation not found in session")
-                if target is not None and target != binding["target"]:
+                saved_target = {
+                    "digest_id": saved.digest_id,
+                    "display_rank": saved.display_rank,
+                }
+                if target is not None and target != saved_target:
                     raise ValueError("research continuation target does not match")
-                target = binding["target"]
+                target = saved_target
             if target is not None:
                 resolve_session_entry(self._store, self._session_service, session_id, target)
 
@@ -289,12 +368,38 @@ class ChatService:
 
         research_question = message
         research_subject = None
+        research_seed = None
+        research_refresh = False
         if research_continuation_of is not None:
             prior = self._session_service.get_request(session_id, research_continuation_of)
             assert prior is not None
-            binding = (prior.interpretation or {})["research"]
-            research_target_payload = dict(binding["target"])
-            research_subject = binding.get("subject")
+            research_seed = self._session_service.get_research_record(
+                session_id, research_continuation_of
+            )
+            assert research_seed is not None
+            research_target_payload = {
+                "digest_id": research_seed.digest_id,
+                "display_rank": research_seed.display_rank,
+            }
+            research_subject = research_seed.subject
+            research_question, research_refresh = _continuation_question(
+                message, research_seed.question
+            )
+        if research_target_payload is None and research_continuation_of is None:
+            reference = _parse_research_record_reference(message)
+            if reference is not None:
+                reference_id, reference_question = reference
+                async for event in self._stream_saved_record_events(
+                    session_id=session_id,
+                    record=record,
+                    reference_id=reference_id,
+                    question=reference_question,
+                    chunk_size=chunk_size,
+                    chunk_delay_s=chunk_delay_s,
+                ):
+                    yield event
+                return
+
         if research_target_payload is None and re.fullmatch(r"\s*(?:yes|yes please|please do|go ahead|sure)[.!]?\s*", message, re.I):
             for previous in self._session_service.list_requests(session_id):
                 if previous.id == record.id:
@@ -353,7 +458,11 @@ class ChatService:
         if research_target_payload is not None:
             ctx, entry = resolve_session_entry(self._store, self._session_service, session_id, research_target_payload)
             item = match_news_item_for_digest_entry(entry, ctx.news_items)
-            if item is not None and item.source == SourceKind.HUGGINGFACE:
+            if (
+                item is not None
+                and item.source == SourceKind.HUGGINGFACE
+                and research_continuation_of is None
+            ):
                 variants = [{"source_id": item.source_id, "title": item.title}]
                 extra_variants = item.source_evidence.get("family_variants")
                 if isinstance(extra_variants, list):
@@ -409,16 +518,25 @@ class ChatService:
             yield StartedEvent(request_id=record.id, user_message_id=record.user_message_id, intent="research")
             try:
                 if self._research_handoff is None:
-                    text = "Research is not available yet; no investigation was started."
+                    turn = ResearchTurn(
+                        text="Research is not available yet; no investigation was started."
+                    )
                 else:
-                    text = await self._research_handoff(
+                    outcome = await self._research_handoff(
                         session_id=session_id, request_id=record.id, target=research_target_payload,
                         question=research_question, subject=research_subject, context=ctx, entry=entry,
                         continuation_of=research_continuation_of,
+                        seed_record=research_seed, refresh=research_refresh,
+                    )
+                    turn = (
+                        outcome
+                        if isinstance(outcome, ResearchTurn)
+                        else ResearchTurn(text=str(outcome))
                     )
                 async for event in self._stream_session_text_events(
-                    session_id=session_id, record=record, text=text, path="research",
+                    session_id=session_id, record=record, text=turn.text, path="research",
                     chunk_size=chunk_size, chunk_delay_s=chunk_delay_s,
+                    research=turn.record,
                 ):
                     yield event
             except Exception as exc:
@@ -996,6 +1114,76 @@ class ChatService:
             correlation_id=record.correlation_id,
         )
 
+    async def _stream_saved_record_events(
+        self,
+        *,
+        session_id: str,
+        record: SessionRequestRecord,
+        reference_id: str,
+        question: str,
+        chunk_size: int,
+        chunk_delay_s: float,
+    ) -> AsyncIterator[ChatEvent]:
+        """Answer from one saved record; this path never retrieves anything."""
+        assert self._session_service is not None
+        self._session_service.set_request_interpretation(
+            session_id,
+            record.id,
+            {
+                "intent": "research_followup",
+                "research_followup": (
+                    {"malformed": True}
+                    if not reference_id
+                    else {"record_request_id": reference_id}
+                ),
+            },
+        )
+        yield StartedEvent(
+            request_id=record.id,
+            user_message_id=record.user_message_id,
+            intent="research_followup",
+        )
+        try:
+            if not reference_id:
+                text = _RESEARCH_RECORD_SYNTAX
+            else:
+                saved = self._session_service.get_research_record(
+                    session_id, reference_id
+                )
+                if saved is None:
+                    text = (
+                        f'No saved research record "{reference_id}" exists in this '
+                        "session. Saved records can only be used in the "
+                        "conversation that created them."
+                    )
+                else:
+                    if self._research_evidence_answer is not None:
+                        body = await self._research_evidence_answer(
+                            session_id=session_id,
+                            record=saved,
+                            question=question,
+                        )
+                    else:
+                        body = format_saved_evidence_answer(saved, question)
+                    text = (
+                        f"{body}\n\nSaved evidence from research record "
+                        f'"{reference_id}"; not freshly checked.'
+                    )
+            async for event in self._stream_session_text_events(
+                session_id=session_id,
+                record=record,
+                text=text,
+                path="research_followup",
+                chunk_size=chunk_size,
+                chunk_delay_s=chunk_delay_s,
+            ):
+                yield event
+        except Exception as exc:
+            async for event in self._emit_request_failed_events(
+                session_id, record, exc=exc
+            ):
+                yield event
+
     async def _stream_session_targeted_followup_events(
         self,
         *,
@@ -1103,6 +1291,7 @@ class ChatService:
         path: str,
         chunk_size: int,
         chunk_delay_s: float,
+        research: ResearchRecord | None = None,
     ) -> AsyncIterator[ChatEvent]:
         assert self._session_service is not None
         async for chunk in iter_text_chunks(
@@ -1119,12 +1308,14 @@ class ChatService:
         if cancelled is not None:
             yield cancelled
             return
+        footer = research_record_footer(research) if research is not None else ""
         try:
             message_id = self._session_service.complete_request(
                 session_id,
                 record.id,
                 status="succeeded",
-                content=text,
+                content=text + footer,
+                research_record=research,
             )
         except KeyError:
             cancelled = self._cancelled_error_event(session_id, record)
@@ -1132,11 +1323,19 @@ class ChatService:
                 yield cancelled
                 return
             raise
+        if footer:
+            async for chunk in iter_text_chunks(
+                footer,
+                chunk_size=chunk_size,
+                delay_s=chunk_delay_s,
+            ):
+                yield DeltaEvent(text=chunk)
         yield DoneEvent(
             request_id=record.id,
             message_id=message_id,
             run_id=None,
             path=path,
+            research=_research_done(research),
         )
 
     async def _replay_terminal_events(
@@ -1179,12 +1378,27 @@ class ChatService:
                         ),
                         errors=[],
                     )
+            path = (
+                "digest"
+                if record.run_id is not None
+                else "research"
+                if (record.interpretation or {}).get("intent") == "research"
+                else "followup"
+            )
             yield DoneEvent(
                 request_id=record.id,
                 message_id=record.assistant_message_id or 0,
                 run_id=record.run_id,
-                path=("digest" if record.run_id is not None else
-                      "research" if (record.interpretation or {}).get("intent") == "research" else "followup"),
+                path=path,
+                research=(
+                    _research_done(
+                        self._session_service.get_research_record(
+                            session_id, record.id
+                        )
+                    )
+                    if path == "research"
+                    else None
+                ),
             )
             return
         yield ErrorEvent(
@@ -1512,5 +1726,6 @@ __all__ = [
     "DoneEvent",
     "ErrorEvent",
     "ProgressEvent",
+    "ResearchDone",
     "StartedEvent",
 ]

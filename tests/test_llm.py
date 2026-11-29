@@ -195,3 +195,58 @@ def test_general_answer_is_labelled_as_general_knowledge() -> None:
     assert answer == "RAG combines retrieval."
     assert "general knowledge" in prompts[0]
     assert "current" in prompts[0]
+
+
+def test_async_research_model_bounds_one_uncapped_retry_free_request() -> None:
+    import asyncio
+
+    from ai_news_agent.llm import AsyncResearchModel
+
+    class _Completions:
+        def __init__(self) -> None:
+            self.kwargs: dict = {}
+
+        async def create(self, **kwargs):
+            self.kwargs = kwargs
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))]
+            )
+
+    class _Encoding:
+        def encode(self, text: str) -> list[str]:
+            return list(text)
+
+    completions = _Completions()
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=completions)
+    )
+    model = AsyncResearchModel(client=client, model="research-model", encoding=_Encoding())
+
+    assert model.count_tokens("abcdef") == 6 + model.counting_margin
+
+    reply = asyncio.run(model.complete("prompt", max_output_tokens=321))
+
+    assert reply == '{"ok": true}'
+    assert completions.kwargs["model"] == "research-model"
+    assert completions.kwargs["max_tokens"] == 321
+    assert completions.kwargs["temperature"] == 0
+    assert completions.kwargs["n"] == 1
+    assert completions.kwargs["messages"] == [{"role": "user", "content": "prompt"}]
+
+
+def test_async_research_model_refuses_an_unaccountable_provider_model() -> None:
+    import pytest
+
+    from ai_news_agent.llm import build_async_research_model
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("an unaccountable model must not be constructed")
+
+    with pytest.raises(ValueError):
+        build_async_research_model(
+            api_key="test-key",
+            base_url=None,
+            model="definitely-not-a-known-model-xyz",
+            guard=None,
+            client_factory=forbidden,
+        )

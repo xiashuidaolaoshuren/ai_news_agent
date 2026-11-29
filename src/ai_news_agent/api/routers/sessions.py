@@ -37,6 +37,7 @@ from ai_news_agent.api.schemas.streaming import (
     DonePayload,
     ErrorPayload,
     ProgressPayload,
+    ResearchDonePayload,
     StartedPayload,
     WorkflowErrorPayload,
     session_message_stream_openapi_schema,
@@ -224,6 +225,15 @@ def _chat_event_payload(event: ChatEvent, digest_store: DigestStore) -> tuple[st
             message_id=event.message_id,
             run_id=event.run_id,
             path=event.path,
+            research=(
+                None
+                if event.research is None
+                else ResearchDonePayload(
+                    record_request_id=event.research.record_request_id,
+                    stop_reason=event.research.stop_reason,
+                    continuation_available=event.research.continuation_available,
+                )
+            ),
         ).model_dump(mode="json")
     if isinstance(event, ErrorEvent):
         return "error", ErrorPayload(

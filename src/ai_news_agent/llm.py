@@ -220,3 +220,105 @@ def _build_summarization_system_prompt(context: dict[str, Any]) -> str:
             "Prefer the raw_snippet evidence when present."
         )
     return " ".join(parts)
+
+
+class AsyncResearchModel:
+    """Async, bounded model adapter for the research loop (plan R5/R7).
+
+    One uncapped-retry-free request per call; ``count_tokens`` is a conservative
+    upper bound for the complete single-message provider payload.
+    """
+
+    #: Framing/role overhead added to every conservative prompt count.
+    counting_margin = 64
+
+    def __init__(
+        self,
+        *,
+        client: Any,
+        model: str,
+        encoding: Any | None = None,
+    ) -> None:
+        self._client = client
+        self._model = model
+        if encoding is None:
+            encoding = _research_encoding(model)
+        self._encoding = encoding
+
+    def count_tokens(self, prompt: str) -> int:
+        try:
+            count = len(self._encoding.encode(prompt))
+        except Exception as exc:  # noqa: BLE001 - accounting must fail closed
+            raise ValueError("research prompt cannot be counted") from exc
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError("research prompt cannot be counted")
+        return count + self.counting_margin
+
+    async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+        response = await self._client.chat.completions.create(
+            model=self._model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0,
+            n=1,
+            max_tokens=max_output_tokens,
+        )
+        content = response.choices[0].message.content
+        return content or ""
+
+
+def _research_encoding(model: str) -> Any:
+    """A known tokenizer for this exact model, or refuse to pretend."""
+    try:
+        import tiktoken
+    except ImportError as exc:  # pragma: no cover - declared dependency
+        raise ValueError(
+            "token accounting is unavailable for research (tiktoken missing)"
+        ) from exc
+    candidates = [model, model.rsplit("/", 1)[-1]]
+    for candidate in candidates:
+        try:
+            return tiktoken.encoding_for_model(candidate)
+        except KeyError:
+            continue
+    raise ValueError(
+        f"token accounting is unavailable for model {model!r}; "
+        "research will not send unaccounted requests"
+    )
+
+
+def build_async_research_model(
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+    guard: Any | None = None,
+    client_factory: Any | None = None,
+) -> AsyncResearchModel:
+    """Build the live research adapter after proving token accounting exists."""
+    from openai import AsyncOpenAI
+
+    key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY")
+    if not key:
+        raise ValueError("OPENAI_API_KEY is not set and no api_key was provided")
+    url = base_url if base_url is not None else os.environ.get("OPENAI_BASE_URL")
+    model_name = model if model is not None else os.environ.get(
+        "OPENAI_MODEL", "gpt-4o-mini"
+    )
+    encoding = _research_encoding(model_name)
+    if client_factory is None:
+        client = AsyncOpenAI(
+            api_key=key,
+            base_url=url or None,
+            timeout=httpx.Timeout(30.0, connect=5.0),
+            max_retries=0,
+            http_client=_guarded_async_client(guard) if guard is not None else None,
+        )
+    else:
+        client = client_factory(
+            api_key=key,
+            base_url=url or None,
+            timeout=httpx.Timeout(30.0, connect=5.0),
+            max_retries=0,
+            http_client=_guarded_async_client(guard) if guard is not None else None,
+        )
+    return AsyncResearchModel(client=client, model=model_name, encoding=encoding)
