@@ -721,6 +721,8 @@ def test_openapi_lists_followup_and_settings_contracts(tmp_path: Path) -> None:
         "followup_action",
         "repeat_of_user_message_id",
         "replace_source",
+        "research_target",
+        "research_continuation_of",
     } <= set(body["properties"])
     assert _schema_enum(message, "followup_action") == {"deep_dive", "ask"}
     assert _schema_enum(body, "followup_action") == {"deep_dive", "ask"}

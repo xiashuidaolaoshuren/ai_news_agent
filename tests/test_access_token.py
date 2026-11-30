@@ -622,11 +622,12 @@ def test_build_application_wires_llm_guard_in_remote_mode(
     )
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
 
-    build_application(
+    application = build_application(
         fake=False,
         db_path=tmp_path / "guard-remote.db",
         access=AccessConfig(remote=True, access_token="tok"),
     )
+    application.chat_service._chat_model._holder.get()
 
     assert captured
     assert isinstance(captured[0]["guard"], LlmEndpointGuard)
@@ -646,11 +647,12 @@ def test_build_application_omits_llm_guard_in_local_mode(
     )
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
 
-    build_application(
+    application = build_application(
         fake=False,
         db_path=tmp_path / "guard-local.db",
         access=AccessConfig(),
     )
+    application.chat_service._chat_model._holder.get()
 
     assert captured
     assert captured[0]["guard"] is None
