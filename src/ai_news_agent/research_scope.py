@@ -67,7 +67,7 @@ def authorize_research_url(
     original, saved_refusal = _checked_url(entry.source_url)
     if saved_refusal is not None:
         return ResearchAuthorization(decision="deny", reason=saved_refusal)
-    if candidate == original:
+    if candidate == original or _one_trailing_slash_apart(candidate, original):
         return ResearchAuthorization(
             decision="allow",
             reason="original_source",
@@ -108,6 +108,20 @@ def authorize_research_url(
     if subject_mismatch:
         return ResearchAuthorization(decision="deny", reason="subject_mismatch")
     return ResearchAuthorization(decision="unverified", reason="publisher_unverified")
+
+
+def _one_trailing_slash_apart(candidate: str, original: str) -> bool:
+    """Same origin and query, with paths differing by exactly one trailing slash."""
+    c_origin, c_path, c_query = _split_canonical(candidate)
+    o_origin, o_path, o_query = _split_canonical(original)
+    if c_origin != o_origin or c_query != o_query:
+        return False
+    shorter, longer = sorted((c_path, o_path), key=len)
+    return (
+        longer == f"{shorter}/"
+        and shorter != ""
+        and not shorter.endswith("/")
+    )
 
 
 def _scope_bound_to(scope: ApprovedResearchScope, entry: ResearchScopeEntry) -> bool:

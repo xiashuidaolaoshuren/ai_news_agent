@@ -901,3 +901,60 @@ def test_a_capped_run_keeps_its_answer_and_offers_continuation() -> None:
     assert result.answer is not None
     assert result.continuation_available is True
     assert retrieval.calls == [INSTALL_URL]
+
+
+def test_seeded_evidence_is_reused_even_when_supplied_as_fresh() -> None:
+    from datetime import UTC, datetime
+
+    from ai_news_agent.research_loop import build_research_runner
+
+    seed = _observation(fresh=True).model_copy(
+        update={"retrieved_at": datetime(2026, 11, 27, 9, 30, tzinfo=UTC)}
+    )
+    model = _FakeModel([_final_reply("p1")])
+    result = asyncio.run(
+        build_research_runner(model=model, retrieve=_FakeRetrieval({})).run(
+            "Which format are the weights?",
+            subject="Acme",
+            seed_evidence=[seed],
+            allow_retrieval=False,
+        )
+    )
+
+    assert result.evidence[0].fresh is False
+    assert result.evidence[0].retrieved_at == seed.retrieved_at
+    assert result.admitted_evidence[0].fresh is False
+
+
+def test_prompt_labels_each_source_by_what_happened_in_this_run() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    refused_url = "https://acme.example/docs/private"
+    refused = _observation(
+        refused_url,
+        passages=(),
+        status=ToolObservationStatus.ERROR,
+        retrieval_outcome="inaccessible",
+        extraction_completeness="unsuccessful",
+        fresh=False,
+        evidence_id=f"inaccessible:{refused_url}",
+    )
+    retrieval = _FakeRetrieval({refused_url: refused, INSTALL_URL: _observation()})
+    model = _FakeModel(
+        [
+            {"action": "read", "reads": [{"url": refused_url}, {"url": INSTALL_URL}]},
+            {"action": "stop", "reason": "Enough."},
+            {"summary": "Done.", "findings": [], "qualifications": [], "unresolved_gap": None},
+        ]
+    )
+
+    asyncio.run(
+        build_research_runner(model=model, retrieve=retrieval).run(
+            "Which format are the weights?", subject="Acme", allow_retrieval=True
+        )
+    )
+
+    decision_after_reads = model.prompts[1]
+    assert "freshness: not read in this run (inaccessible)" in decision_after_reads
+    assert "freshness: read in this run" in decision_after_reads
+    assert "reused saved evidence" not in decision_after_reads

@@ -255,12 +255,20 @@ class AsyncResearchModel:
         return count + self.counting_margin
 
     async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+        options: dict[str, Any] = {}
+        if self._model == "deepseek-flash":
+            # Thinking is on by default and its tokens are not bounded by max_tokens here.
+            options = {
+                "response_format": {"type": "json_object"},
+                "extra_body": {"thinking": {"type": "disabled"}},
+            }
         response = await self._client.chat.completions.create(
             model=self._model,
             messages=[{"role": "user", "content": prompt}],
             temperature=0,
             n=1,
             max_tokens=max_output_tokens,
+            **options,
         )
         content = response.choices[0].message.content
         return content or ""
@@ -268,6 +276,10 @@ class AsyncResearchModel:
 
 def _research_encoding(model: str) -> Any:
     """A known tokenizer for this exact model, or refuse to pretend."""
+    if model == "deepseek-flash":
+        from ai_news_agent import research_tokenizer
+
+        return research_tokenizer.load_deepseek_tokenizer()
     try:
         import tiktoken
     except ImportError as exc:  # pragma: no cover - declared dependency

@@ -7,6 +7,7 @@ that transaction succeeds, so a provisional answer never claims it was saved.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -23,6 +24,7 @@ from ai_news_agent.models import SourceKind
 from ai_news_agent.repositories.digest_store import ResearchRecord
 from ai_news_agent.research_fetch import fetch_research_source
 from ai_news_agent.research_loop import ResearchLimits, build_research_runner
+from ai_news_agent.research_tokenizer import TokenizerUnavailable
 from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
 from ai_news_agent.research_scope import (
     ApprovedResearchScope,
@@ -206,6 +208,36 @@ def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
     return "\n".join(lines)
 
 
+def _read_outcome_lines(record: ResearchRecord) -> list[str]:
+    """One line per distinct read of this run: what was read, when, or why not."""
+    observed = {item.evidence_id: item for item in record.evidence}
+    lines: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    for outcome in record.outcomes:
+        key = (outcome.requested_url, outcome.retrieval_outcome, outcome.extraction_completeness)
+        if key in seen:
+            continue
+        seen.add(key)
+        if outcome.retrieval_outcome == "retrieved":
+            item = observed.get(outcome.evidence_id)
+            when = (
+                item.retrieved_at.isoformat()
+                if item is not None and item.retrieved_at is not None
+                else "time not recorded"
+            )
+            where = outcome.final_url or outcome.requested_url
+            lines.append(
+                f"- {where} ({outcome.retrieval_outcome}/"
+                f"{outcome.extraction_completeness}), retrieved {when}"
+            )
+        else:
+            lines.append(
+                f"- {outcome.requested_url} ({outcome.retrieval_outcome}): not read, "
+                "so this is not evidence that the information is absent."
+            )
+    return lines
+
+
 def format_research_text(record: ResearchRecord) -> str:
     """Render one record honestly: cited facts, estimates, gaps, and the stop."""
     lines: list[str] = []
@@ -253,13 +285,27 @@ def format_research_text(record: ResearchRecord) -> str:
         gap = record.unresolved_gap or answer.unresolved_gap
         if gap:
             lines.extend(["", f"Unresolved: {gap}"])
+    if answer is not None and record.outcomes:
+        lines.extend(["", "Sources read in this run:", *_read_outcome_lines(record)])
     saved_excerpts = [
         item for item in record.evidence
-        if item.evidence_id.startswith("saved-") or item.snapshot_at is not None
+        if item.evidence_id.startswith("saved-")
+        or item.snapshot_at is not None
+        or (not item.fresh and item.retrieval_outcome == "retrieved")
     ]
     if saved_excerpts:
         lines.extend(["", "Saved evidence (not freshly checked):"])
         for item in saved_excerpts:
+            if item.snapshot_at is None and not item.evidence_id.startswith("saved-"):
+                when = (
+                    item.retrieved_at.isoformat()
+                    if item.retrieved_at is not None else "time not recorded"
+                )
+                lines.append(
+                    f"- {item.requested_url} (retrieved {when}; "
+                    "reused from the earlier record, not freshly checked)"
+                )
+                continue
             date = (
                 item.snapshot_at.isoformat()
                 if item.snapshot_at is not None else "snapshot time not recorded"
@@ -293,6 +339,24 @@ _RESEARCH_UNAVAILABLE = (
     "No investigation was started."
 )
 
+_RESEARCH_TOKENIZER_UNAVAILABLE = (
+    "Research could not start: the model's tokenizer could not be loaded. "
+    "No investigation was started and no record was saved; try again later."
+)
+
+_MODEL_SUPPLY_SECONDS = 30.0
+
+
+async def _bounded_model(supplier: Callable[[], Any | None]) -> Any | None:
+    """Build the model off the event loop, so a tokenizer download cannot stall it."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(supplier), timeout=_MODEL_SUPPLY_SECONDS
+        )
+    except TimeoutError as exc:
+        raise TokenizerUnavailable("the model could not be prepared in time") from exc
+
+
 _log = logging.getLogger(__name__)
 
 
@@ -320,7 +384,10 @@ def build_research_handoff(
     fetch_fn = fetch if fetch is not None else fetch_research_source
 
     async def handoff(**kwargs: Any) -> ResearchTurn:
-        model = model_supplier()
+        try:
+            model = await _bounded_model(model_supplier)
+        except TokenizerUnavailable:
+            return ResearchTurn(text=_RESEARCH_TOKENIZER_UNAVAILABLE)
         if model is None:
             return ResearchTurn(text=_RESEARCH_UNAVAILABLE)
         try:
@@ -366,7 +433,7 @@ def _saved_entry_evidence(
     limit = ResearchLimits().max_passage_chars
     clipped = len(text) > limit
     text = text[:limit]
-    identity = hashlib.sha256(f"{item.url}\0{text}".encode("utf-8")).hexdigest()
+    identity = hashlib.sha256(f"{item.url}\0{text}".encode("utf-8")).hexdigest()[:16]
     evidence_id = f"saved-{identity}"
     snapshot = getattr(getattr(context, "digest", None), "generated_at", None)
     caveats = ["Saved partial collection excerpt; not a fresh source read."]
@@ -447,7 +514,10 @@ def build_evidence_answer(
     async def answer(**kwargs: Any) -> str:
         record: ResearchRecord = kwargs["record"]
         question: str = kwargs["question"]
-        model = model_supplier()
+        try:
+            model = model_supplier()
+        except TokenizerUnavailable:
+            model = None
         if model is None:
             return format_saved_evidence_answer(record, question)
         try:

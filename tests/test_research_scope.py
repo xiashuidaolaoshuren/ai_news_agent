@@ -253,3 +253,35 @@ def test_ambiguous_path_forms_are_refused_inside_an_approved_scope() -> None:
         assert auth.decision == "deny", ambiguous
         assert auth.reason == "invalid_url", ambiguous
         assert auth.url is None, ambiguous
+
+
+def test_saved_original_admits_one_trailing_slash_difference_only() -> None:
+    saved = _entry(
+        source_kind=SourceKind.JUYA,
+        source_id="juya-rss-e2e",
+        source_url="https://daily.juya.uk/issues/2026-11-14",
+        subject_id="Alpha",
+    )
+
+    slashed = authorize_research_url(saved, "https://daily.juya.uk/issues/2026-11-14/", [])
+    assert slashed.decision == "allow"
+    assert slashed.reason == "original_source"
+    assert slashed.url == "https://daily.juya.uk/issues/2026-11-14/"
+
+    reverse = _entry(
+        source_kind=SourceKind.JUYA,
+        source_id="juya-rss-e2e",
+        source_url="https://daily.juya.uk/issues/2026-11-14/",
+        subject_id="Alpha",
+    )
+    assert authorize_research_url(
+        reverse, "https://daily.juya.uk/issues/2026-11-14", []
+    ).decision == "allow"
+
+    for other in (
+        "https://daily.juya.uk/issues/2026-11-14//",
+        "https://daily.juya.uk/issues/2026-11-15/",
+        "https://daily.juya.uk/issues/2026-11-14/?x=1",
+        "https://other.example/issues/2026-11-14/",
+    ):
+        assert authorize_research_url(saved, other, []).decision != "allow", other

@@ -608,3 +608,206 @@ def test_fallback_renders_known_sources_and_the_actual_failure() -> None:
     assert "final answer was not usable" in text
     assert "token budget" not in text.lower()
     assert "Conclusion:" not in text
+
+
+def test_saved_excerpt_id_is_short_and_stable() -> None:
+    from types import SimpleNamespace
+    from ai_news_agent.models import NewsItem
+    from ai_news_agent.services.research import _saved_entry_evidence
+
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="facebook/sam3", url=ORIGINAL,
+                    title="sam3", raw_snippet="Saved fact")
+    entry = SimpleNamespace(source_kind=SourceKind.HUGGINGFACE, source_id="facebook/sam3",
+                            source_url=ORIGINAL, title="sam3")
+    [observation] = _saved_entry_evidence(SimpleNamespace(news_items=[item], digest=None), entry, None)
+    assert observation.evidence_id.startswith("saved-")
+    assert len(observation.evidence_id) == len("saved-") + 16
+
+
+def test_handoff_reports_a_tokenizer_outage_distinctly_without_a_fetch() -> None:
+    from ai_news_agent.research_tokenizer import TokenizerUnavailable
+    from ai_news_agent.services.research import build_research_handoff
+
+    def unavailable_supplier():
+        raise TokenizerUnavailable("offline")
+
+    fetch = _FakeFetch({})
+    handoff = build_research_handoff(
+        model_supplier=unavailable_supplier, approved_scopes=[], fetch=fetch
+    )
+
+    turn = asyncio.run(
+        handoff(
+            session_id="s1",
+            request_id="r1",
+            target={"digest_id": 1, "display_rank": 1},
+            question="Can it run?",
+            subject=None,
+            context=None,
+            entry=_digest_entry(),
+            continuation_of=None,
+            seed_record=None,
+            refresh=False,
+        )
+    )
+
+    assert turn.record is None
+    assert "tokenizer" in turn.text.lower()
+    assert "no accountable" not in turn.text
+    assert fetch.calls == []
+
+
+def test_model_supplier_runs_off_the_event_loop() -> None:
+    import threading
+    from ai_news_agent.services.research import build_research_handoff
+
+    ticked = threading.Event()
+    observed: list[bool] = []
+
+    def slow_supplier():
+        ticked.wait(2.0)
+        observed.append(ticked.is_set())
+        return None
+
+    handoff = build_research_handoff(
+        model_supplier=slow_supplier, approved_scopes=[], fetch=_FakeFetch({})
+    )
+
+    async def scenario() -> None:
+        async def ticker() -> None:
+            await asyncio.sleep(0.01)
+            ticked.set()
+
+        await asyncio.gather(
+            handoff(session_id="s1", request_id="r1",
+                    target={"digest_id": 1, "display_rank": 1}, question="Q",
+                    subject=None, context=None, entry=_digest_entry(),
+                    continuation_of=None, seed_record=None, refresh=False),
+            ticker(),
+        )
+
+    asyncio.run(scenario())
+
+    assert observed == [True]
+
+
+def test_a_slow_model_supplier_is_bounded_and_reported_as_a_tokenizer_outage(
+    monkeypatch,
+) -> None:
+    import threading
+    from ai_news_agent.services import research as research_service
+    from ai_news_agent.services.research import build_research_handoff
+
+    monkeypatch.setattr(research_service, "_MODEL_SUPPLY_SECONDS", 0.05)
+    release = threading.Event()
+    fetch = _FakeFetch({})
+    handoff = build_research_handoff(
+        model_supplier=lambda: (release.wait(2.0), None)[1],
+        approved_scopes=[],
+        fetch=fetch,
+    )
+
+    turn = asyncio.run(
+        handoff(session_id="s1", request_id="r1",
+                target={"digest_id": 1, "display_rank": 1}, question="Q",
+                subject=None, context=None, entry=_digest_entry(),
+                continuation_of=None, seed_record=None, refresh=False)
+    )
+    release.set()
+
+    assert turn.record is None
+    assert "tokenizer" in turn.text.lower()
+    assert fetch.calls == []
+
+
+def test_saved_record_answer_falls_back_to_stored_text_on_tokenizer_outage() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_tokenizer import TokenizerUnavailable
+    from ai_news_agent.services.research import build_evidence_answer
+
+    def unavailable():
+        raise TokenizerUnavailable("offline")
+
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Can it run?", digest_id=1,
+        display_rank=1, stop_reason="model_stop", continuation_available=False,
+    )
+    text = asyncio.run(
+        build_evidence_answer(model_supplier=unavailable)(record=record, question="Follow-up?")
+    )
+
+    assert "not freshly checked" in text
+
+
+def test_answered_reply_lists_each_source_read_with_its_outcome() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.research_loop import ResearchAnswer, SourceOutcome
+    from ai_news_agent.services.research import format_research_text
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    retrieved_at = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    page = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Read.",
+        requested_url="https://daily.juya.uk/issues/2026-11-14",
+        final_url="https://daily.juya.uk/issues/2026-11-14/",
+        evidence_id="ev2-aaaa", retrieval_outcome="retrieved",
+        extraction_completeness="complete", retrieved_at=retrieved_at, fresh=True,
+        passages=[ResearchPassage(passage_id="ev2-aaaa:p1", text="Alpha launch.")],
+    )
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Q", digest_id=1, display_rank=1,
+        stop_reason="model_stop", continuation_available=False, evidence=[page],
+        answer=ResearchAnswer(summary="Answer.", findings=[]),
+        outcomes=[
+            SourceOutcome(requested_url=page.requested_url, final_url=page.final_url,
+                          retrieval_outcome="retrieved", extraction_completeness="complete",
+                          evidence_id="ev2-aaaa"),
+            SourceOutcome(requested_url="https://huggingface.co/x/missing", final_url=None,
+                          retrieval_outcome="inaccessible",
+                          extraction_completeness="unsuccessful",
+                          evidence_id="inaccessible:https://huggingface.co/x/missing"),
+        ],
+    )
+
+    text = format_research_text(record)
+
+    assert "Sources read in this run:" in text
+    assert (
+        f"{page.final_url} (retrieved/complete), retrieved {retrieved_at.isoformat()}"
+        in text
+    )
+    assert "https://huggingface.co/x/missing (inaccessible): not read" in text
+    assert "not evidence that the information is absent" in text
+
+
+def test_reused_live_read_keeps_its_original_retrieval_time_in_the_reply() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.research_loop import ResearchAnswer
+    from ai_news_agent.services.research import format_research_text
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    retrieved_at = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
+    reused = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Read.",
+        requested_url="https://daily.juya.uk/issues/2026-11-14/",
+        final_url="https://daily.juya.uk/issues/2026-11-14/",
+        evidence_id="ev2-bbbb", retrieval_outcome="retrieved",
+        extraction_completeness="complete", retrieved_at=retrieved_at, fresh=False,
+        passages=[ResearchPassage(passage_id="ev2-bbbb:p1", text="Alpha launch.")],
+    )
+    record = ResearchRecord(
+        session_id="s1", request_id="r2", question="Q", digest_id=1, display_rank=1,
+        stop_reason="model_stop", continuation_available=False, evidence=[reused],
+        answer=ResearchAnswer(summary="Answer.", findings=[]),
+    )
+
+    text = format_research_text(record)
+
+    assert (
+        f"- {reused.requested_url} (retrieved {retrieved_at.isoformat()}; "
+        "reused from the earlier record, not freshly checked)"
+    ) in text

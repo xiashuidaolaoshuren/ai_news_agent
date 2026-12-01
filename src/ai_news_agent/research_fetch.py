@@ -263,7 +263,7 @@ def _evidence_id(final_url: str, blocks: list[str]) -> str:
     for block in blocks:
         digest.update(b"\x00")
         digest.update(block.encode("utf-8"))
-    return f"ev1-{digest.hexdigest()}"
+    return f"ev2-{digest.hexdigest()[:16]}"
 
 
 def _extract(

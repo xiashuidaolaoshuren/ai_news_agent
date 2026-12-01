@@ -671,7 +671,8 @@ def test_evidence_and_passage_ids_depend_only_on_content_and_final_url() -> None
         assert [p.passage_id for p in again.passages] == [
             p.passage_id for p in repeat.passages
         ]
-        assert again.evidence_id.startswith("ev1-")
+        assert again.evidence_id.startswith("ev2-")
+        assert len(again.evidence_id) == len("ev2-") + 16
 
         assert changed.evidence_id != again.evidence_id
         assert [p.passage_id for p in changed.passages] != [

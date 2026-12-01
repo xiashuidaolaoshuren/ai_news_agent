@@ -250,3 +250,52 @@ def test_async_research_model_refuses_an_unaccountable_provider_model() -> None:
             guard=None,
             client_factory=forbidden,
         )
+
+
+def test_research_counts_deepseek_flash_with_the_pinned_tokenizer(monkeypatch) -> None:
+    import pytest
+
+    from ai_news_agent import research_tokenizer
+    from ai_news_agent.llm import _research_encoding
+
+    sentinel = object()
+    monkeypatch.setattr(research_tokenizer, "load_deepseek_tokenizer", lambda: sentinel)
+
+    assert _research_encoding("deepseek-flash") is sentinel
+    for name in ("deepseek-v4-flash", "definitely-unknown-model-xyz"):
+        with pytest.raises(ValueError):
+            _research_encoding(name)
+
+
+def test_deepseek_flash_research_requests_disable_thinking_and_ask_for_json() -> None:
+    import asyncio
+
+    from ai_news_agent.llm import AsyncResearchModel
+
+    class _Completions:
+        def __init__(self) -> None:
+            self.kwargs: dict = {}
+
+        async def create(self, **kwargs):
+            self.kwargs = kwargs
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))]
+            )
+
+    class _Encoding:
+        def encode(self, text: str) -> list[str]:
+            return list(text)
+
+    def _model(name: str, completions: _Completions) -> AsyncResearchModel:
+        client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        return AsyncResearchModel(client=client, model=name, encoding=_Encoding())
+
+    flash = _Completions()
+    asyncio.run(_model("deepseek-flash", flash).complete("Reply with JSON only.", max_output_tokens=768))
+    assert flash.kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert flash.kwargs["response_format"] == {"type": "json_object"}
+
+    other = _Completions()
+    asyncio.run(_model("research-model", other).complete("prompt", max_output_tokens=768))
+    assert "extra_body" not in other.kwargs
+    assert "response_format" not in other.kwargs

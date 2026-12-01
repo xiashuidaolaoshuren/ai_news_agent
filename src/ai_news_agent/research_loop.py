@@ -207,7 +207,9 @@ class ResearchRunner:
     ) -> ResearchRunResult:
         """Investigate; seeds are reused saved evidence, never a new grant."""
         overall_deadline = self._clock() + self._limits.deadline_seconds
-        evidence: list[ResearchObservation] = list(seed_evidence or [])
+        evidence: list[ResearchObservation] = [
+            _reused(observation) for observation in seed_evidence or []
+        ]
         outcomes: list[SourceOutcome] = []
         cached: dict[str, ResearchObservation] = {}
         attempts: dict[str, int] = {}
@@ -455,6 +457,13 @@ class ResearchRunner:
         )
 
 
+def _reused(observation: ResearchObservation) -> ResearchObservation:
+    """Seed evidence was not read in this run, whatever its supplied flag says."""
+    if not observation.fresh:
+        return observation
+    return observation.model_copy(update={"fresh": False})
+
+
 class _TokenAccountingUnavailable(Exception):
     """The adapter cannot bound the outgoing prompt, so no call may be made."""
 
@@ -626,15 +635,7 @@ def _evidence_section(
         lines.append(f"completeness: {observation.extraction_completeness}")
         if observation.snapshot_at is not None:
             lines.append(f"saved digest snapshot: {observation.snapshot_at.isoformat()}")
-        if not observation.fresh:
-            retrieved = (
-                observation.retrieved_at.isoformat()
-                if observation.retrieved_at is not None
-                else "time not recorded"
-            )
-            lines.append(
-                f"freshness: reused saved evidence, retrieved {retrieved}"
-            )
+        lines.append(_freshness_label(observation))
         formatted = observation.data.get("formatted_text")
         if include_formatted and isinstance(formatted, str) and formatted.strip():
             lines.append("formatted_text:")
@@ -654,6 +655,20 @@ def _evidence_section(
             f"/{outcome.extraction_completeness}"
         )
     return "\n".join(lines)
+
+
+def _freshness_label(observation: ResearchObservation) -> str:
+    """Say what happened to one source in this run, never more than that."""
+    if observation.retrieval_outcome != "retrieved":
+        return f"freshness: not read in this run ({observation.retrieval_outcome})"
+    retrieved = (
+        observation.retrieved_at.isoformat()
+        if observation.retrieved_at is not None
+        else "time not recorded"
+    )
+    if observation.fresh:
+        return f"freshness: read in this run, retrieved {retrieved}"
+    return f"freshness: reused saved evidence, retrieved {retrieved}"
 
 
 _MAX_RENDERED_CANDIDATES = 8
