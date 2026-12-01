@@ -16,11 +16,14 @@ const props = defineProps<{
   animate?: boolean
   /** Where this section's rows start in the digest-wide stagger count. */
   startIndex?: number
+  /** Research on each row; only a conversation digest opts in. */
+  research?: boolean
 }>()
 
 const emit = defineEmits<{
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
+  research: [ref: RefVm]
   'goto-related': [ref: RefVm]
 }>()
 
@@ -81,8 +84,10 @@ function rowRise(entry: EntryVm): number | null {
             :entry="entry"
             :digest-id="props.digestId"
             :rise="rowRise(entry)"
+            :research="props.research === true"
             @deepdive="emit('deepdive', $event)"
             @ask="emit('ask', $event)"
+            @research="emit('research', $event)"
             @goto-related="emit('goto-related', $event)"
           />
         </ol>
@@ -95,8 +100,10 @@ function rowRise(entry: EntryVm): number | null {
       :digest-id="props.digestId"
       :animate="props.animate === true"
       :start-index="props.startIndex ?? 0"
+      :research="props.research === true"
       @deepdive="emit('deepdive', $event)"
       @ask="emit('ask', $event)"
+      @research="emit('research', $event)"
       @goto-related="emit('goto-related', $event)"
     />
 
@@ -107,8 +114,10 @@ function rowRise(entry: EntryVm): number | null {
         :entry="entry"
         :digest-id="props.digestId"
         :rise="rowRise(entry)"
+        :research="props.research === true"
         @deepdive="emit('deepdive', $event)"
         @ask="emit('ask', $event)"
+        @research="emit('research', $event)"
         @goto-related="emit('goto-related', $event)"
       />
     </ol>

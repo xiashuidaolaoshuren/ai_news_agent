@@ -70,6 +70,25 @@ describe('EntryRow', () => {
     expect(footButtons[1]!.text()).toContain('Ask about this')
   })
 
+  it('offers research only when the digest opts in', async () => {
+    const entry = githubEntry()
+    const plain = mount(EntryRow, { props: { entry, digestId: DIGEST_ID } })
+    expect(plain.find('[data-od-id="research-github-1"]').exists()).toBe(false)
+
+    const wrapper = mount(EntryRow, {
+      props: { entry, digestId: DIGEST_ID, research: true },
+    })
+    const research = wrapper.get('[data-od-id="research-github-1"]')
+    expect(research.classes()).toContain('link-btn')
+    expect(research.text()).toContain('Research')
+    await research.trigger('click')
+
+    expect(wrapper.emitted('research')).toEqual([
+      [{ digestId: DIGEST_ID, rank: entry.rank, title: entry.title, lang: 'en' }],
+    ])
+    expect(wrapper.emitted('ask')).toBeUndefined()
+  })
+
   it('renders blank-line-separated Juya prose as separate paragraphs', () => {
     const wrapper = mount(EntryRow, {
       props: {

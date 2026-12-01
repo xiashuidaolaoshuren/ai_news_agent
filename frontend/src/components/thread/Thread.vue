@@ -58,6 +58,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
+  research: [ref: RefVm]
+  /** Continue one saved investigation, naming its record. */
+  continueResearch: [recordRequestId: string]
+  /** Stage a question about one saved record. */
+  askRecord: [recordRequestId: string]
   suggest: [text: string]
   runAgain: []
   /** Poll the request again after the reconnect attempts ran out. */
@@ -80,6 +85,22 @@ const emit = defineEmits<{
  * A cancelled reply loaded from the transcript carries no live source counts and
  * no client clock, so only its copy is known.
  */
+/** Why a saved investigation stopped, or nothing when it finished on its own. */
+const RESEARCH_STOP_REASONS: Record<string, string> = {
+  no_progress: 'Stopped because repeated reads added no new evidence.',
+  retrieval_limit: 'Stopped because the retrieval limit was reached.',
+  model_call_limit: 'Stopped because the model-call limit was reached.',
+  deadline: 'Stopped because the time budget was reached.',
+  payload_limit: 'Stopped because the evidence did not fit the prompt budget.',
+  token_limit: 'Stopped because the token budget was reached.',
+  invalid_decision: 'Stopped because a model decision was not usable.',
+  final_failure: 'Stopped because the final answer could not be produced.',
+}
+
+function researchStopReason(reason: string): string | null {
+  return RESEARCH_STOP_REASONS[reason] ?? null
+}
+
 const PERSISTED_CANCELLED: CancelledVm = {
   mode: 'digest',
   at: null,
@@ -519,8 +540,10 @@ defineExpose({ gotoRef })
             :digest="message.digest"
             :animate="isFresh(message)"
             :repeat="message.repeat ?? null"
+            research
             @deepdive="emit('deepdive', $event)"
             @ask="emit('ask', $event)"
+            @research="emit('research', $event)"
             @goto-related="gotoRef($event)"
             @repeat="emit('repeat', $event)"
             @open-settings="emit('openSettings', $event)"
@@ -548,7 +571,36 @@ defineExpose({ gotoRef })
             :state="message.alert"
             @run-again="emit('runAgain')"
           />
-          <MarkdownReply v-else :text="message.text" />
+          <template v-else>
+            <MarkdownReply :text="message.text" />
+            <div v-if="message.research" class="entry-foot">
+              <p
+                v-if="researchStopReason(message.research.stopReason)"
+                class="muted"
+                role="status"
+                data-od-id="research-stop"
+              >
+                {{ researchStopReason(message.research.stopReason) }}
+              </p>
+              <button
+                v-if="message.research.continuationAvailable"
+                type="button"
+                class="link-btn"
+                data-od-id="research-continue"
+                @click="emit('continueResearch', message.research.recordRequestId)"
+              >
+                Continue research
+              </button>
+              <button
+                type="button"
+                class="link-btn"
+                data-od-id="research-saved"
+                @click="emit('askRecord', message.research.recordRequestId)"
+              >
+                Ask about saved evidence
+              </button>
+            </div>
+          </template>
           <div
             v-if="message.replyRef && message.relatedRanks?.length"
             class="row-related"
@@ -612,8 +664,10 @@ defineExpose({ gotoRef })
           <DigestReply
             :digest="props.liveDigest"
             animate
+            research
             @deepdive="emit('deepdive', $event)"
             @ask="emit('ask', $event)"
+            @research="emit('research', $event)"
             @goto-related="gotoRef($event)"
             @open-settings="emit('openSettings', $event)"
           />

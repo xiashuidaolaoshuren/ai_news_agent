@@ -541,6 +541,127 @@ def test_deep_dive_reply_carries_related_ranks_when_digest_is_off_page(
     assert by_role["user"]["followup_related_display_ranks"] == []
 
 
+def _seed_saved_research_reply(
+    client,
+    session_id: str,
+    *,
+    request_id: str,
+    digest_id: int,
+    stop_reason: str,
+    continuation_available: bool,
+) -> None:
+    """Commit one research reply and its saved record through the real service."""
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+
+    service = client.app.state.application.session_service
+    created = service.begin_request(
+        session_id,
+        content="Research this entry",
+        request_id=request_id,
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": "Research this entry",
+                "subject": None,
+                "continuation_of": None,
+            },
+        },
+    )
+    service.complete_request(
+        session_id,
+        request_id,
+        status="succeeded",
+        content=f"Saved research answer {request_id}.",
+        research_record=ResearchRecord(
+            session_id=session_id,
+            request_id=request_id,
+            question="Research this entry",
+            digest_id=digest_id,
+            display_rank=1,
+            stop_reason=stop_reason,
+            continuation_available=continuation_available,
+        ),
+    )
+
+
+def test_reloaded_research_reply_keeps_its_summary_on_an_older_page(
+    tmp_path: Path,
+) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    _seed_saved_research_reply(
+        client,
+        session_id,
+        request_id="req-research",
+        digest_id=digest_id,
+        stop_reason="retrieval_limit",
+        continuation_available=True,
+    )
+    service = client.app.state.application.session_service
+    saved_reply = next(
+        message
+        for message in service.list_messages(session_id)
+        if message.content == "Saved research answer req-research."
+    )
+    for index in range(3):
+        filler = service.begin_request(
+            session_id, content=f"Later question {index}", request_id=f"later-{index}"
+        )
+        service.complete_request(
+            session_id, filler.id, status="succeeded", content=f"Later answer {index}"
+        )
+
+    newest = client.get(f"/api/v1/sessions/{session_id}/messages?limit=2").json()
+    assert "Saved research answer req-research." not in {
+        message["content"] for message in newest["messages"]
+    }
+    older = client.get(
+        f"/api/v1/sessions/{session_id}/messages?limit=20&cursor={newest['next_cursor']}"
+    ).json()
+    saved = next(
+        message
+        for message in older["messages"]
+        if message["id"] == saved_reply.id
+    )
+    expected = {
+        "record_request_id": "req-research",
+        "stop_reason": "retrieval_limit",
+        "continuation_available": True,
+    }
+    assert saved["research"] == expected
+    for message in older["messages"]:
+        if message["id"] != saved["id"]:
+            assert message["research"] is None
+
+    other = _build_test_client(fake=True, db_path=tmp_path / "other-session.db")
+    other_session = other.post("/api/v1/sessions").json()["id"]
+    _seed_saved_research_reply(
+        other,
+        other_session,
+        request_id="req-research",
+        digest_id=1,
+        stop_reason="model_stop",
+        continuation_available=False,
+    )
+    other_page = other.get(f"/api/v1/sessions/{other_session}/messages").json()
+    other_saved = next(
+        message
+        for message in other_page["messages"]
+        if message["content"] == "Saved research answer req-research."
+    )
+    assert other_saved["research"] == {
+        "record_request_id": "req-research",
+        "stop_reason": "model_stop",
+        "continuation_available": False,
+    }
+    assert other_saved["id"] != saved["id"]
+
+
 def test_post_message_rejects_followup_target_from_other_session(
     tmp_path: Path,
 ) -> None:

@@ -109,6 +109,15 @@ export interface MessageVm {
   repeat?: RepeatVm
   /** A Juya request waiting for confirmation before the digest is written. */
   juyaConfirm?: JuyaConfirmVm
+  /** A saved research reply: the record its controls act on, and why it stopped. */
+  research?: ResearchReplyVm
+}
+
+/** The controls a saved research reply keeps after the live answer stands down. */
+export interface ResearchReplyVm {
+  recordRequestId: string
+  stopReason: string
+  continuationAvailable: boolean
 }
 
 /** The pending Juya confirmation shown in the thread. */
@@ -577,6 +586,7 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
     text: message.content,
     createdAt: message.created_at,
     warnings: warnings.map((warning) => toWarningVm(warning)),
+    research: researchReply(message),
   }
   if (message.role === 'user') {
     vm.kind = 'user'
@@ -662,6 +672,18 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
  * carries them on the message, so they survive the digest being on an older page;
  * the loaded digest rows stay as the fallback.
  */
+function researchReply(message: MessageOut): ResearchReplyVm | undefined {
+  const research = message.research
+  if (message.role !== 'assistant' || research == null) {
+    return undefined
+  }
+  return {
+    recordRequestId: research.record_request_id,
+    stopReason: research.stop_reason,
+    continuationAvailable: research.continuation_available,
+  }
+}
+
 function attachDeepDiveRelated(
   vm: MessageVm,
   context: MessageMapContext | undefined,

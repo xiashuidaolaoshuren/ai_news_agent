@@ -497,6 +497,117 @@ describe('composer prefill', () => {
     expect(controller.focusToken.value).toBe(1)
   })
 
+  it('stages a research entry without sending or discarding the draft', async () => {
+    const { controller, draft, sends } = await ready()
+    draft.value = 'scratch'
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+
+    controller.research(ref)
+
+    expect(draft.value).toBe('scratch')
+    expect(sends).toEqual([])
+    expect(controller.vm.value.ref).toEqual(ref)
+    expect(controller.vm.value.scope).toBe('research')
+    expect(controller.vm.value.placeholder).toBe('Research d15 #3…')
+    expect(controller.focusToken.value).toBe(1)
+
+    controller.askAbout(ref)
+    expect(controller.vm.value.scope).toBe('ask')
+    expect(draft.value).toBe('')
+  })
+
+  it('sends a research question for the staged entry and clears it', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    controller.research(ref)
+    draft.value = '  Can it run on 8 GB?  '
+
+    expect(controller.send()).toBe(true)
+
+    expect(sends[0]?.body).toMatchObject({
+      content: 'Can it run on 8 GB?',
+      research_target: { digest_id: 15, display_rank: 3 },
+    })
+    expect(sends[0]?.body.followup_action).toBeUndefined()
+    expect(sends[0]?.body.followup_target).toBeUndefined()
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(sends[0]?.body.client_request_id).toBeTruthy()
+    expect(marked[0]?.ref).toEqual(ref)
+    expect(draft.value).toBe('')
+    expect(controller.vm.value.ref).toBeNull()
+    expect(controller.vm.value.scope).toBe('none')
+  })
+
+  it('asks about a saved record without fetching or keeping an entry target', async () => {
+    const { controller, draft, sends } = await ready()
+    draft.value = 'scratch'
+
+    controller.askRecord('req-"research\\note')
+
+    expect(draft.value).toBe('scratch')
+    expect(sends).toEqual([])
+    expect(controller.vm.value.scope).toBe('record')
+    expect(controller.vm.value.ref).toBeNull()
+    expect(controller.vm.value.recordId).toBe('req-"research\\note')
+    expect(controller.vm.value.placeholder).toContain('saved research record')
+    expect(controller.focusToken.value).toBe(1)
+
+    draft.value = '  Which format?  '
+    expect(controller.send()).toBe(true)
+
+    expect(sends[0]?.body.content).toBe(
+      `Research record ${JSON.stringify('req-"research\\note')}: Which format?`,
+    )
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(sends[0]?.body.followup_action).toBeUndefined()
+    expect(sends[0]?.body.followup_target).toBeUndefined()
+    expect(controller.vm.value.scope).toBe('none')
+  })
+
+  it('drops a staged entry when the question moves to a saved record', async () => {
+    const { controller, sends } = await ready()
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+
+    controller.askRecord('req-research')
+    controller.setText('Which format?')
+    controller.send()
+
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.content).toBe('Research record "req-research": Which format?')
+  })
+
+  it('continues a saved record immediately without touching the draft', async () => {
+    const harness = makeComposer()
+    const controller = createComposerController({
+      ...harness.deps,
+      lifecycle: {
+        ...harness.deps.lifecycle,
+        async send(sessionId: string, body: PostMessageBody): Promise<void> {
+          harness.sends.push({ sessionId, body })
+          harness.snapshot.value = { ...idleSnapshot(), state: 'streaming' }
+        },
+      } as RequestLifecycle,
+    })
+    await controller.load()
+    const { draft, sends } = harness
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+    draft.value = 'scratch'
+
+    expect(controller.continueResearch('req-research')).toBe(true)
+    expect(controller.continueResearch('req-research')).toBe(false)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body.content).toBe('Continue')
+    expect(sends[0]?.body.research_continuation_of).toBe('req-research')
+    expect(sends[0]?.body.client_request_id).toBeTruthy()
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.followup_action).toBeUndefined()
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
+    expect(controller.vm.value.ref?.digestId).toBe(15)
+  })
+
   it('sends the deep-dive bubble in the entry language', async () => {
     const { controller, sends, marked } = await ready()
     const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell', lang: 'zh-CN' }

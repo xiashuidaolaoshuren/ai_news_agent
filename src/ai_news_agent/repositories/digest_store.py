@@ -505,6 +505,43 @@ class DigestStore:
             ),
         )
 
+    def research_summaries_for_messages(
+        self, session_id: str, message_ids: list[int]
+    ) -> dict[int, dict[str, object]]:
+        """Saved-record controls for the assistant replies on one message page.
+
+        Only a succeeded request that actually saved a record qualifies, and only
+        the three control fields come back, never the evidence or the answer.
+        """
+        if not message_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in message_ids)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT request.assistant_message_id AS message_id,
+                       record.request_id AS record_request_id,
+                       record.stop_reason AS stop_reason,
+                       record.continuation_available AS continuation_available
+                FROM session_requests AS request
+                JOIN research_records AS record
+                  ON record.session_id = request.session_id
+                 AND record.request_id = request.id
+                WHERE request.session_id = ?
+                  AND request.status = 'succeeded'
+                  AND request.assistant_message_id IN ({placeholders})
+                """,
+                (session_id, *message_ids),
+            ).fetchall()
+        return {
+            int(row["message_id"]): {
+                "record_request_id": row["record_request_id"],
+                "stop_reason": row["stop_reason"],
+                "continuation_available": bool(row["continuation_available"]),
+            }
+            for row in rows
+        }
+
     def get_research_record(self, session_id: str, request_id: str) -> ResearchRecord | None:
         """Load one session-owned record, or none when that request has no record."""
         with self._conn() as conn:

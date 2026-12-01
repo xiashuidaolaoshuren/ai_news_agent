@@ -77,6 +77,34 @@ describe('toMessageVm kinds', () => {
     expect(vm.digest?.itemCount).toBe(0)
   })
 
+  it('keeps a saved research summary on the settled reply', () => {
+    const saved = toMessageVm(
+      message({
+        id: 4,
+        sequence: 4,
+        role: 'assistant',
+        content: 'Saved research answer.',
+        research: {
+          record_request_id: 'req-research',
+          stop_reason: 'retrieval_limit',
+          continuation_available: true,
+        },
+      }),
+    )
+
+    expect(saved.kind).toBe('markdown')
+    expect(saved.research).toEqual({
+      recordRequestId: 'req-research',
+      stopReason: 'retrieval_limit',
+      continuationAvailable: true,
+    })
+
+    const plain = toMessageVm(
+      message({ id: 5, sequence: 5, role: 'assistant', content: 'Ordinary answer.' }),
+    )
+    expect(plain.research).toBeUndefined()
+  })
+
   it('marks a plain assistant reply as markdown', () => {
     const vm = toMessageVm(
       message({ id: 3, sequence: 3, role: 'assistant', content: '## Answer', run_id: null }),

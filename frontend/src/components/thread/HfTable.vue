@@ -12,11 +12,14 @@ const props = defineProps<{
   animate?: boolean
   /** Where this table's rows start in the digest-wide stagger count. */
   startIndex?: number
+  /** Research beside the row actions; only a conversation digest opts in. */
+  research?: boolean
 }>()
 
 const emit = defineEmits<{
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
+  research: [ref: RefVm]
   'goto-related': [ref: RefVm]
 }>()
 
@@ -142,6 +145,16 @@ function relatedRef(rank: number): RefVm {
                 @click="emit('ask', rowRef(entry))"
               >
                 <AppIcon name="reply" />{{ tr('askAbout') }}
+              </button>
+              <button
+                v-if="props.research"
+                type="button"
+                class="link-btn"
+                :data-od-id="`research-hf-${entry.rank}`"
+                :aria-label="tr('hfResearchAria', { title: rowRef(entry).title })"
+                @click="emit('research', rowRef(entry))"
+              >
+                <AppIcon name="search" />{{ tr('research') }}
               </button>
             </div>
           </td>

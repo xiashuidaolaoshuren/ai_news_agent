@@ -19,13 +19,16 @@ const props = withDefaults(
     rise?: number | null
     /** Deep dive and Ask buttons; off for a digest the conversation cannot target. */
     actions?: boolean
+    /** Research beside the other actions; only a conversation digest opts in. */
+    research?: boolean
   }>(),
-  { actions: true },
+  { actions: true, research: false },
 )
 
 const emit = defineEmits<{
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
+  research: [ref: RefVm]
   'goto-related': [ref: RefVm]
 }>()
 
@@ -234,6 +237,15 @@ const showsBackground = computed(
           @click="emit('ask', refForEntry())"
         >
           <AppIcon name="reply" />{{ tr('askAbout') }}
+        </button>
+        <button
+          v-if="props.research"
+          type="button"
+          class="link-btn"
+          :data-od-id="`research-${props.entry.kind}-${props.entry.rank}`"
+          @click="emit('research', refForEntry())"
+        >
+          <AppIcon name="search" />{{ tr('research') }}
         </button>
       </div>
     </div>

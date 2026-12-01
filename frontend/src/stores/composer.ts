@@ -28,7 +28,7 @@ import {
   type SourceOption,
 } from '@/vm/composer'
 import type { SentSourcesInput } from '@/vm/session'
-import type { RefVm } from '@/vm/types'
+import type { DraftScope, RefVm } from '@/vm/types'
 
 /** One `GET /sources` payload: the visible catalog and the names it hides. */
 export interface SourceCatalog {
@@ -138,6 +138,10 @@ export function createComposerController(deps: ComposerDeps) {
   const errors = ref<ComposerErrors>({})
   /** Follow-up target for "Ask about this" messages; cleared after send. */
   const targetRef = ref<RefVm | null>(null)
+  /** What the staged entry is for. Ask and research never share one send. */
+  const draftScope = ref<DraftScope>('none')
+  /** The saved record a staged question asks about, when the scope is `record`. */
+  const recordId = ref<string | null>(null)
 
   /** The one-time count notice, reactive so a dismissal hides it at once. */
   const countsSeen = ref(deps.countsSeen())
@@ -151,6 +155,8 @@ export function createComposerController(deps: ComposerDeps) {
     selected.value = [...prefs.selected]
     errors.value = {}
     targetRef.value = null
+    draftScope.value = 'none'
+    recordId.value = null
   }
 
   /** One `GET /sources` call supplies both the visible catalog and the hidden names. */
@@ -237,6 +243,8 @@ export function createComposerController(deps: ComposerDeps) {
       busy: active.value,
       notice: notice.value,
       ref: targetRef.value,
+      scope: draftScope.value,
+      recordId: recordId.value,
       countsSeen: countsSeen.value,
       loadFailed: deps.loadFailed(),
       confirmPending: confirmPending.value && confirmBlocked.value,
@@ -311,6 +319,8 @@ export function createComposerController(deps: ComposerDeps) {
   function handleSendFailure(caught: unknown): void {
     if (isFollowupTargetHttpError(caught)) {
       targetRef.value = null
+      draftScope.value = 'none'
+      recordId.value = null
       errors.value = { send: FOLLOWUP_TARGET_UNAVAILABLE }
       return
     }
@@ -353,13 +363,21 @@ export function createComposerController(deps: ComposerDeps) {
     const content = draftText.trim()
     deps.draft.value = ''
     const ref = targetRef.value
+    const scope = draftScope.value
+    const savedRecord = recordId.value
     targetRef.value = null
+    draftScope.value = 'none'
+    recordId.value = null
     const body: PostMessageBody = {
-      content,
+      content: scope === 'record' && savedRecord !== null
+        ? `Research record ${JSON.stringify(savedRecord)}: ${content}`
+        : content,
       client_request_id: deps.newId(),
       juya_item_mode: 'stories',
     }
-    if (ref !== null) {
+    if (ref !== null && scope === 'research') {
+      body.research_target = followupTargetPayload(ref)
+    } else if (ref !== null && scope === 'ask') {
       body.followup_target = followupTargetPayload(ref)
       body.followup_action = 'ask'
     }
@@ -447,13 +465,61 @@ export function createComposerController(deps: ComposerDeps) {
   /** Set the ask-about target and focus the composer (no send). */
   function askAbout(ref: RefVm): void {
     targetRef.value = ref
+    recordId.value = null
+    draftScope.value = 'ask'
     deps.draft.value = ''
+    clearError('text')
+    focusToken.value += 1
+  }
+
+  /** Stage one entry for research, keeping whatever the user already typed. */
+  function research(ref: RefVm): void {
+    targetRef.value = ref
+    recordId.value = null
+    draftScope.value = 'research'
+    clearError('text')
+    focusToken.value += 1
+  }
+
+  /** Continue one saved investigation now, without changing the staged draft. */
+  function continueResearch(recordRequestId: string): boolean {
+    if (active.value) {
+      sendBlocked.value = true
+      return false
+    }
+    const sessionId = deps.session()?.id
+    if (sessionId === undefined) {
+      return false
+    }
+    errors.value = {}
+    sendBlocked.value = false
+    const body: PostMessageBody = {
+      content: 'Continue',
+      client_request_id: deps.newId(),
+      juya_item_mode: 'stories',
+      research_continuation_of: recordRequestId,
+    }
+    deps.markUserSent('Continue', {
+      names: [...selected.value],
+      perSource: null,
+    })
+    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    return true
+  }
+
+  /** Stage a question about one saved record, replacing any staged entry. */
+  function askRecord(id: string): void {
+    targetRef.value = null
+    recordId.value = id
+    draftScope.value = 'record'
     clearError('text')
     focusToken.value += 1
   }
 
   function removeRef(): void {
     targetRef.value = null
+    recordId.value = null
+    draftScope.value = 'none'
   }
 
   /** Stop the run this conversation owns. */
@@ -504,11 +570,16 @@ export function createComposerController(deps: ComposerDeps) {
     errors,
     focusToken,
     targetRef,
+    draftScope,
+    recordId,
     load,
     send,
     deepDive,
     repeat,
     askAbout,
+    research,
+    askRecord,
+    continueResearch,
     removeRef,
     cancel,
     setText,

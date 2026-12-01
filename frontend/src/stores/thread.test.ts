@@ -376,6 +376,63 @@ describe('thread store pending user message', () => {
   })
 })
 
+describe('thread store saved research', () => {
+  it('keeps a reloaded summary and drops a stale load from another conversation', async () => {
+    let release: (page: MessageOut[]) => void = () => undefined
+    const store = makeStore({
+      loadMessages: (sessionId) =>
+        sessionId === 's1'
+          ? Promise.resolve([
+              message({
+                id: 8,
+                sequence: 8,
+                role: 'assistant',
+                session_id: 's1',
+                content: 'Saved research answer.',
+                research: {
+                  record_request_id: 'req-research',
+                  stop_reason: 'retrieval_limit',
+                  continuation_available: true,
+                },
+              }),
+            ])
+          : new Promise<MessageOut[]>((resolve) => {
+              release = resolve
+            }),
+    })
+
+    const opening = store.controller.openSession(sessionOut({ id: 's2' }))
+    await store.controller.openSession(sessionOut())
+    await vi.waitFor(() =>
+      expect(store.controller.messages.value[0]?.research).toEqual({
+        recordRequestId: 'req-research',
+        stopReason: 'retrieval_limit',
+        continuationAvailable: true,
+      }),
+    )
+
+    release([
+      message({
+        id: 3,
+        sequence: 3,
+        role: 'assistant',
+        session_id: 's2',
+        content: 'Other conversation.',
+        research: {
+          record_request_id: 'other',
+          stop_reason: 'model_stop',
+          continuation_available: false,
+        },
+      }),
+    ])
+    await opening
+
+    expect(store.controller.messages.value.map((item) => item.research?.recordRequestId)).toEqual([
+      'req-research',
+    ])
+  })
+})
+
 describe('thread store sidebar refresh', () => {
   it('asks for a refreshed record once the run is under way and again when it settles', async () => {
     const gate = deferred()

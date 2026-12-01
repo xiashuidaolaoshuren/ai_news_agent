@@ -81,6 +81,16 @@ class ResolvedRequestOut(BaseModel):
     audience: str | None = None
 
 
+class ResearchSummaryOut(BaseModel):
+    """The three fields a saved research reply needs to offer its controls."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    record_request_id: str
+    stop_reason: str
+    continuation_available: bool
+
+
 class MessageOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -104,6 +114,8 @@ class MessageOut(BaseModel):
     juya_confirmation: JuyaConfirmationOut | None = None
     #: How the assistant message's digest run ended, when it saved one.
     collection_outcome: CollectionOutcome | None = None
+    #: The saved investigation behind this reply, so its controls survive reload.
+    research: ResearchSummaryOut | None = None
 
 
 class MessageListPage(BaseModel):

@@ -752,6 +752,16 @@
                         "path": {
                           "title": "Path",
                           "type": "string"
+                        },
+                        "research": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ResearchSummaryOut"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -1684,6 +1694,31 @@
                         "name"
                       ],
                       "title": "PublisherOwnerView",
+                      "type": "object"
+                    },
+                    "ResearchSummaryOut": {
+                      "additionalProperties": false,
+                      "description": "The three fields a saved research reply needs to offer its controls.",
+                      "properties": {
+                        "record_request_id": {
+                          "title": "Record Request Id",
+                          "type": "string"
+                        },
+                        "stop_reason": {
+                          "title": "Stop Reason",
+                          "type": "string"
+                        },
+                        "continuation_available": {
+                          "title": "Continuation Available",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "record_request_id",
+                        "stop_reason",
+                        "continuation_available"
+                      ],
+                      "title": "ResearchSummaryOut",
                       "type": "object"
                     },
                     "ResolvedRequestOut": {
@@ -2363,6 +2398,16 @@
                         "path": {
                           "title": "Path",
                           "type": "string"
+                        },
+                        "research": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/ResearchSummaryOut"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
@@ -3295,6 +3340,31 @@
                         "name"
                       ],
                       "title": "PublisherOwnerView",
+                      "type": "object"
+                    },
+                    "ResearchSummaryOut": {
+                      "additionalProperties": false,
+                      "description": "The three fields a saved research reply needs to offer its controls.",
+                      "properties": {
+                        "record_request_id": {
+                          "title": "Record Request Id",
+                          "type": "string"
+                        },
+                        "stop_reason": {
+                          "title": "Stop Reason",
+                          "type": "string"
+                        },
+                        "continuation_available": {
+                          "title": "Continuation Available",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "record_request_id",
+                        "stop_reason",
+                        "continuation_available"
+                      ],
+                      "title": "ResearchSummaryOut",
                       "type": "object"
                     },
                     "ResolvedRequestOut": {
@@ -5441,6 +5511,16 @@
               }
             ],
             "title": "Collection Outcome"
+          },
+          "research": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchSummaryOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -5651,6 +5731,27 @@
             ],
             "title": "Followup Action"
           },
+          "research_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "research_continuation_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Continuation Of"
+          },
           "repeat_of_user_message_id": {
             "anyOf": [
               {
@@ -5827,6 +5928,50 @@
           "completed_at"
         ],
         "title": "RequestOut"
+      },
+      "ResearchSummaryOut": {
+        "properties": {
+          "record_request_id": {
+            "type": "string",
+            "title": "Record Request Id"
+          },
+          "stop_reason": {
+            "type": "string",
+            "title": "Stop Reason"
+          },
+          "continuation_available": {
+            "type": "boolean",
+            "title": "Continuation Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record_request_id",
+          "stop_reason",
+          "continuation_available"
+        ],
+        "title": "ResearchSummaryOut",
+        "description": "The three fields a saved research reply needs to offer its controls."
+      },
+      "ResearchTarget": {
+        "properties": {
+          "digest_id": {
+            "type": "integer",
+            "title": "Digest Id"
+          },
+          "display_rank": {
+            "type": "integer",
+            "title": "Display Rank"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "digest_id",
+          "display_rank"
+        ],
+        "title": "ResearchTarget"
       },
       "ResolvedRequestOut": {
         "properties": {
@@ -7542,6 +7687,33 @@
         "type": "object"
       },
       "DonePayload": {
+        "$defs": {
+          "ResearchSummaryOut": {
+            "additionalProperties": false,
+            "description": "The three fields a saved research reply needs to offer its controls.",
+            "properties": {
+              "record_request_id": {
+                "title": "Record Request Id",
+                "type": "string"
+              },
+              "stop_reason": {
+                "title": "Stop Reason",
+                "type": "string"
+              },
+              "continuation_available": {
+                "title": "Continuation Available",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "record_request_id",
+              "stop_reason",
+              "continuation_available"
+            ],
+            "title": "ResearchSummaryOut",
+            "type": "object"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "request_id": {
@@ -7566,6 +7738,17 @@
           "path": {
             "title": "Path",
             "type": "string"
+          },
+          "research": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchSummaryOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -9007,6 +9190,17 @@
               "path": {
                 "title": "Path",
                 "type": "string"
+              },
+              "research": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ResearchSummaryOut"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               }
             },
             "required": [
@@ -9016,6 +9210,31 @@
               "path"
             ],
             "title": "DonePayload",
+            "type": "object"
+          },
+          "ResearchSummaryOut": {
+            "additionalProperties": false,
+            "description": "The three fields a saved research reply needs to offer its controls.",
+            "properties": {
+              "record_request_id": {
+                "title": "Record Request Id",
+                "type": "string"
+              },
+              "stop_reason": {
+                "title": "Stop Reason",
+                "type": "string"
+              },
+              "continuation_available": {
+                "title": "Continuation Available",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "record_request_id",
+              "stop_reason",
+              "continuation_available"
+            ],
+            "title": "ResearchSummaryOut",
             "type": "object"
           }
         },

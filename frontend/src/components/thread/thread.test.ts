@@ -52,6 +52,22 @@ function assistantMessage(over: Partial<MessageOut> = {}): MessageOut {
   } as MessageOut
 }
 
+describe('Thread research', () => {
+  it('forwards research from a settled digest and a live one', async () => {
+    const [reply] = toMessages([assistantMessage()])
+    const settled = mount(Thread, { props: { messages: [reply!] } })
+    await settled.get('[data-od-id^="research-"]').trigger('click')
+    const expected = { digestId: 15, rank: 1, title: 'NVIDIA/OpenShell', lang: 'en' }
+    expect(settled.emitted('research')).toEqual([[expected]])
+
+    const live = mount(Thread, {
+      props: { messages: [], liveDigest: toDigestVm({ digest: DIGEST, digestId: 15 }) },
+    })
+    await live.get('[data-od-id^="research-"]').trigger('click')
+    expect(live.emitted('research')).toEqual([[expected]])
+  })
+})
+
 describe('Thread', () => {
   it('links an assistant reply to its reference as the prototype does', () => {
     const [user, reply] = toMessages(
@@ -354,6 +370,49 @@ describe('Thread', () => {
 
     expect(wrapper.get('.ai-label').text()).toContain('Agent')
     expect(wrapper.get('.ai-label').text()).toContain('20:04')
+  })
+
+  it('shows a saved research answer its stop reason and actions', async () => {
+    function saved(continuation: boolean) {
+      return toMessageVm(
+        assistantMessage({
+          content: 'Partial support was found.',
+          digest: null,
+          digest_id: null,
+          warnings: [],
+          research: {
+            record_request_id: 'req-research',
+            stop_reason: continuation ? 'retrieval_limit' : 'model_stop',
+            continuation_available: continuation,
+          },
+        }),
+      )
+    }
+
+    const partial = mount(Thread, { props: { messages: [saved(true)] } })
+    const status = partial.get('[data-od-id="research-stop"]')
+    expect(status.text()).toContain('Stopped because the retrieval limit was reached')
+    expect(status.attributes('role')).toBe('status')
+    await partial.get('[data-od-id="research-continue"]').trigger('click')
+    await partial.get('[data-od-id="research-saved"]').trigger('click')
+    expect(partial.emitted('continueResearch')).toEqual([['req-research']])
+    expect(partial.emitted('askRecord')).toEqual([['req-research']])
+
+    const finished = mount(Thread, { props: { messages: [saved(false)] } })
+    expect(finished.find('[data-od-id="research-stop"]').exists()).toBe(false)
+    expect(finished.find('[data-od-id="research-continue"]').exists()).toBe(false)
+    expect(finished.find('[data-od-id="research-saved"]').exists()).toBe(true)
+
+    const ordinary = mount(Thread, {
+      props: {
+        messages: [
+          toMessageVm(
+            assistantMessage({ content: 'Ordinary.', digest: null, digest_id: null, warnings: [] }),
+          ),
+        ],
+      },
+    })
+    expect(ordinary.find('[data-od-id^="research-"]').exists()).toBe(false)
   })
 
   it('sanitizes the markdown of a plain assistant reply', () => {

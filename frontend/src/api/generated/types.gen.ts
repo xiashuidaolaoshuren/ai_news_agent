@@ -747,6 +747,7 @@ export type MessageOut = {
      * Collection Outcome
      */
     collection_outcome?: 'results' | 'no_eligible' | 'failed' | 'partial' | null;
+    research?: ResearchSummaryOut | null;
 };
 
 /**
@@ -851,6 +852,11 @@ export type PostMessageBody = {
      * Followup Action
      */
     followup_action?: 'deep_dive' | 'ask' | null;
+    research_target?: ResearchTarget | null;
+    /**
+     * Research Continuation Of
+     */
+    research_continuation_of?: string | null;
     /**
      * Repeat Of User Message Id
      */
@@ -929,6 +935,40 @@ export type RequestOut = {
      * Completed At
      */
     completed_at: string | null;
+};
+
+/**
+ * ResearchSummaryOut
+ *
+ * The three fields a saved research reply needs to offer its controls.
+ */
+export type ResearchSummaryOut = {
+    /**
+     * Record Request Id
+     */
+    record_request_id: string;
+    /**
+     * Stop Reason
+     */
+    stop_reason: string;
+    /**
+     * Continuation Available
+     */
+    continuation_available: boolean;
+};
+
+/**
+ * ResearchTarget
+ */
+export type ResearchTarget = {
+    /**
+     * Digest Id
+     */
+    digest_id: number;
+    /**
+     * Display Rank
+     */
+    display_rank: number;
 };
 
 /**
@@ -1250,6 +1290,7 @@ export type DonePayload = {
      * Path
      */
     path: string;
+    research?: ResearchSummaryOut | null;
 };
 
 /**

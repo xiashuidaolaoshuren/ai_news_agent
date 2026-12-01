@@ -24,6 +24,7 @@ from ai_news_agent.api.schemas.sessions import (
     MessageOut,
     PostMessageBody,
     RequestOut,
+    ResearchSummaryOut,
     ResolvedRequestOut,
     SessionListPage,
     SessionOut,
@@ -37,7 +38,6 @@ from ai_news_agent.api.schemas.streaming import (
     DonePayload,
     ErrorPayload,
     ProgressPayload,
-    ResearchDonePayload,
     StartedPayload,
     WorkflowErrorPayload,
     session_message_stream_openapi_schema,
@@ -228,7 +228,7 @@ def _chat_event_payload(event: ChatEvent, digest_store: DigestStore) -> tuple[st
             research=(
                 None
                 if event.research is None
-                else ResearchDonePayload(
+                else ResearchSummaryOut(
                     record_request_id=event.research.record_request_id,
                     stop_reason=event.research.stop_reason,
                     continuation_available=event.research.continuation_available,
@@ -352,6 +352,7 @@ def _message_out(
     followup: dict[str, Any] | None = None,
     juya_confirmation: dict[str, Any] | None = None,
     related_cache: dict[int, dict[int, list[int]]] | None = None,
+    research: dict[str, object] | None = None,
 ) -> MessageOut:
     digest = None
     digest_id = None
@@ -425,6 +426,7 @@ def _message_out(
         followup_related_display_ranks=followup_related,
         juya_confirmation=juya_out,
         collection_outcome=collection_outcome,
+        research=ResearchSummaryOut(**research) if research else None,
     )
 
 
@@ -450,6 +452,10 @@ def _page_messages(
         else None
     )
     related_cache: dict[int, dict[int, list[int]]] = {}
+    research = digest_store.research_summaries_for_messages(
+        page[0].session_id if page else "",
+        [message.id for message in page if message.role == "assistant"],
+    )
     return MessageListPage(
         messages=[
             _message_out(
@@ -459,6 +465,7 @@ def _page_messages(
                 (followups or {}).get(message.id),
                 (juya_confirmations or {}).get(message.id),
                 related_cache,
+                research.get(message.id),
             )
             for message in page
         ],
