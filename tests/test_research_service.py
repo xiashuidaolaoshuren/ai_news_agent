@@ -264,6 +264,181 @@ def _digest_entry():
     )
 
 
+def test_handoff_exposes_selected_source_to_first_decision() -> None:
+    import json
+    from ai_news_agent.services.research import build_research_handoff
+
+    class PromptDrivenModel(_ScriptedResearchModel):
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            if not self.prompts:
+                self.prompts.append(prompt)
+                candidate = next((line.split(": ", 1)[1] for line in prompt.splitlines()
+                                  if line.startswith("ORIGINAL SOURCE: ")), None)
+                return json.dumps({"action": "read", "reads": [{"url": candidate}]})
+            return await super().complete(prompt, max_output_tokens=max_output_tokens)
+
+    fetch = _FakeFetch({ORIGINAL: _page(ORIGINAL)})
+    model = PromptDrivenModel([
+        {"action": "stop", "reason": "done"},
+        {"summary": "done", "findings": [], "qualifications": [], "unresolved_gap": None},
+    ])
+    handoff = build_research_handoff(model_supplier=lambda: model, approved_scopes=[], fetch=fetch)
+    asyncio.run(handoff(session_id="s", request_id="r", target={"digest_id": 1, "display_rank": 1},
+                        question="Can it run?", subject=None, context=None, entry=_digest_entry(),
+                        continuation_of=None, seed_record=None, refresh=False))
+    assert ORIGINAL in model.prompts[0]
+    assert fetch.urls() == [ORIGINAL]
+
+
+def test_handoff_admits_only_selected_saved_excerpt_with_provenance() -> None:
+    import json
+    import re
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from ai_news_agent.models import NewsItem
+    from ai_news_agent.services.research import build_research_handoff
+
+    class EvidenceModel(_ScriptedResearchModel):
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                return json.dumps({"action": "read", "reads": [{"url": ORIGINAL}]})
+            if len(self.prompts) == 2:
+                return json.dumps({"action": "stop", "reason": "done"})
+            match = re.search(r"\[([^\]]+)\] Selected saved fact", prompt)
+            return json.dumps({"summary": "Saved evidence", "findings": [{"kind": "documented",
+                "claim": "Selected saved fact", "passage_ids": [match.group(1) if match else "missing"]}],
+                "qualifications": [], "unresolved_gap": None})
+
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="community/Model-7B", url=ORIGINAL,
+                    title="Model-7B", raw_snippet="Selected saved fact")
+    other = item.model_copy(update={"source_id": "unrelated", "raw_snippet": "Unrelated secret"})
+    context = SimpleNamespace(news_items=[other, item], digest=SimpleNamespace(generated_at=datetime(2025, 1, 2, tzinfo=timezone.utc)))
+    unavailable = ResearchObservation(status=ToolObservationStatus.ERROR, summary="Unavailable", requested_url=ORIGINAL,
+        evidence_id="unavailable", retrieval_outcome="inaccessible", extraction_completeness="unsuccessful")
+    fetch = _FakeFetch({ORIGINAL: unavailable})
+    model = EvidenceModel([])
+    handoff = build_research_handoff(model_supplier=lambda: model, approved_scopes=[], fetch=fetch)
+    turn = asyncio.run(handoff(session_id="s", request_id="r", target={"digest_id": 1, "display_rank": 1},
+        question="Can it run?", subject="community/Model-7B", context=context, entry=_digest_entry(),
+        continuation_of=None, seed_record=None, refresh=False))
+    assert "Selected saved fact" in model.prompts[0]
+    assert "Unrelated secret" not in model.prompts[0]
+    assert "saved" in model.prompts[0].lower() and "2025-01-02" in model.prompts[0]
+    assert turn.record is not None and turn.record.answer is not None
+    assert turn.record.answer.findings[0].passage_ids[0] in {p.passage_id for o in turn.record.evidence for p in o.passages}
+    assert any(not o.fresh and o.retrieved_at is None for o in turn.record.evidence if o.passages)
+    assert fetch.urls() == [ORIGINAL]
+
+
+def test_research_output_discloses_saved_excerpt_snapshot() -> None:
+    from datetime import datetime, timezone
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import format_research_text
+
+    observation = ResearchObservation(status=ToolObservationStatus.OK, summary="Saved excerpt",
+        requested_url=ORIGINAL, evidence_id="saved:1", retrieval_outcome="retrieved",
+        extraction_completeness="truncated", fresh=False, snapshot_at=datetime(2025, 1, 2, tzinfo=timezone.utc),
+        passages=[ResearchPassage(passage_id="saved:1:p1", text="Saved fact")])
+    record = ResearchRecord(session_id="s", request_id="r", question="Question", digest_id=1,
+        display_rank=1, subject=None, evidence=[observation], stop_reason="model_stop", continuation_available=False)
+    text = format_research_text(record)
+    assert ORIGINAL in text
+    assert "2025-01-02" in text
+    assert "saved" in text.lower()
+    assert "fresh" in text.lower()
+
+
+def test_handoff_saved_juya_issue_evidence_is_limited_to_selected_story() -> None:
+    from types import SimpleNamespace
+    from ai_news_agent.models import NewsItem
+    from ai_news_agent.services.research import build_research_handoff
+
+    item = NewsItem(source=SourceKind.JUYA, source_id="juya-rss-1", url="https://daily.juya.uk/1",
+                    title="Issue", raw_snippet="Alpha model launches。Beta model launches。")
+    entry = SimpleNamespace(source_kind=item.source, source_id=item.source_id, source_url=item.url, title=item.title)
+    model = _ScriptedResearchModel([{"action": "stop", "reason": "done"},
+        {"summary": "done", "findings": [], "qualifications": [], "unresolved_gap": None}])
+    handoff = build_research_handoff(model_supplier=lambda: model, approved_scopes=[], fetch=_FakeFetch({}))
+    turn = asyncio.run(handoff(session_id="s", request_id="r", target={"digest_id": 1, "display_rank": 1},
+        question="Research Alpha", subject="Alpha model launches", context=SimpleNamespace(news_items=[item], digest=None),
+        entry=entry, continuation_of=None, seed_record=None, refresh=False))
+    assert turn.record is not None
+    text = " ".join(p.text for observation in turn.record.evidence for p in observation.passages)
+    assert "Alpha model launches" in text
+    assert "Beta model launches" not in text
+
+
+def test_handoff_saved_excerpt_is_bounded_and_wrong_variant_omitted() -> None:
+    from types import SimpleNamespace
+    from ai_news_agent.models import NewsItem
+    from ai_news_agent.services.research import build_research_handoff
+
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="community/Model-7B", url=ORIGINAL,
+                    title="Model-7B", raw_snippet="x" * 3000)
+    context = SimpleNamespace(news_items=[item], digest=None)
+    def run(subject: str):
+        model = _ScriptedResearchModel([{"action": "stop", "reason": "done"},
+            {"summary": "done", "findings": [], "qualifications": [], "unresolved_gap": None}])
+        handoff = build_research_handoff(model_supplier=lambda: model, approved_scopes=[], fetch=_FakeFetch({}))
+        return asyncio.run(handoff(session_id="s", request_id="r", target={"digest_id": 1, "display_rank": 1},
+            question="Question", subject=subject, context=context, entry=_digest_entry(),
+            continuation_of=None, seed_record=None, refresh=False))
+    selected = run("community/Model-7B")
+    assert selected.record is not None
+    assert len(selected.record.evidence[0].passages[0].text) == 1500
+    assert any("truncated" in caveat for caveat in selected.record.evidence[0].caveats)
+    other = run("community/Model-14B")
+    assert other.record is not None and other.record.evidence == []
+
+
+def test_saved_excerpt_cannot_authorize_linked_docs() -> None:
+    from types import SimpleNamespace
+    from ai_news_agent.models import NewsItem
+    from ai_news_agent.services.research import build_research_handoff
+
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="community/Model-7B", url=ORIGINAL,
+                    title="Model-7B", raw_snippet=f"Try {DOC_ENTRY}")
+    model = _ScriptedResearchModel([
+        {"action": "read", "reads": [{"url": DOC_ENTRY}]},
+        {"action": "stop", "reason": "done"},
+        {"summary": "done", "findings": [], "qualifications": [], "unresolved_gap": None},
+    ])
+    fetch = _FakeFetch({})
+    handoff = build_research_handoff(model_supplier=lambda: model, approved_scopes=[_grant()], fetch=fetch)
+    turn = asyncio.run(handoff(session_id="s", request_id="r", target={"digest_id": 1, "display_rank": 1},
+        question="Question", subject="community/Model-7B", context=SimpleNamespace(news_items=[item], digest=None),
+        entry=_digest_entry(), continuation_of=None, seed_record=None, refresh=False))
+    assert turn.record is not None
+    assert fetch.calls == []
+    assert any(outcome.retrieval_outcome == "refused" for outcome in turn.record.outcomes)
+
+
+def test_continuation_reuses_saved_excerpt_without_refetch_or_duplication() -> None:
+    from types import SimpleNamespace
+    from ai_news_agent.models import NewsItem
+    from ai_news_agent.services.research import build_research_handoff
+
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="community/Model-7B", url=ORIGINAL,
+                    title="Model-7B", raw_snippet="Saved fact")
+    context = SimpleNamespace(news_items=[item], digest=None)
+    models = [_ScriptedResearchModel([{"action": "stop", "reason": "done"},
+        {"summary": "first", "findings": [], "qualifications": [], "unresolved_gap": None}]),
+        _ScriptedResearchModel([{"summary": "continued", "findings": [], "qualifications": [], "unresolved_gap": None}])]
+    fetch = _FakeFetch({})
+    handoff = build_research_handoff(model_supplier=lambda: models.pop(0), approved_scopes=[], fetch=fetch)
+    args = dict(session_id="s", target={"digest_id": 1, "display_rank": 1}, question="Question",
+                subject="community/Model-7B", context=context, entry=_digest_entry(), refresh=False)
+    first = asyncio.run(handoff(request_id="r1", continuation_of=None, seed_record=None, **args))
+    assert first.record is not None
+    second = asyncio.run(handoff(request_id="r2", continuation_of="r1", seed_record=first.record, **args))
+    assert second.record is not None
+    assert len(second.record.evidence) == 1
+    assert second.record.evidence[0].passages == first.record.evidence[0].passages
+    assert not second.record.evidence[0].fresh
+    assert fetch.calls == []
+
+
 def test_handoff_records_admitted_evidence_and_renders_the_answer() -> None:
     from ai_news_agent.services.research import build_research_handoff
 

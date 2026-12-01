@@ -236,6 +236,24 @@ def _record(**overrides):
     return ResearchRecord(**values)
 
 
+def test_saved_excerpt_snapshot_survives_record_reload(tmp_path: Path) -> None:
+    db_path = tmp_path / "saved-excerpt.db"
+    DigestStore(db_path).init_schema()
+    _active_request(db_path, "sess-a", "req-a")
+    snapshot = datetime(2025, 1, 2, tzinfo=UTC)
+    observation = _record().evidence[0].model_copy(update={
+        "evidence_id": "saved-test", "snapshot_at": snapshot,
+        "retrieved_at": None, "fresh": False,
+    })
+    with SqliteUnitOfWork(db_path) as uow:
+        uow.digest_store.save_research_record(_record(evidence=[observation]))
+    loaded = DigestStore(db_path).get_research_record("sess-a", "req-a")
+    assert loaded is not None
+    assert loaded.evidence[0].snapshot_at == snapshot
+    assert loaded.evidence[0].retrieved_at is None
+    assert not loaded.evidence[0].fresh
+
+
 def test_saved_record_keeps_supplied_evidence_without_auxiliary_text(tmp_path: Path) -> None:
     db_path = tmp_path / "records.db"
     DigestStore(db_path).init_schema()

@@ -41,6 +41,7 @@ class ResearchObservation(ToolObservation):
     relationship: Relationship | None = None
     approved_scope: ApprovedResearchScope | None = None
     retrieved_at: datetime | None = None
+    snapshot_at: datetime | None = None
     fresh: bool = True
     passages: list[ResearchPassage] = Field(default_factory=list)
     candidate_links: list[str] = Field(default_factory=list)

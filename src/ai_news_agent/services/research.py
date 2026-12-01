@@ -7,16 +7,23 @@ that transaction succeeds, so a provisional answer never claims it was saved.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from ai_news_agent.juya_followup import (
+    is_juya_news_item,
+    is_juya_story_item,
+    parse_juya_sub_news,
+)
+from ai_news_agent.models import SourceKind
 from ai_news_agent.repositories.digest_store import ResearchRecord
 from ai_news_agent.research_fetch import fetch_research_source
-from ai_news_agent.research_loop import build_research_runner
-from ai_news_agent.research_evidence import ResearchObservation
+from ai_news_agent.research_loop import ResearchLimits, build_research_runner
+from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
 from ai_news_agent.research_scope import (
     ApprovedResearchScope,
     ResearchScopeEntry,
@@ -183,9 +190,13 @@ def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
                 if observation.retrieved_at is not None
                 else "retrieval time not recorded"
             )
+            snapshot = (
+                f", saved digest snapshot {observation.snapshot_at.isoformat()}"
+                if observation.snapshot_at is not None else ""
+            )
             lines.append(
                 f"- {observation.requested_url} "
-                f"({observation.retrieval_outcome}), retrieved {retrieved}"
+                f"({observation.retrieval_outcome}), retrieved {retrieved}{snapshot}"
             )
     if record.unresolved_gap:
         lines.extend(["", f"Unresolved: {record.unresolved_gap}"])
@@ -242,6 +253,21 @@ def format_research_text(record: ResearchRecord) -> str:
         gap = record.unresolved_gap or answer.unresolved_gap
         if gap:
             lines.extend(["", f"Unresolved: {gap}"])
+    saved_excerpts = [
+        item for item in record.evidence
+        if item.evidence_id.startswith("saved-") or item.snapshot_at is not None
+    ]
+    if saved_excerpts:
+        lines.extend(["", "Saved evidence (not freshly checked):"])
+        for item in saved_excerpts:
+            date = (
+                item.snapshot_at.isoformat()
+                if item.snapshot_at is not None else "snapshot time not recorded"
+            )
+            lines.append(
+                f"- {item.requested_url} (digest snapshot: {date}; "
+                "original retrieval time unknown)"
+            )
     if record.limitations:
         lines.extend(["", "Limitations:"])
         lines.extend(f"- {item}" for item in record.limitations)
@@ -312,6 +338,48 @@ def build_research_handoff(
     return handoff
 
 
+def _saved_entry_evidence(
+    context: Any, entry: Any, subject: str | None
+) -> list[ResearchObservation]:
+    """Admit only the selected item's bounded saved source excerpt."""
+    items = getattr(context, "news_items", ()) or ()
+    item = next(
+        (item for item in items
+         if item.source == entry.source_kind and item.source_id == entry.source_id),
+        None,
+    )
+    if item is None or not item.raw_snippet or not item.raw_snippet.strip():
+        return []
+    text = item.raw_snippet.strip()
+    if is_juya_news_item(item) and not is_juya_story_item(item):
+        stories = parse_juya_sub_news(text)
+        matches = [story for story in stories if subject and story.title.casefold() == subject.casefold()]
+        if subject is None and len(stories) == 1:
+            matches = stories
+        if len(matches) != 1:
+            return []
+        text = matches[0].detail.strip()
+        if not text:
+            return []
+    if item.source == SourceKind.HUGGINGFACE and subject and subject not in (item.source_id, item.title):
+        return []
+    limit = ResearchLimits().max_passage_chars
+    clipped = len(text) > limit
+    text = text[:limit]
+    identity = hashlib.sha256(f"{item.url}\0{text}".encode("utf-8")).hexdigest()
+    evidence_id = f"saved-{identity}"
+    snapshot = getattr(getattr(context, "digest", None), "generated_at", None)
+    caveats = ["Saved partial collection excerpt; not a fresh source read."]
+    if clipped:
+        caveats.append("Saved excerpt was truncated to the research passage limit.")
+    return [ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Saved collection excerpt.",
+        requested_url=item.url, evidence_id=evidence_id, retrieval_outcome="retrieved",
+        extraction_completeness="truncated", fresh=False, snapshot_at=snapshot,
+        passages=[ResearchPassage(passage_id=f"{evidence_id}:p1", text=text)], caveats=caveats,
+    )]
+
+
 async def _run_research_turn(
     *,
     model: Any,
@@ -336,13 +404,14 @@ async def _run_research_turn(
     )
     reader = build_research_reader(scope_entry, approved_scopes, fetch=fetch)
     runner = build_research_runner(model=model, retrieve=reader)
-    seed = seed_record.evidence if seed_record is not None else None
+    seed = seed_record.evidence if seed_record is not None else _saved_entry_evidence(context, entry, subject)
     allow_retrieval = True if seed_record is None else bool(refresh)
     result = await runner.run(
         question,
         subject=subject or getattr(entry, "title", ""),
         seed_evidence=seed,
         allow_retrieval=allow_retrieval,
+        original_source=getattr(entry, "source_url"),
     )
     record = ResearchRecord(
         session_id=session_id,
