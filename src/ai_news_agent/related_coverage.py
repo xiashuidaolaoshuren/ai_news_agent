@@ -31,7 +31,8 @@ _VERSION_RE = re.compile(r"m\d+(?:\.\d+)?|v\d+(?:\.\d+)?|\d+\.\d+", re.IGNORECAS
 # ("qwen2", "8b") or a dotted number it is not one.
 _BARE_VERSION_RE = re.compile(r"(?<![\w.])\d{1,3}(?![\w.])")
 _SIZE_RE = re.compile(r"\d+b", re.IGNORECASE)
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_HEADLINE_CONNECTIVES = frozenset({"推出"})
 
 
 def related_display_ranks(
@@ -84,11 +85,16 @@ def _identity_signature(
     residue = _SIZE_RE.sub(" ", _VERSION_RE.sub(" ", lower))
     product = " ".join(
         sorted(
-            {word for word in _WORD_RE.findall(residue) if word not in _VARIANT_TOKENS}
+            {
+                word for word in _WORD_RE.findall(residue)
+                if word not in _VARIANT_TOKENS and word not in _HEADLINE_CONNECTIVES
+            }
         )
     )
-    # A numeric residue is not a product name; it only repeats a version token.
-    # An empty residue is allowed: "M3.1 8B" is identified by its markers.
+    # A bare size or generic version is not a product identity. Preserve the
+    # existing M-prefixed model shorthand (for example, "M3.1 8B").
+    if not product and not any(re.fullmatch(r"m\d+(?:\.\d+)?", version) for version in versions):
+        return None
     if product and not any(ch.isalpha() for ch in product):
         return None
     return (product, versions, sizes, variants)
