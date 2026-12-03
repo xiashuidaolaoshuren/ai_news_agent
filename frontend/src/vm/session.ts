@@ -118,6 +118,8 @@ export interface ResearchReplyVm {
   recordRequestId: string
   stopReason: string
   continuationAvailable: boolean
+  /** The entry the research asked about; its title falls back to `#rank` as follow-up targets do. */
+  ref?: RefVm
 }
 
 /** The pending Juya confirmation shown in the thread. */
@@ -586,7 +588,7 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
     text: message.content,
     createdAt: message.created_at,
     warnings: warnings.map((warning) => toWarningVm(warning)),
-    research: researchReply(message),
+    research: researchReply(message, titles),
   }
   if (message.role === 'user') {
     vm.kind = 'user'
@@ -672,16 +674,28 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
  * carries them on the message, so they survive the digest being on an older page;
  * the loaded digest rows stay as the fallback.
  */
-function researchReply(message: MessageOut): ResearchReplyVm | undefined {
+function researchReply(
+  message: MessageOut,
+  titles: Map<string, string>,
+): ResearchReplyVm | undefined {
   const research = message.research
   if (message.role !== 'assistant' || research == null) {
     return undefined
   }
-  return {
+  const reply: ResearchReplyVm = {
     recordRequestId: research.record_request_id,
     stopReason: research.stop_reason,
     continuationAvailable: research.continuation_available,
   }
+  const target = message.research_request?.target
+  if (target !== undefined && target !== null) {
+    const language = message.research_request?.language
+    reply.ref = {
+      ...followupTargetToRef(target, titles),
+      ...(language === 'en' || language === 'zh-CN' ? { lang: language as UiLang } : {}),
+    }
+  }
+  return reply
 }
 
 function attachDeepDiveRelated(

@@ -245,7 +245,7 @@ const showsBackground = computed(
           :data-od-id="`research-${props.entry.kind}-${props.entry.rank}`"
           @click="emit('research', refForEntry())"
         >
-          <AppIcon name="search" />{{ tr('research') }}
+          <AppIcon name="book" />{{ tr('research') }}
         </button>
       </div>
     </div>

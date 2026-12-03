@@ -154,7 +154,7 @@ function relatedRef(rank: number): RefVm {
                 :aria-label="tr('hfResearchAria', { title: rowRef(entry).title })"
                 @click="emit('research', rowRef(entry))"
               >
-                <AppIcon name="search" />{{ tr('research') }}
+                <AppIcon name="book" />{{ tr('research') }}
               </button>
             </div>
           </td>

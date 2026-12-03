@@ -385,6 +385,15 @@ describe('Thread', () => {
             stop_reason: continuation ? 'retrieval_limit' : 'model_stop',
             continuation_available: continuation,
           },
+          research_request: {
+            kind: 'research',
+            target: { digest_id: 15, display_rank: 3 },
+            question: 'Can it run?',
+            retrieves: true,
+            language: 'en',
+            continues_message_id: null,
+            record_request_id: 'req-research',
+          },
         }),
       )
     }
@@ -393,14 +402,19 @@ describe('Thread', () => {
     const status = partial.get('[data-od-id="research-stop"]')
     expect(status.text()).toContain('Stopped because the retrieval limit was reached')
     expect(status.attributes('role')).toBe('status')
-    await partial.get('[data-od-id="research-continue"]').trigger('click')
+    await partial.get('[data-od-id="research-read-more"]').trigger('click')
+    await partial.get('[data-od-id="research-reanswer"]').trigger('click')
     await partial.get('[data-od-id="research-saved"]').trigger('click')
-    expect(partial.emitted('continueResearch')).toEqual([['req-research']])
-    expect(partial.emitted('askRecord')).toEqual([['req-research']])
+    expect(partial.emitted('readMore')).toEqual([['req-research']])
+    expect(partial.emitted('reanswer')).toEqual([['req-research']])
+    expect(partial.emitted('askRecord')).toEqual([
+      ['req-research', { digestId: 15, rank: 3, title: '#3', lang: 'en' }],
+    ])
 
     const finished = mount(Thread, { props: { messages: [saved(false)] } })
     expect(finished.find('[data-od-id="research-stop"]').exists()).toBe(false)
-    expect(finished.find('[data-od-id="research-continue"]').exists()).toBe(false)
+    expect(finished.find('[data-od-id="research-read-more"]').exists()).toBe(false)
+    expect(finished.find('[data-od-id="research-reanswer"]').exists()).toBe(false)
     expect(finished.find('[data-od-id="research-saved"]').exists()).toBe(true)
 
     const ordinary = mount(Thread, {

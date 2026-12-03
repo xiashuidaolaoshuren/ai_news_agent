@@ -508,7 +508,7 @@ describe('composer prefill', () => {
     expect(sends).toEqual([])
     expect(controller.vm.value.ref).toEqual(ref)
     expect(controller.vm.value.scope).toBe('research')
-    expect(controller.vm.value.placeholder).toBe('Research d15 #3…')
+    expect(controller.vm.value.placeholder).toBe('Ask one question about d15 #3…')
     expect(controller.focusToken.value).toBe(1)
 
     controller.askAbout(ref)
@@ -538,18 +538,42 @@ describe('composer prefill', () => {
     expect(controller.vm.value.scope).toBe('none')
   })
 
-  it('asks about a saved record without fetching or keeping an entry target', async () => {
+  it('sends a research question with no source selected, since research reads none', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    await controller.toggleSource('juya')
+    expect(controller.selected.value).toEqual([])
+    controller.research(ref)
+    draft.value = 'Can it run on 8 GB?'
+
+    expect(controller.send()).toBe(true)
+    expect(sends[0]?.body.research_target).toEqual({ digest_id: 15, display_rank: 3 })
+    expect(marked[0]?.ref).toEqual(ref)
+  })
+
+  it('asks for a question, not a topic, when a research scope is blank', async () => {
+    const { controller, draft, sends } = await ready()
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+    draft.value = '   '
+
+    expect(controller.send()).toBe(false)
+    expect(controller.vm.value.errors).toEqual({ text: 'Type a question first.' })
+    expect(sends).toEqual([])
+  })
+
+  it('asks about a saved record without fetching, keeping its entry for the chip', async () => {
     const { controller, draft, sends } = await ready()
     draft.value = 'scratch'
+    const entry: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
 
-    controller.askRecord('req-"research\\note')
+    controller.askRecord('req-"research\\note', entry)
 
     expect(draft.value).toBe('scratch')
     expect(sends).toEqual([])
     expect(controller.vm.value.scope).toBe('record')
-    expect(controller.vm.value.ref).toBeNull()
+    expect(controller.vm.value.ref).toEqual(entry)
     expect(controller.vm.value.recordId).toBe('req-"research\\note')
-    expect(controller.vm.value.placeholder).toContain('saved research record')
+    expect(controller.vm.value.placeholder).toBe('Ask about this saved research…')
     expect(controller.focusToken.value).toBe(1)
 
     draft.value = '  Which format?  '
@@ -569,7 +593,7 @@ describe('composer prefill', () => {
     const { controller, sends } = await ready()
     controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
 
-    controller.askRecord('req-research')
+    controller.askRecord('req-research', { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
     controller.setText('Which format?')
     controller.send()
 
@@ -577,7 +601,7 @@ describe('composer prefill', () => {
     expect(sends[0]?.body.content).toBe('Research record "req-research": Which format?')
   })
 
-  it('continues a saved record immediately without touching the draft', async () => {
+  it('reads more sources for a saved record immediately without touching the draft', async () => {
     const harness = makeComposer()
     const controller = createComposerController({
       ...harness.deps,
@@ -594,11 +618,11 @@ describe('composer prefill', () => {
     controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
     draft.value = 'scratch'
 
-    expect(controller.continueResearch('req-research')).toBe(true)
-    expect(controller.continueResearch('req-research')).toBe(false)
+    expect(controller.readMore('req-research')).toBe(true)
+    expect(controller.readMore('req-research')).toBe(false)
 
     expect(sends).toHaveLength(1)
-    expect(sends[0]?.body.content).toBe('Continue')
+    expect(sends[0]?.body.content).toBe('Refresh')
     expect(sends[0]?.body.research_continuation_of).toBe('req-research')
     expect(sends[0]?.body.client_request_id).toBeTruthy()
     expect(sends[0]?.body.research_target).toBeUndefined()
@@ -606,6 +630,32 @@ describe('composer prefill', () => {
     expect(draft.value).toBe('scratch')
     expect(controller.vm.value.scope).toBe('research')
     expect(controller.vm.value.ref?.digestId).toBe(15)
+  })
+
+  it('re-answers from saved evidence with Continue, which fetches nothing', async () => {
+    const harness = makeComposer()
+    const controller = createComposerController({
+      ...harness.deps,
+      lifecycle: {
+        ...harness.deps.lifecycle,
+        async send(sessionId: string, body: PostMessageBody): Promise<void> {
+          harness.sends.push({ sessionId, body })
+          harness.snapshot.value = { ...idleSnapshot(), state: 'streaming' }
+        },
+      } as RequestLifecycle,
+    })
+    await controller.load()
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+    harness.draft.value = 'scratch'
+
+    expect(controller.reanswer('req-research')).toBe(true)
+    expect(controller.reanswer('req-research')).toBe(false)
+
+    expect(harness.sends).toHaveLength(1)
+    expect(harness.sends[0]?.body.content).toBe('Continue')
+    expect(harness.sends[0]?.body.research_continuation_of).toBe('req-research')
+    expect(harness.draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
   })
 
   it('sends the deep-dive bubble in the entry language', async () => {

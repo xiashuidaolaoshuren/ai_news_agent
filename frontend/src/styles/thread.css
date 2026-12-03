@@ -717,6 +717,41 @@ tr.hl,
   height: 12px;
 }
 
+/* Staged scopes: research and saved chips tint apart from Ask, as the prototype does. */
+.ref-chip .scope {
+  font-weight: 600;
+  flex: none;
+}
+
+.ref-chip.scope-research {
+  background: var(--chk);
+  color: var(--fg);
+  border-color: var(--chk-bd);
+}
+
+.ref-chip.scope-saved {
+  background: var(--sunken);
+  color: var(--fg);
+  border: 1px dashed var(--chk-bd);
+}
+
+.ref-chip.scope-research .icon-btn,
+.ref-chip.scope-saved .icon-btn {
+  color: var(--fg);
+}
+
+.ref-chip.scope-research .icon-btn:hover,
+.ref-chip.scope-saved .icon-btn:hover {
+  background: var(--active);
+  color: var(--fg);
+}
+
+/* Research actions keep their label on one line at 390 width. */
+.entry-foot [data-od-id^='research-'],
+.row-acts [data-od-id^='research-'] {
+  white-space: nowrap;
+}
+
 .link-btn {
   display: inline-flex;
   align-items: center;

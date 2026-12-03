@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import RefChip from '@/components/thread/RefChip.vue'
 import SourceLogo from '@/components/thread/SourceLogo.vue'
+import { t } from '@/i18n/labels'
 import type { ComposerVm } from '@/vm/composer'
 
 const props = defineProps<{ vm: ComposerVm }>()
@@ -22,6 +23,45 @@ const dock = useTemplateRef<HTMLElement>('dock')
 const input = useTemplateRef<HTMLTextAreaElement>('input')
 
 const hasErrors = computed(() => Object.keys(props.vm.errors).length > 0)
+
+/** Research and saved scopes read no connector, so their sources are off. */
+const scoped = computed(() => props.vm.scope === 'research' || props.vm.scope === 'record')
+
+/** The chrome follows the staged entry's language; a plain Ask stays English. */
+const scopeLang = computed(() => props.vm.ref?.lang ?? 'en')
+
+const scopeHelp = computed<string | null>(() => {
+  if (props.vm.scope === 'research') {
+    return t(scopeLang.value, 'scopeHelpResearch')
+  }
+  if (props.vm.scope === 'record') {
+    return t(scopeLang.value, 'scopeHelpSaved')
+  }
+  return null
+})
+
+const sendLabel = computed(() => {
+  if (props.vm.scope === 'research') {
+    return t(scopeLang.value, 'startResearch')
+  }
+  if (props.vm.scope === 'record') {
+    return t(scopeLang.value, 'askButton')
+  }
+  return 'Send'
+})
+
+const sourcesOffReason = computed(() =>
+  props.vm.scope === 'research'
+    ? 'Sources aren’t used for research'
+    : 'Sources aren’t used for saved evidence',
+)
+
+const enterVerb = computed(() => {
+  if (props.vm.scope === 'research') {
+    return 'start research'
+  }
+  return props.vm.scope === 'record' ? 'ask' : 'send'
+})
 
 /** Copy for the notice strip; a blocked send outranks the running notice. */
 const NOTICE_COPY: Record<'running' | 'reconnecting', string> = {
@@ -164,13 +204,22 @@ defineExpose({
         <AppIcon name="info" />{{ props.vm.confirmCancelled }}
       </div>
 
-      <div v-if="props.vm.ref !== null" class="c-refs">
+      <div v-if="props.vm.ref !== null" class="c-refs" :class="{ scoped }">
         <RefChip
           :ref-vm="props.vm.ref"
           od-id="composer-ref-chip"
+          :scope="props.vm.scope === 'none' ? undefined : props.vm.scope"
           removable
           @remove="emit('removeRef')"
         />
+        <p
+          v-if="scopeHelp !== null"
+          id="scope-help"
+          class="help"
+          data-od-id="scope-help"
+        >
+          {{ scopeHelp }}
+        </p>
       </div>
 
       <label class="sr-only" for="msg">Message</label>
@@ -201,8 +250,8 @@ defineExpose({
                 type="checkbox"
                 :data-src="source.name"
                 :checked="source.checked"
-                :disabled="props.vm.busy"
-                :aria-describedby="source.healthHint ? `src-tip-${source.name}` : undefined"
+                :disabled="props.vm.busy || scoped"
+                :aria-describedby="scoped ? 'src-off' : source.healthHint ? `src-tip-${source.name}` : undefined"
                 @change="emit('toggleSource', source.name)"
               />
               <span>
@@ -249,7 +298,7 @@ defineExpose({
             :aria-disabled="props.vm.busy || props.vm.loadFailed ? 'true' : undefined"
             data-od-id="send-button"
           >
-            <AppIcon name="up" />Send
+            <AppIcon :name="props.vm.scope === 'research' ? 'book' : 'up'" />{{ sendLabel }}
           </button>
         </div>
       </div>
@@ -266,9 +315,10 @@ defineExpose({
       </div>
     </form>
 
-    <div class="c-hint">
-      <span>Enter to send · Shift+Enter for a new line</span>
-      <span>One request at a time per conversation</span>
+    <div class="c-hint" :class="{ scoped }">
+      <span>Enter to {{ enterVerb }} · Shift+Enter for a new line</span>
+      <span v-if="scoped" id="src-off" data-od-id="sources-off-reason">{{ sourcesOffReason }}</span>
+      <span v-else>One request at a time per conversation</span>
     </div>
   </div>
 </template>

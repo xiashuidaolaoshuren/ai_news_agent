@@ -105,6 +105,33 @@ describe('toMessageVm kinds', () => {
     expect(plain.research).toBeUndefined()
   })
 
+  it('gives a research reply the entry it asked about, with its language', () => {
+    const reply = toMessageVm(
+      message({
+        id: 4,
+        sequence: 4,
+        role: 'assistant',
+        content: 'Saved research answer.',
+        research: {
+          record_request_id: 'req-research',
+          stop_reason: 'retrieval_limit',
+          continuation_available: true,
+        },
+        research_request: {
+          kind: 'research',
+          target: { digest_id: 15, display_rank: 3 },
+          question: 'Can it run?',
+          retrieves: true,
+          language: 'zh-CN',
+          continues_message_id: null,
+          record_request_id: 'req-research',
+        },
+      }),
+    )
+
+    expect(reply.research?.ref).toEqual({ digestId: 15, rank: 3, title: '#3', lang: 'zh-CN' })
+  })
+
   it('marks a plain assistant reply as markdown', () => {
     const vm = toMessageVm(
       message({ id: 3, sequence: 3, role: 'assistant', content: '## Answer', run_id: null }),

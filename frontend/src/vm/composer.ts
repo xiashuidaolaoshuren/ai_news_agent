@@ -1,3 +1,4 @@
+import { t } from '@/i18n/labels'
 import { sourceLabel } from '@/vm/digest'
 import { sourceKind } from '@/vm/run'
 import type { DraftScope, EntryKind, RefVm } from '@/vm/types'
@@ -148,19 +149,25 @@ export interface ComposerErrors {
   prefs?: string
 }
 
+/** Shown when a research or saved question is blank. */
+export const QUESTION_REQUIRED = 'Type a question first.'
+
 /** The fields the send rules read. */
 export interface ComposerDraft {
   text: string
   selected: string[]
+  /** What the staged reference sends as; research and saved questions read no sources. */
+  scope?: DraftScope
 }
 
 /** Reject a draft the backend would answer with a 400. */
 export function validateComposer(draft: ComposerDraft): ComposerErrors {
   const errors: ComposerErrors = {}
+  const scoped = draft.scope === 'research' || draft.scope === 'record'
   if (draft.text.trim() === '') {
-    errors.text = TEXT_REQUIRED
+    errors.text = scoped ? QUESTION_REQUIRED : TEXT_REQUIRED
   }
-  if (draft.selected.length === 0) {
+  if (!scoped && draft.selected.length === 0) {
     errors.sources = SOURCE_REQUIRED
   }
   return errors
@@ -214,13 +221,13 @@ function placeholderFor(
   recordId: string | null,
 ): string {
   if (recordId !== null && scope === 'record') {
-    return `Ask about saved research record ${JSON.stringify(recordId)}…`
+    return t(ref?.lang ?? 'en', 'savedPlaceholder')
   }
   if (ref === null) {
     return 'Ask for a digest or a follow-up…'
   }
   if (scope === 'research') {
-    return `Research d${ref.digestId} #${ref.rank}…`
+    return t(ref.lang ?? 'en', 'researchPlaceholder', { ref: `d${ref.digestId} #${ref.rank}` })
   }
   return `Ask about d${ref.digestId} #${ref.rank}…`
 }

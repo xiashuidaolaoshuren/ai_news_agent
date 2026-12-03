@@ -348,6 +348,7 @@ export function createComposerController(deps: ComposerDeps) {
     const nextErrors = validateComposer({
       text: draftText,
       selected: selected.value,
+      scope: draftScope.value,
     })
     if (Object.keys(nextErrors).length > 0) {
       errors.value = nextErrors
@@ -388,7 +389,7 @@ export function createComposerController(deps: ComposerDeps) {
         // The resolved request reports the global counts once the run starts.
         perSource: null,
       },
-      ref ?? undefined,
+      scope === 'record' ? undefined : (ref ?? undefined),
     )
     void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
     return true
@@ -478,11 +479,13 @@ export function createComposerController(deps: ComposerDeps) {
     recordId.value = null
     draftScope.value = 'research'
     clearError('text')
+    clearError('sources')
     focusToken.value += 1
   }
 
   /** Continue one saved investigation now, without changing the staged draft. */
-  function continueResearch(recordRequestId: string): boolean {
+  /** One continuation of a saved investigation: `Refresh` retrieves, `Continue` only re-answers. */
+  function continuation(recordRequestId: string, content: 'Refresh' | 'Continue'): boolean {
     if (active.value) {
       sendBlocked.value = true
       return false
@@ -494,12 +497,12 @@ export function createComposerController(deps: ComposerDeps) {
     errors.value = {}
     sendBlocked.value = false
     const body: PostMessageBody = {
-      content: 'Continue',
+      content,
       client_request_id: deps.newId(),
       juya_item_mode: 'stories',
       research_continuation_of: recordRequestId,
     }
-    deps.markUserSent('Continue', {
+    deps.markUserSent(content, {
       names: [...selected.value],
       perSource: null,
     })
@@ -507,12 +510,23 @@ export function createComposerController(deps: ComposerDeps) {
     return true
   }
 
+  /** Read more sources: a new run with up to 6 more reads. */
+  function readMore(recordRequestId: string): boolean {
+    return continuation(recordRequestId, 'Refresh')
+  }
+
+  /** Re-answer from saved evidence: nothing is fetched. */
+  function reanswer(recordRequestId: string): boolean {
+    return continuation(recordRequestId, 'Continue')
+  }
+
   /** Stage a question about one saved record, replacing any staged entry. */
-  function askRecord(id: string): void {
-    targetRef.value = null
+  function askRecord(id: string, entry: RefVm): void {
+    targetRef.value = entry
     recordId.value = id
     draftScope.value = 'record'
     clearError('text')
+    clearError('sources')
     focusToken.value += 1
   }
 
@@ -579,7 +593,8 @@ export function createComposerController(deps: ComposerDeps) {
     askAbout,
     research,
     askRecord,
-    continueResearch,
+    readMore,
+    reanswer,
     removeRef,
     cancel,
     setText,

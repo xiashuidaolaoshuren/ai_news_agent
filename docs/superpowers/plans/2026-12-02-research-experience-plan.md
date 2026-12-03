@@ -39,12 +39,14 @@ Out of scope: per-source progress during a run, new stop reasons or budgets, a s
 | `src/ai_news_agent/services/research.py` | modify | Saved-evidence wording fix; saved reply returns its view; name the unavailable cases | `build_evidence_answer`, `ResearchTurn.unavailable` | verified |
 | `src/ai_news_agent/services/chat.py` | modify | Persist saved reply view, continuation mode, unavailable case, offer without the trailing sentence | `ChatService.stream_events` | verified |
 | `src/ai_news_agent/services/session_service.py` | modify | Project research metadata per message | `research_projection(session_id)` | verified |
+| `src/ai_news_agent/repositories/digest_store.py` | modify | Load research records for a message page | `research_records_for_messages(session_id, message_ids)` | verified |
 | `src/ai_news_agent/api/schemas/sessions.py`, `api/routers/sessions.py` | modify | Additive `MessageOut` fields | see R10, R11 | verified |
 | `frontend/src/api/generated/` | regenerate | API types | `npm run gen:api` | verified |
 | `frontend/src/stores/composer.ts`, `vm/composer.ts`, `vm/types.ts` | modify | Scopes, continuation actions, offer and choice sends | composer store | verified |
 | `frontend/src/components/composer/Composer.vue`, `components/thread/RefChip.vue` | modify | Labelled removable chips, scope button and helper line | props | verified |
 | `frontend/src/components/thread/EntryRow.vue`, `HfTable.vue`, `components/ui/AppIcon.vue` | modify | Distinct research icon | — | verified |
 | `frontend/src/stores/thread.ts`, `vm/session.ts`, `vm/run.ts` | modify | Reload identity, run-again scope, research run state | `MessageVm`, `RunVm` | verified |
+| `frontend/src/App.vue` | modify | Wire the research actions and saved-question entry ref from Thread to the composer | `composer.readMore`, `composer.reanswer`, `composer.askRecord(id, ref)` | verified |
 | `frontend/src/vm/research.ts` | create | Pure mapping for views, stop lines, source rows, host and path | exports | provisional |
 | `frontend/src/components/research/ResearchReply.vue`, `ResearchSources.vue`, `ResearchRunCard.vue`, `ResearchClarify.vue`, `ResearchOffer.vue` | create | One research surface each | props and emits | provisional split |
 | `frontend/src/components/thread/Thread.vue` | modify | Choose the research component; drop the old footer block | emits | verified |
@@ -75,20 +77,20 @@ IDs continue after the research plan's R9.
 
 #### R10 — Research answer view
 
-- [ ] **Do:** Expose each research reply's saved content as a structured, id-safe view, including saved-evidence replies, and fix the saved-evidence wording.
+- [x] **Do:** Expose each research reply's saved content as a structured, id-safe view, including saved-evidence replies, and fix the saved-evidence wording.
 - **Consumes:** `ResearchRecord`, `ResearchAnswer`, `ResearchObservation`, `SourceOutcome`.
 - **Produces:** `MessageOut.research_view: ResearchViewOut | None` on assistant messages:
   - `kind: "research" | "saved"`, `record_request_id`, `stop_reason`, `continuation_available`
   - `summary: str | None`, `documented[]`, `estimates[]`, `qualifications[]`, `unresolved_gap`, `limitations[]`
   - finding: `claim`, `assumptions[]`, `citations[] {source_number, passage_id}`
-  - `sources[]`: `number`, `url`, `read: bool`, `outcome`, `completeness`, `relationship | None`, `publisher | None`, `retrieved_at | None`, `snapshot_at | None`, `reused: bool`, `passages[] {passage_id, text}`
+  - `sources[]`: `number`, `url`, `read: bool`, `outcome`, `completeness`, `relationship | None`, `publisher | None`, `retrieved_at | None`, `snapshot_at | None`, `reused: bool`, `passages[] {passage_id, text}` (only the passages a finding cites)
   - `evidence_at: datetime | None` (latest retrieval or snapshot time of reused evidence)
 - **Acceptance:**
   - Every citation resolves to one listed source and passage. Source numbers are stable across reloads.
   - Repeated outcomes for the same URL, outcome, and completeness appear once. Failed, refused, and inaccessible sources have `read=false`, no passages, and no invented time or publisher.
   - Reused evidence has `reused=true`; a seeded digest excerpt keeps `relationship=None` and its snapshot time.
   - A record with no answer yields `summary=None`, empty findings, and the sources and limitations.
-  - A saved-evidence reply persists its own view in the request interpretation, with `kind="saved"` and `continuation_available=false`, and stays correct after reload. It survives a model failure (falls back to the saved answer) and never retrieves.
+  - A saved-evidence reply persists its own answer (summary, findings, limitations, gap, stop reason) in the request interpretation; its view is rebuilt on load from the referenced record, with `kind="saved"` and `continuation_available=false`, and stays correct after reload. It survives a model failure (falls back to the saved answer) and never retrieves.
   - Saved-evidence reply text no longer says "Sources read in this run"; its sources are listed as reused.
   - A missing or malformed record reference has no view and keeps today's text.
   - Old research replies get a view without any data change.
@@ -100,7 +102,7 @@ IDs continue after the research plan's R9.
 
 #### R11 — Research message identity, clarification, offer, unavailable
 
-- [ ] **Do:** Tell the client what each research message was, so chips, links, buttons, and recovery survive reload.
+- [x] **Do:** Tell the client what each research message was, so chips, links, buttons, and recovery survive reload.
 - **Consumes:** `request.interpretation`; R10's view builder only for record lookups.
 - **Produces:** optional `MessageOut` fields:
   - `research_request` on the user and assistant message: `kind: "research" | "read_more" | "reanswer" | "continuation" | "saved_question"`, `target {digest_id, display_rank}`, `question` (the human question, never the record command), `retrieves: bool`, `language | None`, `continues_message_id | None`, `record_request_id | None`
@@ -230,3 +232,5 @@ R10 → R11 → R12 → then R13, R14, R15, R16 in any order → Slice 1 exit ch
 | Date | Change | Kind |
 |------|--------|------|
 | 2026-12-02 | Initial plan | — |
+| 2026-12-03 | R10: passages carry only cited ones; saved replies store their answer and rebuild the view from the record; digest_store added to the file map | material (agreed) |
+| 2026-12-03 | R12: also updates vm/session.ts, the Thread.vue footer and App.vue for the two actions and the saved-question entry ref; scoped sends skip the sources check | equivalent |

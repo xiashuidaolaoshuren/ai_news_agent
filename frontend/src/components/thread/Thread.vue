@@ -59,10 +59,12 @@ const emit = defineEmits<{
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
   research: [ref: RefVm]
-  /** Continue one saved investigation, naming its record. */
-  continueResearch: [recordRequestId: string]
-  /** Stage a question about one saved record. */
-  askRecord: [recordRequestId: string]
+  /** Read more sources of one saved investigation (a new run that retrieves). */
+  readMore: [recordRequestId: string]
+  /** Re-answer from saved evidence; nothing is fetched. */
+  reanswer: [recordRequestId: string]
+  /** Stage a question about one saved record, with the entry it is about. */
+  askRecord: [recordRequestId: string, ref: RefVm]
   suggest: [text: string]
   runAgain: []
   /** Poll the request again after the reconnect attempts ran out. */
@@ -586,16 +588,26 @@ defineExpose({ gotoRef })
                 v-if="message.research.continuationAvailable"
                 type="button"
                 class="link-btn"
-                data-od-id="research-continue"
-                @click="emit('continueResearch', message.research.recordRequestId)"
+                data-od-id="research-read-more"
+                @click="emit('readMore', message.research.recordRequestId)"
               >
-                Continue research
+                Read more sources
               </button>
               <button
+                v-if="message.research.continuationAvailable"
+                type="button"
+                class="link-btn"
+                data-od-id="research-reanswer"
+                @click="emit('reanswer', message.research.recordRequestId)"
+              >
+                Re-answer from saved evidence
+              </button>
+              <button
+                v-if="message.research.ref"
                 type="button"
                 class="link-btn"
                 data-od-id="research-saved"
-                @click="emit('askRecord', message.research.recordRequestId)"
+                @click="emit('askRecord', message.research.recordRequestId, message.research.ref)"
               >
                 Ask about saved evidence
               </button>
