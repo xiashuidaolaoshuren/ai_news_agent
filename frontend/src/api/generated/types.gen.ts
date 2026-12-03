@@ -748,6 +748,14 @@ export type MessageOut = {
      */
     collection_outcome?: 'results' | 'no_eligible' | 'failed' | 'partial' | null;
     research?: ResearchSummaryOut | null;
+    research_view?: ResearchViewOut | null;
+    research_request?: ResearchRequestOut | null;
+    research_clarification?: ResearchClarificationOut | null;
+    research_offer?: ResearchOfferOut | null;
+    /**
+     * Research Unavailable
+     */
+    research_unavailable?: 'no_model' | 'tokenizer' | 'no_handoff' | null;
 };
 
 /**
@@ -938,6 +946,172 @@ export type RequestOut = {
 };
 
 /**
+ * ResearchCitationOut
+ */
+export type ResearchCitationOut = {
+    /**
+     * Source Number
+     */
+    source_number: number;
+    /**
+     * Passage Id
+     */
+    passage_id: string;
+};
+
+/**
+ * ResearchClarificationOut
+ *
+ * One pending research question and the subjects it offers.
+ */
+export type ResearchClarificationOut = {
+    /**
+     * Kind
+     */
+    kind: 'entry' | 'variant' | 'story';
+    /**
+     * Choices
+     */
+    choices?: Array<string>;
+    /**
+     * Active
+     */
+    active: boolean;
+};
+
+/**
+ * ResearchFindingOut
+ */
+export type ResearchFindingOut = {
+    /**
+     * Claim
+     */
+    claim: string;
+    /**
+     * Assumptions
+     */
+    assumptions?: Array<string>;
+    /**
+     * Citations
+     */
+    citations?: Array<ResearchCitationOut>;
+};
+
+/**
+ * ResearchOfferOut
+ *
+ * An Ask reply's offer to research the same question for its entry.
+ */
+export type ResearchOfferOut = {
+    target: ResearchTarget;
+    /**
+     * Question
+     */
+    question: string;
+    /**
+     * Active
+     */
+    active: boolean;
+};
+
+/**
+ * ResearchPassageOut
+ */
+export type ResearchPassageOut = {
+    /**
+     * Passage Id
+     */
+    passage_id: string;
+    /**
+     * Text
+     */
+    text: string;
+};
+
+/**
+ * ResearchRequestOut
+ *
+ * What one research message asked for, so its chip and link survive reload.
+ */
+export type ResearchRequestOut = {
+    /**
+     * Kind
+     */
+    kind: 'research' | 'read_more' | 'reanswer' | 'continuation' | 'saved_question';
+    target: ResearchTarget;
+    /**
+     * Question
+     */
+    question: string;
+    /**
+     * Retrieves
+     */
+    retrieves: boolean;
+    /**
+     * Language
+     */
+    language?: string | null;
+    /**
+     * Continues Message Id
+     */
+    continues_message_id?: number | null;
+    /**
+     * Record Request Id
+     */
+    record_request_id?: string | null;
+};
+
+/**
+ * ResearchSourceOut
+ */
+export type ResearchSourceOut = {
+    /**
+     * Number
+     */
+    number: number;
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Read
+     */
+    read: boolean;
+    /**
+     * Outcome
+     */
+    outcome: 'retrieved' | 'inaccessible' | 'refused' | 'failed';
+    /**
+     * Completeness
+     */
+    completeness: 'complete' | 'truncated' | 'unsupported' | 'unsuccessful';
+    /**
+     * Relationship
+     */
+    relationship?: 'original_source' | 'original_developer' | 'variant_maintainer' | null;
+    /**
+     * Publisher
+     */
+    publisher?: string | null;
+    /**
+     * Retrieved At
+     */
+    retrieved_at?: string | null;
+    /**
+     * Snapshot At
+     */
+    snapshot_at?: string | null;
+    /**
+     * Reused
+     */
+    reused: boolean;
+    /**
+     * Passages
+     */
+    passages?: Array<ResearchPassageOut>;
+};
+
+/**
  * ResearchSummaryOut
  *
  * The three fields a saved research reply needs to offer its controls.
@@ -969,6 +1143,62 @@ export type ResearchTarget = {
      * Display Rank
      */
     display_rank: number;
+};
+
+/**
+ * ResearchViewOut
+ *
+ * Structured public view of one research or saved-evidence reply.
+ */
+export type ResearchViewOut = {
+    /**
+     * Kind
+     */
+    kind: 'research' | 'saved';
+    /**
+     * Record Request Id
+     */
+    record_request_id: string;
+    /**
+     * Stop Reason
+     */
+    stop_reason: string;
+    /**
+     * Continuation Available
+     */
+    continuation_available: boolean;
+    /**
+     * Summary
+     */
+    summary?: string | null;
+    /**
+     * Documented
+     */
+    documented?: Array<ResearchFindingOut>;
+    /**
+     * Estimates
+     */
+    estimates?: Array<ResearchFindingOut>;
+    /**
+     * Qualifications
+     */
+    qualifications?: Array<string>;
+    /**
+     * Unresolved Gap
+     */
+    unresolved_gap?: string | null;
+    /**
+     * Limitations
+     */
+    limitations?: Array<string>;
+    /**
+     * Sources
+     */
+    sources?: Array<ResearchSourceOut>;
+    /**
+     * Evidence At
+     */
+    evidence_at?: string | null;
 };
 
 /**

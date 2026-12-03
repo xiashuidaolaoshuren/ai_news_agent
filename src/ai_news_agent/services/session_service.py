@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
@@ -39,6 +41,51 @@ class RequestConflictError(Exception):
     """The same request ID was reused with a different submission."""
 
 
+_RESEARCH_RECORD_COMMAND = re.compile(
+    r'^\s*research\s+record\s+("(?:[^"\\]|\\.)*")\s*:\s*(\S.*)$',
+    re.I | re.S,
+)
+_RESEARCH_RECORD_PREFIX = re.compile(r"^\s*research\s+record\b", re.I)
+_REFRESH_COMMAND = re.compile(r"^\s*refresh\s*(?::\s*(.+))?$", re.I | re.S)
+_CONTINUE_COMMAND = re.compile(r"^\s*continue\s*[.!]?\s*$", re.I)
+
+
+def continuation_kind(message: str) -> str:
+    """How one continuation submission dispatches: Refresh reads, Continue reuses, else free text."""
+    stripped = message.strip()
+    if _REFRESH_COMMAND.match(stripped) is not None:
+        return "read_more"
+    if _CONTINUE_COMMAND.match(stripped) is not None:
+        return "reanswer"
+    return "continuation"
+
+
+def continuation_question(message: str, prior_question: str) -> tuple[str, bool]:
+    """Resolve continuation text into (question, explicit_refresh)."""
+    stripped = message.strip()
+    refresh = _REFRESH_COMMAND.match(stripped)
+    if refresh is not None:
+        return (refresh.group(1).strip() or prior_question), True
+    if _CONTINUE_COMMAND.match(stripped):
+        return prior_question, False
+    return stripped, False
+
+
+def parse_research_record_reference(message: str) -> tuple[str, str] | None:
+    """Return ``(request_id, question)``, ``("", "")`` when malformed, else None."""
+    match = _RESEARCH_RECORD_COMMAND.match(message)
+    if match is None:
+        return ("", "") if _RESEARCH_RECORD_PREFIX.match(message) else None
+    try:
+        reference_id = json.loads(match.group(1))
+    except ValueError:
+        return ("", "")
+    question = match.group(2).strip()
+    if not isinstance(reference_id, str) or not reference_id.strip() or not question:
+        return ("", "")
+    return reference_id, question
+
+
 def resolve_session_entry(
     digest_store: DigestStore,
     session_service: SessionService,
@@ -60,6 +107,159 @@ def resolve_session_entry(
     if ctx.run_id not in run_ids:
         raise ValueError("target digest not in session")
     return ctx, ctx.digest.entries[rank - 1]
+
+
+def _target_language(
+    service: SessionService,
+    digest_store: DigestStore | None,
+    session_id: str,
+    cache: dict[tuple[int, int], str | None],
+) -> Callable[[dict[str, int]], str | None]:
+    """The target entry's language, resolved once per target; None when it does not resolve."""
+
+    def language(target: dict[str, int]) -> str | None:
+        key = (target["digest_id"], target["display_rank"])
+        if key not in cache:
+            if digest_store is None:
+                cache[key] = None
+            else:
+                try:
+                    _ctx, entry = resolve_session_entry(
+                        digest_store, service, session_id, target
+                    )
+                except ValueError:
+                    cache[key] = None
+                else:
+                    cache[key] = entry.language
+        return cache[key]
+
+    return language
+
+
+def _research_request_of(
+    request: SessionRequestRecord,
+    interpretation: dict[str, object],
+    *,
+    language: Callable[[dict[str, int]], str | None],
+    submission: Callable[[int], str],
+    assistant_message_of: Callable[[str], int | None],
+    record_of: Callable[[str], ResearchRecord | None],
+) -> dict[str, object] | None:
+    """What one stored request asked research to do; None when it asked nothing."""
+    intent = interpretation.get("intent")
+    if intent == "research_followup":
+        return _saved_question_of(
+            request, interpretation,
+            language=language, submission=submission, record_of=record_of,
+        )
+    if intent != "research":
+        return None
+    research = interpretation.get("research")
+    if not isinstance(research, dict):
+        return None
+    target = research.get("target")
+    question = research.get("question")
+    if not isinstance(target, dict) or not isinstance(question, str):
+        return None
+    try:
+        resolved = {
+            "digest_id": int(target["digest_id"]),
+            "display_rank": int(target["display_rank"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    continuation_of = research.get("continuation_of")
+    kind = "research"
+    continues_message_id = None
+    if isinstance(continuation_of, str) and continuation_of:
+        kind = continuation_kind(submission(request.user_message_id))
+        continues_message_id = assistant_message_of(continuation_of)
+    return {
+        "kind": kind,
+        "target": resolved,
+        "question": question,
+        "retrieves": kind in ("research", "read_more"),
+        "language": language(resolved),
+        "continues_message_id": continues_message_id,
+        "record_request_id": request.id,
+    }
+
+
+def _saved_question_of(
+    request: SessionRequestRecord,
+    interpretation: dict[str, object],
+    *,
+    language: Callable[[dict[str, int]], str | None],
+    submission: Callable[[int], str],
+    record_of: Callable[[str], ResearchRecord | None],
+) -> dict[str, object] | None:
+    """A question about one saved record; None when the record does not resolve."""
+    followup = interpretation.get("research_followup")
+    record_id = followup.get("record_request_id") if isinstance(followup, dict) else None
+    if not isinstance(record_id, str) or not record_id:
+        return None
+    record = record_of(record_id)
+    if record is None:
+        return None
+    reference = parse_research_record_reference(submission(request.user_message_id))
+    if reference is None or not reference[0]:
+        return None
+    target = {"digest_id": record.digest_id, "display_rank": record.display_rank}
+    return {
+        "kind": "saved_question",
+        "target": target,
+        "question": reference[1],
+        "retrieves": False,
+        "language": language(target),
+        "continues_message_id": None,
+        "record_request_id": record.request_id,
+    }
+
+
+def _clarification_of(
+    interpretation: dict[str, object], active: bool
+) -> dict[str, object] | None:
+    """One stored pending research question; None when the request asked none."""
+    pending = interpretation.get("pending")
+    if interpretation.get("intent") != "clarify" or not isinstance(pending, dict):
+        return None
+    kind = pending.get("kind")
+    if kind == "research_entry":
+        return {"kind": "entry", "choices": [], "active": active}
+    if kind != "research_subject":
+        return None
+    subjects = pending.get("subjects")
+    choices = (
+        [value for value in subjects if isinstance(value, str)]
+        if isinstance(subjects, list)
+        else []
+    )
+    return {
+        "kind": "variant" if pending.get("choice_kind") == "variant" else "story",
+        "choices": choices,
+        "active": active,
+    }
+
+
+def _offer_of(
+    interpretation: dict[str, object], *, active: bool
+) -> dict[str, object] | None:
+    """One stored research offer; None when the reply made none."""
+    offer = interpretation.get("research_offer")
+    if not isinstance(offer, dict):
+        return None
+    target = offer.get("target")
+    question = offer.get("question")
+    if not isinstance(target, dict) or not isinstance(question, str):
+        return None
+    try:
+        resolved = {
+            "digest_id": int(target["digest_id"]),
+            "display_rank": int(target["display_rank"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {"target": resolved, "question": question, "active": active}
 
 
 class _CancelRaceLost(Exception):
@@ -156,6 +356,18 @@ class SessionService:
             return pending if isinstance(pending, dict) and pending else None
         return None
 
+    def _active_pending_request_id(self, session_id: str) -> str | None:
+        """The request whose pending question is the session's current one."""
+        pending = self.pending_clarification(session_id)
+        if not pending:
+            return None
+        for request in self._store.list_requests(session_id):
+            if request.status != "succeeded":
+                continue
+            if (request.interpretation or {}).get("pending") == pending:
+                return request.id
+        return None
+
     def last_digest_request(self, session_id: str) -> dict[str, object] | None:
         """The stored request of the latest succeeded digest in this session."""
         for request in self._store.list_requests(session_id):
@@ -225,15 +437,86 @@ class SessionService:
                 out[request.assistant_message_id] = payload
         return out
 
-    def research_projection(self, session_id: str) -> dict[int, dict[str, object]]:
-        """Saved-evidence answers keyed by the assistant message that carries them."""
+    def research_projection(
+        self, session_id: str, *, digest_store: DigestStore | None = None
+    ) -> dict[int, dict[str, object]]:
+        """Research identity per message id; a value holds only the fields that apply."""
         out: dict[int, dict[str, object]] = {}
-        for request in self._store.list_requests(session_id):
+        languages: dict[tuple[int, int], str | None] = {}
+        contents: dict[int, str] = {}
+        active_pending_id = self._active_pending_request_id(session_id)
+
+        def submission(message_id: int) -> str:
+            if not contents:
+                contents.update(
+                    (message.id, message.content)
+                    for message in self._store.list_messages(session_id)
+                )
+            return contents.get(message_id, "")
+
+        def assistant_message_of(request_id: str) -> int | None:
+            earlier = self._store.get_request(session_id, request_id)
+            return earlier.assistant_message_id if earlier is not None else None
+
+        records: dict[str, ResearchRecord | None] = {}
+
+        def record_of(request_id: str) -> ResearchRecord | None:
+            if request_id not in records:
+                records[request_id] = (
+                    digest_store.get_research_record(session_id, request_id)
+                    if digest_store is not None
+                    else None
+                )
+            return records[request_id]
+
+        requests = self._store.list_requests(session_id)
+        newest_id = requests[0].id if requests else None
+        for request in requests:
+            interpretation = request.interpretation or {}
+            research_request = _research_request_of(
+                request,
+                interpretation,
+                language=_target_language(self, digest_store, session_id, languages),
+                submission=submission,
+                assistant_message_of=assistant_message_of,
+                record_of=record_of,
+            )
+            if research_request is not None:
+                out.setdefault(request.user_message_id, {})["research_request"] = (
+                    research_request
+                )
+                if request.assistant_message_id is not None:
+                    out.setdefault(request.assistant_message_id, {})[
+                        "research_request"
+                    ] = research_request
+            clarification = _clarification_of(
+                interpretation, request.id == active_pending_id
+            )
+            if clarification is not None and request.assistant_message_id is not None:
+                out.setdefault(request.assistant_message_id, {})[
+                    "research_clarification"
+                ] = clarification
+            offer = _offer_of(
+                interpretation,
+                active=request.status == "succeeded" and request.id == newest_id,
+            )
+            if offer is not None and request.assistant_message_id is not None:
+                out.setdefault(request.assistant_message_id, {})[
+                    "research_offer"
+                ] = offer
+            unavailable = interpretation.get("research_unavailable")
+            if (
+                unavailable in ("no_model", "tokenizer", "no_handoff")
+                and request.assistant_message_id is not None
+            ):
+                out.setdefault(request.assistant_message_id, {})[
+                    "research_unavailable"
+                ] = unavailable
             if request.status != "succeeded" or request.assistant_message_id is None:
                 continue
-            saved = (request.interpretation or {}).get("saved_reply")
+            saved = interpretation.get("saved_reply")
             if isinstance(saved, dict) and saved:
-                out[request.assistant_message_id] = {"saved_reply": saved}
+                out.setdefault(request.assistant_message_id, {})["saved_reply"] = saved
         return out
 
     def rename_session(self, session_id: str, title: str) -> None:

@@ -652,8 +652,38 @@ def test_handoff_reports_a_tokenizer_outage_distinctly_without_a_fetch() -> None
     )
 
     assert turn.record is None
+    assert turn.unavailable == "tokenizer"
     assert "tokenizer" in turn.text.lower()
     assert "no accountable" not in turn.text
+    assert fetch.calls == []
+
+
+def test_handoff_names_the_missing_model_case() -> None:
+    from ai_news_agent.services.research import build_research_handoff
+
+    fetch = _FakeFetch({})
+    handoff = build_research_handoff(
+        model_supplier=lambda: None, approved_scopes=[], fetch=fetch
+    )
+
+    turn = asyncio.run(
+        handoff(
+            session_id="s1",
+            request_id="r1",
+            target={"digest_id": 1, "display_rank": 1},
+            question="Can it run?",
+            subject=None,
+            context=None,
+            entry=_digest_entry(),
+            continuation_of=None,
+            seed_record=None,
+            refresh=False,
+        )
+    )
+
+    assert turn.record is None
+    assert turn.unavailable == "no_model"
+    assert "no accountable" in turn.text.lower()
     assert fetch.calls == []
 
 

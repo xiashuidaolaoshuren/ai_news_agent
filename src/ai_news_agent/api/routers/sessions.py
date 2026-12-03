@@ -25,6 +25,9 @@ from ai_news_agent.api.schemas.sessions import (
     MessageOut,
     PostMessageBody,
     RequestOut,
+    ResearchClarificationOut,
+    ResearchOfferOut,
+    ResearchRequestOut,
     ResearchSummaryOut,
     ResearchViewOut,
     ResolvedRequestOut,
@@ -361,6 +364,7 @@ def _message_out(
     related_cache: dict[int, dict[int, list[int]]] | None = None,
     research: dict[str, object] | None = None,
     research_view: dict[str, Any] | None = None,
+    research_meta: dict[str, Any] | None = None,
 ) -> MessageOut:
     digest = None
     digest_id = None
@@ -417,6 +421,20 @@ def _message_out(
         except (KeyError, TypeError, ValueError):
             juya_out = None
 
+    research_request_out = _research_out(
+        ResearchRequestOut, research_meta, "research_request"
+    )
+    clarification_out = _research_out(
+        ResearchClarificationOut, research_meta, "research_clarification"
+    )
+    offer_out = _research_out(ResearchOfferOut, research_meta, "research_offer")
+    unavailable_raw = (research_meta or {}).get("research_unavailable")
+    unavailable_out = (
+        unavailable_raw
+        if unavailable_raw in ("no_model", "tokenizer", "no_handoff")
+        else None
+    )
+
     return MessageOut(
         id=message.id,
         session_id=message.session_id,
@@ -436,7 +454,24 @@ def _message_out(
         collection_outcome=collection_outcome,
         research=ResearchSummaryOut(**research) if research else None,
         research_view=ResearchViewOut(**research_view) if research_view else None,
+        research_request=research_request_out,
+        research_clarification=clarification_out,
+        research_offer=offer_out,
+        research_unavailable=unavailable_out,
     )
+
+
+def _research_out(
+    model: type[Any], meta: dict[str, Any] | None, key: str
+) -> Any:
+    """One research identity payload as its output model; None when absent or unusable."""
+    raw = (meta or {}).get(key)
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return model(**raw)
+    except ValidationError:
+        return None
 
 
 def _saved_reply_view(
@@ -464,7 +499,7 @@ def _page_messages(
     requests: dict[int, dict[str, Any]] | None = None,
     followups: dict[int, dict[str, Any]] | None = None,
     juya_confirmations: dict[int, dict[str, Any]] | None = None,
-    saved_replies: dict[int, dict[str, Any]] | None = None,
+    research_meta: dict[int, dict[str, Any]] | None = None,
 ) -> MessageListPage:
     ordered = sorted(messages, key=lambda message: message.sequence, reverse=True)
     if cursor is not None:
@@ -487,7 +522,7 @@ def _page_messages(
             session_id, assistant_ids
         ).items()
     }
-    for message_id, projected in (saved_replies or {}).items():
+    for message_id, projected in (research_meta or {}).items():
         if message_id not in assistant_ids:
             continue
         view = _saved_reply_view(digest_store, session_id, projected.get("saved_reply"))
@@ -504,6 +539,7 @@ def _page_messages(
                 related_cache,
                 research.get(message.id),
                 research_views.get(message.id),
+                (research_meta or {}).get(message.id),
             )
             for message in page
         ],
@@ -763,7 +799,9 @@ def list_messages(
         juya_confirmations=application.session_service.juya_confirmation_projection(
             session_id
         ),
-        saved_replies=application.session_service.research_projection(session_id),
+        research_meta=application.session_service.research_projection(
+            session_id, digest_store=application.digest_store
+        ),
     )
 
 

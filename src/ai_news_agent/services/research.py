@@ -13,7 +13,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 from ai_news_agent.juya_followup import (
     is_juya_news_item,
@@ -48,6 +48,8 @@ class ResearchTurn:
     record: ResearchRecord | None = None
     continuation_available: bool = False
     saved_reply: SavedReply | None = None
+    #: Why research did not start, when the reply reports it.
+    unavailable: Literal["no_model", "tokenizer", "no_handoff"] | None = None
 
 
 def research_record_footer(record: ResearchRecord) -> str:
@@ -393,9 +395,11 @@ def build_research_handoff(
         try:
             model = await _bounded_model(model_supplier)
         except TokenizerUnavailable:
-            return ResearchTurn(text=_RESEARCH_TOKENIZER_UNAVAILABLE)
+            return ResearchTurn(
+                text=_RESEARCH_TOKENIZER_UNAVAILABLE, unavailable="tokenizer"
+            )
         if model is None:
-            return ResearchTurn(text=_RESEARCH_UNAVAILABLE)
+            return ResearchTurn(text=_RESEARCH_UNAVAILABLE, unavailable="no_model")
         try:
             return await _run_research_turn(
                 model=model,

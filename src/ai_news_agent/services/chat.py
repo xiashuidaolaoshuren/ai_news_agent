@@ -54,6 +54,8 @@ from ai_news_agent.services.session_records import SessionRequestRecord
 from ai_news_agent.services.session_service import (
     CANCELLED_ASSISTANT_MESSAGE,
     SessionService,
+    continuation_question,
+    parse_research_record_reference,
     resolve_session_entry,
 )
 from ai_news_agent.connectors.base import ConnectorRequest
@@ -78,11 +80,6 @@ StreamingWorkflowRunner = Callable[
 logger = get_logger("chat")
 
 _TARGETED_ASK_UNAVAILABLE = "Question-specific answering is unavailable."
-_RESEARCH_RECORD_COMMAND = re.compile(
-    r'^\s*research\s+record\s+("(?:[^"\\]|\\.)*")\s*:\s*(\S.*)$',
-    re.I | re.S,
-)
-_RESEARCH_RECORD_PREFIX = re.compile(r"^\s*research\s+record\b", re.I)
 _RESEARCH_RECORD_SYNTAX = (
     'To refer to a saved research record, use: '
     'Research record "<request-id>": <question>'
@@ -193,36 +190,6 @@ class ErrorEvent:
     code: str
     message: str
     correlation_id: str
-
-
-_REFRESH_COMMAND = re.compile(r"^\s*refresh\s*(?::\s*(.+))?$", re.I | re.S)
-_CONTINUE_COMMAND = re.compile(r"^\s*continue\s*[.!]?\s*$", re.I)
-
-
-def _continuation_question(message: str, prior_question: str) -> tuple[str, bool]:
-    """Resolve continuation text into (question, explicit_refresh)."""
-    stripped = message.strip()
-    refresh = _REFRESH_COMMAND.match(stripped)
-    if refresh is not None:
-        return (refresh.group(1).strip() or prior_question), True
-    if _CONTINUE_COMMAND.match(stripped):
-        return prior_question, False
-    return stripped, False
-
-
-def _parse_research_record_reference(message: str) -> tuple[str, str] | None:
-    """Return ``(request_id, question)``, ``("", "")`` when malformed, else None."""
-    match = _RESEARCH_RECORD_COMMAND.match(message)
-    if match is None:
-        return ("", "") if _RESEARCH_RECORD_PREFIX.match(message) else None
-    try:
-        reference_id = json.loads(match.group(1))
-    except ValueError:
-        return ("", "")
-    question = match.group(2).strip()
-    if not isinstance(reference_id, str) or not reference_id.strip() or not question:
-        return ("", "")
-    return reference_id, question
 
 
 def _research_done(record: ResearchRecord | None) -> ResearchDone | None:
@@ -383,11 +350,11 @@ class ChatService:
                 "display_rank": research_seed.display_rank,
             }
             research_subject = research_seed.subject
-            research_question, research_refresh = _continuation_question(
+            research_question, research_refresh = continuation_question(
                 message, research_seed.question
             )
         if research_target_payload is None and research_continuation_of is None:
-            reference = _parse_research_record_reference(message)
+            reference = parse_research_record_reference(message)
             if reference is not None:
                 reference_id, reference_question = reference
                 async for event in self._stream_saved_record_events(
@@ -490,7 +457,8 @@ class ChatService:
                     async for event in self._stream_research_clarification(
                         session_id=session_id, record=record,
                         text="Which exact saved model variant should I research? " + "; ".join(choices),
-                        pending={"kind": "research_subject", "target": research_target_payload,
+                        pending={"kind": "research_subject", "choice_kind": "variant",
+                                 "target": research_target_payload,
                                  "question": research_question, "subjects": choices},
                         chunk_size=chunk_size, chunk_delay_s=chunk_delay_s,
                     ):
@@ -506,7 +474,8 @@ class ChatService:
                         async for event in self._stream_research_clarification(
                             session_id=session_id, record=record,
                             text="Which story should I research? " + "; ".join(subjects),
-                            pending={"kind": "research_subject", "target": research_target_payload,
+                            pending={"kind": "research_subject", "choice_kind": "story",
+                                     "target": research_target_payload,
                                      "question": research_question, "subjects": subjects},
                             chunk_size=chunk_size, chunk_delay_s=chunk_delay_s,
                         ):
@@ -520,7 +489,8 @@ class ChatService:
             try:
                 if self._research_handoff is None:
                     turn = ResearchTurn(
-                        text="Research is not available yet; no investigation was started."
+                        text="Research is not available yet; no investigation was started.",
+                        unavailable="no_handoff",
                     )
                 else:
                     outcome = await self._research_handoff(
@@ -533,6 +503,12 @@ class ChatService:
                         outcome
                         if isinstance(outcome, ResearchTurn)
                         else ResearchTurn(text=str(outcome))
+                    )
+                if turn.unavailable is not None:
+                    self._session_service.set_request_interpretation(
+                        session_id,
+                        record.id,
+                        {"research_unavailable": turn.unavailable},
                     )
                 async for event in self._stream_session_text_events(
                     session_id=session_id, record=record, text=turn.text, path="research",
@@ -1228,7 +1204,6 @@ class ChatService:
             self._session_service.set_request_interpretation(session_id, record.id, {
                 "research_offer": {"target": {"digest_id": digest_id, "display_rank": display_rank}, "question": message},
             })
-            text += "\n\nWould you like me to research this question for this entry?"
         async for event in self._stream_session_text_events(
             session_id=session_id,
             record=record,

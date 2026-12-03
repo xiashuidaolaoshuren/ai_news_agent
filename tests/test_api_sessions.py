@@ -359,6 +359,7 @@ def _seed_session_owned_digest(
     *,
     db_name: str = "target-digest.db",
     titles: tuple[str, ...] = ("Repo 1",),
+    languages: tuple[str | None, ...] | None = None,
 ) -> tuple[object, str, int]:
     """Session with one digest linked through a succeeded session_request."""
     from ai_news_agent.models import Digest, DigestEntry, FollowUpAction, SourceKind
@@ -396,6 +397,11 @@ def _seed_session_owned_digest(
                 why_it_matters="why",
                 background_knowledge="bg",
                 follow_up_action=FollowUpAction.READ,
+                language=(
+                    languages[index - 1]
+                    if languages is not None and index - 1 < len(languages)
+                    else None
+                ),
             )
             for index, title in enumerate(titles, start=1)
         ],
@@ -2488,3 +2494,544 @@ def test_corrupt_stored_saved_reply_leaves_the_page_loadable(tmp_path: Path) -> 
         m for m in response.json()["messages"] if m["content"] == "Broken follow-up text."
     )
     assert reply["research_view"] is None
+
+
+def _record_research_request(
+    client: object,
+    session_id: str,
+    digest_id: int,
+    *,
+    request_id: str = "req-identity",
+    content: str = "Research this entry",
+    continuation_of: str | None = None,
+) -> object:
+    service = client.app.state.application.session_service
+    created = service.begin_request(
+        session_id,
+        content=content,
+        request_id=request_id,
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": content,
+                "subject": None,
+                "continuation_of": continuation_of,
+            },
+        },
+    )
+    service.complete_request(
+        session_id, created.id, status="succeeded", content=f"Answer to {content}"
+    )
+    return created
+
+
+def test_research_request_projects_on_its_user_and_assistant_messages(
+    tmp_path: Path,
+) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    created = _record_research_request(client, session_id, digest_id)
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    user = next(m for m in messages if m["content"] == "Research this entry")
+    reply = next(
+        m for m in messages if m["content"] == "Answer to Research this entry"
+    )
+
+    for message in (user, reply):
+        request = message["research_request"]
+        assert request is not None
+        assert request["kind"] == "research"
+        assert request["target"] == {"digest_id": digest_id, "display_rank": 1}
+        assert request["question"] == "Research this entry"
+        assert request["retrieves"] is True
+        assert request["record_request_id"] == created.id
+        assert request["continues_message_id"] is None
+
+
+def test_research_request_language_is_the_target_entry_language(
+    tmp_path: Path,
+) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(
+        tmp_path, languages=("zh-CN",)
+    )
+    _record_research_request(client, session_id, digest_id)
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    user = next(m for m in messages if m["content"] == "Research this entry")
+
+    assert user["research_request"]["language"] == "zh-CN"
+
+
+def test_research_request_language_is_none_when_the_target_does_not_resolve(
+    tmp_path: Path,
+) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    created = service.begin_request(
+        session_id,
+        content="Research it",
+        request_id="req-lost",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id + 99, "display_rank": 1},
+                "question": "Research it",
+                "subject": None,
+                "continuation_of": None,
+            },
+        },
+    )
+    service.complete_request(
+        session_id, created.id, status="succeeded", content="Lost answer."
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    user = next(m for m in messages if m["content"] == "Research it")
+
+    assert user["research_request"]["language"] is None
+
+
+def test_research_continuation_kind_comes_from_its_stored_submission(
+    tmp_path: Path,
+) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    original = _record_research_request(client, session_id, digest_id)
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    original_reply = next(
+        m for m in messages if m["content"] == "Answer to Research this entry"
+    )
+
+    cases = (
+        ("Continue", "req-continue", "reanswer", False),
+        ("Refresh", "req-refresh", "read_more", True),
+        ("What about pricing?", "req-free", "continuation", False),
+    )
+    for content, request_id, _kind, _retrieves in cases:
+        created = service.begin_request(
+            session_id,
+            content=content,
+            request_id=request_id,
+            research_continuation_of=original.id,
+        )
+        service.set_request_interpretation(
+            session_id,
+            created.id,
+            {
+                "intent": "research",
+                "research": {
+                    "target": {"digest_id": digest_id, "display_rank": 1},
+                    "question": content,
+                    "subject": None,
+                    "continuation_of": original.id,
+                },
+            },
+        )
+        service.complete_request(
+            session_id,
+            created.id,
+            status="succeeded",
+            content=f"Continuation answer {request_id}.",
+        )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    for content, _request_id, kind, retrieves in cases:
+        user = next(m for m in messages if m["content"] == content)
+        request = user["research_request"]
+        assert request["kind"] == kind
+        assert request["retrieves"] is retrieves
+        assert request["continues_message_id"] == original_reply["id"]
+
+
+def _seed_original_research_record(
+    client: object, session_id: str, digest_id: int
+) -> None:
+    from datetime import UTC, datetime
+
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    service = client.app.state.application.session_service
+    original = service.begin_request(
+        session_id,
+        content="Research this entry",
+        request_id="req-orig",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session_id,
+        original.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": "Research this entry",
+                "subject": None,
+                "continuation_of": None,
+            },
+        },
+    )
+    page = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Read.",
+        requested_url="https://huggingface.co/acme/widget",
+        final_url="https://huggingface.co/acme/widget",
+        evidence_id="ev2-orig",
+        retrieval_outcome="retrieved",
+        extraction_completeness="complete",
+        retrieved_at=datetime(2026, 12, 1, 8, 0, tzinfo=UTC),
+        fresh=True,
+        passages=[ResearchPassage(passage_id="ev2-orig:p1", text="Needs 16 GB.")],
+    )
+    service.complete_request(
+        session_id,
+        original.id,
+        status="succeeded",
+        content="Original research answer.",
+        research_record=ResearchRecord(
+            session_id=session_id,
+            request_id="req-orig",
+            question="Research this entry",
+            digest_id=digest_id,
+            display_rank=1,
+            evidence=[page],
+            stop_reason="retrieval_limit",
+            continuation_available=True,
+            answer=ResearchAnswer(
+                summary="Original answer.",
+                findings=[
+                    ResearchFinding(
+                        kind="documented",
+                        claim="Needs 16 GB.",
+                        passage_ids=["ev2-orig:p1"],
+                    )
+                ],
+            ),
+        ),
+    )
+
+
+def test_saved_record_question_projects_the_record_target_and_question(
+    tmp_path: Path,
+) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    _seed_original_research_record(client, session_id, digest_id)
+    content = 'Research record "req-orig": Is 8 GB enough?'
+    follow = service.begin_request(session_id, content=content, request_id="req-follow")
+    service.set_request_interpretation(
+        session_id,
+        follow.id,
+        {
+            "intent": "research_followup",
+            "research_followup": {"record_request_id": "req-orig"},
+        },
+    )
+    service.complete_request(
+        session_id, follow.id, status="succeeded", content="Saved follow-up text."
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    user = next(m for m in messages if m["content"] == content)
+
+    request = user["research_request"]
+    assert request["kind"] == "saved_question"
+    assert request["target"] == {"digest_id": digest_id, "display_rank": 1}
+    assert request["question"] == "Is 8 GB enough?"
+    assert request["retrieves"] is False
+    assert request["record_request_id"] == "req-orig"
+    assert request["continues_message_id"] is None
+
+
+def test_saved_record_question_without_a_record_has_no_request(
+    tmp_path: Path,
+) -> None:
+    client, session_id, _digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    cases = (
+        ('Research record "req-gone": What now?', "req-gone-question", {"record_request_id": "req-gone"}),
+        ("Research record", "req-malformed-question", {"malformed": True}),
+    )
+    for content, request_id, payload in cases:
+        created = service.begin_request(session_id, content=content, request_id=request_id)
+        service.set_request_interpretation(
+            session_id,
+            created.id,
+            {"intent": "research_followup", "research_followup": payload},
+        )
+        service.complete_request(
+            session_id, created.id, status="succeeded", content=f"Reply {request_id}."
+        )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    for content, _request_id, _payload in cases:
+        user = next(m for m in messages if m["content"] == content)
+        assert user["research_request"] is None
+
+
+def _record_clarification(
+    client: object,
+    session_id: str,
+    *,
+    request_id: str,
+    content: str,
+    reply: str,
+    pending: dict[str, object],
+) -> None:
+    service = client.app.state.application.session_service
+    created = service.begin_request(session_id, content=content, request_id=request_id)
+    service.set_request_interpretation(
+        session_id, created.id, {"intent": "clarify", "pending": pending}
+    )
+    service.complete_request(session_id, created.id, status="succeeded", content=reply)
+
+
+def test_research_clarification_projects_its_kind_and_choices(tmp_path: Path) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    target = {"digest_id": digest_id, "display_rank": 1}
+    cases = (
+        (
+            "Which exact saved model variant should I research?",
+            "req-variant",
+            {
+                "kind": "research_subject",
+                "choice_kind": "variant",
+                "target": target,
+                "question": "Research Model-8B",
+                "subjects": ["Org/Model-7B", "Org/Model-14B"],
+            },
+            "variant",
+            ["Org/Model-7B", "Org/Model-14B"],
+        ),
+        (
+            "Which story should I research?",
+            "req-story",
+            {
+                "kind": "research_subject",
+                "target": target,
+                "question": "Research this issue",
+                "subjects": ["Alpha launches", "Beta launches"],
+            },
+            "story",
+            ["Alpha launches", "Beta launches"],
+        ),
+        (
+            "Which saved entry should I research?",
+            "req-entry",
+            {"kind": "research_entry", "digest_id": digest_id, "question": "Research this entry"},
+            "entry",
+            [],
+        ),
+    )
+    for reply, request_id, pending, _kind, _choices in cases:
+        _record_clarification(
+            client, session_id,
+            request_id=request_id, content=f"Ask {request_id}", reply=reply, pending=pending,
+        )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    for reply, _request_id, _pending, kind, choices in cases:
+        assistant = next(m for m in messages if m["content"] == reply)
+        clarification = assistant["research_clarification"]
+        assert clarification is not None
+        assert clarification["kind"] == kind
+        assert clarification["choices"] == choices
+
+
+def test_research_clarification_is_active_only_while_it_is_pending(
+    tmp_path: Path,
+) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    target = {"digest_id": digest_id, "display_rank": 1}
+    pending = {
+        "kind": "research_subject",
+        "choice_kind": "story",
+        "target": target,
+        "question": "Research this issue",
+        "subjects": ["Alpha launches", "Beta launches"],
+    }
+    _record_clarification(
+        client, session_id, request_id="clar-first", content="Research this issue",
+        reply="Which story should I research? Alpha; Beta", pending=pending,
+    )
+    _record_clarification(
+        client, session_id, request_id="clar-second", content="The other one",
+        reply="Which story should I research? Alpha; Beta (still)", pending=pending,
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    first = next(m for m in messages if m["content"] == "Which story should I research? Alpha; Beta")
+    second = next(m for m in messages if m["content"].endswith("(still)"))
+    assert first["research_clarification"]["active"] is False
+    assert second["research_clarification"]["active"] is True
+
+    service = client.app.state.application.session_service
+    later = service.begin_request(session_id, content="Thanks", request_id="later")
+    service.complete_request(
+        session_id, later.id, status="succeeded", content="You're welcome."
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    second = next(m for m in messages if m["content"].endswith("(still)"))
+    assert second["research_clarification"]["active"] is False
+
+
+def test_research_offer_is_active_only_on_the_newest_reply(tmp_path: Path) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    target = {"digest_id": digest_id, "display_rank": 1}
+    ask = service.begin_request(
+        session_id,
+        content="Can it run?",
+        request_id="ask",
+        followup_target=target,
+        followup_action="ask",
+    )
+    service.set_request_interpretation(
+        session_id,
+        ask.id,
+        {
+            "intent": "followup",
+            "followup": {"digest_id": digest_id, "display_rank": 1, "action": "ask"},
+            "research_offer": {"target": target, "question": "Can it run?"},
+        },
+    )
+    service.complete_request(
+        session_id, ask.id, status="succeeded", content="Not enough evidence."
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    reply = next(m for m in messages if m["content"] == "Not enough evidence.")
+    assert reply["research_offer"] == {
+        "target": target,
+        "question": "Can it run?",
+        "active": True,
+    }
+
+    service.begin_request(session_id, content="Thanks", request_id="later")
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    reply = next(m for m in messages if m["content"] == "Not enough evidence.")
+    assert reply["research_offer"]["active"] is False
+
+
+def test_research_unavailable_is_projected_on_its_reply(tmp_path: Path) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    created = service.begin_request(
+        session_id, content="Research this entry", request_id="req-tokenizer",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": "Research this entry",
+                "subject": None,
+                "continuation_of": None,
+            },
+            "research_unavailable": "tokenizer",
+        },
+    )
+    service.complete_request(
+        session_id, created.id, status="succeeded",
+        content="Research could not start: the tokenizer could not be loaded.",
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    reply = next(
+        m for m in messages
+        if m["content"].startswith("Research could not start")
+    )
+    user = next(m for m in messages if m["content"] == "Research this entry")
+
+    assert reply["research_unavailable"] == "tokenizer"
+    assert user["research_unavailable"] is None
+
+
+def test_failed_cancelled_and_interrupted_research_requests_keep_their_identity(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.repositories.session_store import SessionStore
+
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    session_store = SessionStore(tmp_path / "target-digest.db")
+    for status in ("failed", "cancelled", "interrupted"):
+        content = f"Research the {status} entry"
+        created = service.begin_request(
+            session_id, content=content, request_id=f"req-{status}",
+            research_target={"digest_id": digest_id, "display_rank": 1},
+        )
+        service.set_request_interpretation(
+            session_id,
+            created.id,
+            {
+                "intent": "research",
+                "research": {
+                    "target": {"digest_id": digest_id, "display_rank": 1},
+                    "question": content,
+                    "subject": None,
+                    "continuation_of": None,
+                },
+            },
+        )
+        session_store.mark_terminal(session_id, created.id, status=status)
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    for status in ("failed", "cancelled", "interrupted"):
+        user = next(m for m in messages if m["content"] == f"Research the {status} entry")
+        request = user["research_request"]
+        assert request is not None
+        assert request["kind"] == "research"
+        assert request["record_request_id"] == f"req-{status}"
+
+
+def test_other_messages_carry_no_research_identity(tmp_path: Path) -> None:
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    plain = service.begin_request(session_id, content="Hello there", request_id="req-plain")
+    service.complete_request(
+        session_id, plain.id, status="succeeded", content="Hi."
+    )
+    followup = service.begin_request(
+        session_id, content="Can it run?", request_id="req-followup",
+        followup_target={"digest_id": digest_id, "display_rank": 1},
+        followup_action="ask",
+    )
+    service.set_request_interpretation(
+        session_id,
+        followup.id,
+        {
+            "intent": "followup",
+            "followup": {"digest_id": digest_id, "display_rank": 1, "action": "ask"},
+        },
+    )
+    service.complete_request(
+        session_id, followup.id, status="succeeded", content="Not enough evidence."
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+
+    assert messages
+    for message in messages:
+        assert message["research_request"] is None
+        assert message["research_clarification"] is None
+        assert message["research_offer"] is None
+        assert message["research_unavailable"] is None

@@ -93,6 +93,43 @@ class ResearchSummaryOut(BaseModel):
     continuation_available: bool
 
 
+class ResearchRequestOut(BaseModel):
+    """What one research message asked for, so its chip and link survive reload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["research", "read_more", "reanswer", "continuation", "saved_question"]
+    target: ResearchTarget
+    question: str
+    retrieves: bool
+    language: str | None = None
+    continues_message_id: int | None = None
+    record_request_id: str | None = None
+
+
+class ResearchClarificationOut(BaseModel):
+    """One pending research question and the subjects it offers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["entry", "variant", "story"]
+    choices: list[str] = Field(default_factory=list)
+    active: bool
+
+
+class ResearchOfferOut(BaseModel):
+    """An Ask reply's offer to research the same question for its entry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target: ResearchTarget
+    question: str
+    active: bool
+
+
+ResearchUnavailableOut = Literal["no_model", "tokenizer", "no_handoff"]
+
+
 class ResearchPassageOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -177,6 +214,14 @@ class MessageOut(BaseModel):
     research: ResearchSummaryOut | None = None
     #: The structured answer of a research reply, built from its saved record.
     research_view: ResearchViewOut | None = None
+    #: What this message asked research to do, on the user and assistant message.
+    research_request: ResearchRequestOut | None = None
+    #: A pending research question the assistant asked, with its choices.
+    research_clarification: ResearchClarificationOut | None = None
+    #: An Ask reply's offer to research the same question.
+    research_offer: ResearchOfferOut | None = None
+    #: Why research did not start, when a reply reports it.
+    research_unavailable: ResearchUnavailableOut | None = None
 
 
 class MessageListPage(BaseModel):

@@ -5521,6 +5521,62 @@
                 "type": "null"
               }
             ]
+          },
+          "research_view": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchViewOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "research_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchRequestOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "research_clarification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchClarificationOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "research_offer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchOfferOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "research_unavailable": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "no_model",
+                  "tokenizer",
+                  "no_handoff"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Unavailable"
           }
         },
         "additionalProperties": false,
@@ -5929,6 +5985,306 @@
         ],
         "title": "RequestOut"
       },
+      "ResearchCitationOut": {
+        "properties": {
+          "source_number": {
+            "type": "integer",
+            "title": "Source Number"
+          },
+          "passage_id": {
+            "type": "string",
+            "title": "Passage Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_number",
+          "passage_id"
+        ],
+        "title": "ResearchCitationOut"
+      },
+      "ResearchClarificationOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "entry",
+              "variant",
+              "story"
+            ],
+            "title": "Kind"
+          },
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Choices"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "active"
+        ],
+        "title": "ResearchClarificationOut",
+        "description": "One pending research question and the subjects it offers."
+      },
+      "ResearchFindingOut": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "title": "Claim"
+          },
+          "assumptions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Assumptions"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchCitationOut"
+            },
+            "type": "array",
+            "title": "Citations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "claim"
+        ],
+        "title": "ResearchFindingOut"
+      },
+      "ResearchOfferOut": {
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/ResearchTarget"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target",
+          "question",
+          "active"
+        ],
+        "title": "ResearchOfferOut",
+        "description": "An Ask reply's offer to research the same question for its entry."
+      },
+      "ResearchPassageOut": {
+        "properties": {
+          "passage_id": {
+            "type": "string",
+            "title": "Passage Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "passage_id",
+          "text"
+        ],
+        "title": "ResearchPassageOut"
+      },
+      "ResearchRequestOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "research",
+              "read_more",
+              "reanswer",
+              "continuation",
+              "saved_question"
+            ],
+            "title": "Kind"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ResearchTarget"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "retrieves": {
+            "type": "boolean",
+            "title": "Retrieves"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "continues_message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continues Message Id"
+          },
+          "record_request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "target",
+          "question",
+          "retrieves"
+        ],
+        "title": "ResearchRequestOut",
+        "description": "What one research message asked for, so its chip and link survive reload."
+      },
+      "ResearchSourceOut": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "read": {
+            "type": "boolean",
+            "title": "Read"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "retrieved",
+              "inaccessible",
+              "refused",
+              "failed"
+            ],
+            "title": "Outcome"
+          },
+          "completeness": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "truncated",
+              "unsupported",
+              "unsuccessful"
+            ],
+            "title": "Completeness"
+          },
+          "relationship": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "original_source",
+                  "original_developer",
+                  "variant_maintainer"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "retrieved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retrieved At"
+          },
+          "snapshot_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot At"
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused"
+          },
+          "passages": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchPassageOut"
+            },
+            "type": "array",
+            "title": "Passages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "url",
+          "read",
+          "outcome",
+          "completeness",
+          "reused"
+        ],
+        "title": "ResearchSourceOut"
+      },
       "ResearchSummaryOut": {
         "properties": {
           "record_request_id": {
@@ -5972,6 +6328,109 @@
           "display_rank"
         ],
         "title": "ResearchTarget"
+      },
+      "ResearchViewOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "research",
+              "saved"
+            ],
+            "title": "Kind"
+          },
+          "record_request_id": {
+            "type": "string",
+            "title": "Record Request Id"
+          },
+          "stop_reason": {
+            "type": "string",
+            "title": "Stop Reason"
+          },
+          "continuation_available": {
+            "type": "boolean",
+            "title": "Continuation Available"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "documented": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchFindingOut"
+            },
+            "type": "array",
+            "title": "Documented"
+          },
+          "estimates": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchFindingOut"
+            },
+            "type": "array",
+            "title": "Estimates"
+          },
+          "qualifications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Qualifications"
+          },
+          "unresolved_gap": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unresolved Gap"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Limitations"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchSourceOut"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "evidence_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "record_request_id",
+          "stop_reason",
+          "continuation_available"
+        ],
+        "title": "ResearchViewOut",
+        "description": "Structured public view of one research or saved-evidence reply."
       },
       "ResolvedRequestOut": {
         "properties": {

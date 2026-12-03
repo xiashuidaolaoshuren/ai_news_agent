@@ -893,7 +893,8 @@ def test_targeted_ask_offers_research_without_fetch_when_available(tmp_path: Pat
     svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
     monkeypatch.setattr(svc, "_handle_targeted_followup_async", ask)
     events = asyncio.run(_collect_stream_events(svc, "Can it run?", session_id=session.id, request_id="ask", followup_target={"digest_id": digest_id, "display_rank": 1}, followup_action="ask", chunk_size=1000, chunk_delay_s=0))
-    assert "research" in "".join(e.text for e in events if isinstance(e, DeltaEvent)).lower()
+    text = "".join(e.text for e in events if isinstance(e, DeltaEvent))
+    assert text == "Not enough evidence."
     assert calls == []
     assert service.get_request(session.id, "ask").interpretation["research_offer"]["target"] == {"digest_id": digest_id, "display_rank": 1}
 
@@ -3919,3 +3920,118 @@ def test_saved_evidence_reply_without_a_model_persists_the_saved_fallback(tmp_pa
     assert saved is not None
     assert saved["record_request_id"] == "req-research"
     assert saved["stop_reason"] == "final_failure"
+
+
+def test_research_subject_clarifications_record_their_choice_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a clarification must not fetch")
+
+    variant_db = tmp_path / "research-choice-variant.db"
+    variant_store = DigestStore(variant_db)
+    variant_store.init_schema()
+    variant_service = SessionService(SessionStore(variant_db))
+    variant_session = variant_service.create_session()
+    _, variant_digest_id = _save_session_digest_ids(
+        variant_store, SessionStore(variant_db), session_id=variant_session.id,
+        topics=["model"], request_id="digest", ensure_session=False,
+    )
+    variant_item = NewsItem(
+        source=SourceKind.HUGGINGFACE, source_id="Org/Model-7B",
+        url="https://huggingface.co/Org/Model-7B", title="Model-7B",
+        source_evidence={"family_variants": [{"source_id": "Org/Model-14B", "title": "Model-14B"}]},
+    )
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: variant_item)
+    variant_svc = ChatService(store=variant_store, workflow_runner=forbidden, session_service=variant_service, research_handoff=forbidden)
+    asyncio.run(_collect_stream_events(
+        variant_svc, "Research whether Model-8B works", session_id=variant_session.id,
+        request_id="variant", research_target={"digest_id": variant_digest_id, "display_rank": 1},
+        chunk_size=1000, chunk_delay_s=0,
+    ))
+    assert variant_service.pending_clarification(variant_session.id)["choice_kind"] == "variant"
+
+    story_db = tmp_path / "research-choice-story.db"
+    story_store = DigestStore(story_db)
+    story_store.init_schema()
+    story_service = SessionService(SessionStore(story_db))
+    story_session = story_service.create_session()
+    _, story_digest_id = _save_session_digest_ids(
+        story_store, SessionStore(story_db), session_id=story_session.id,
+        topics=["issue"], request_id="digest", ensure_session=False,
+    )
+    story_item = NewsItem(
+        source=SourceKind.JUYA, source_id="juya-rss-1",
+        url="https://daily.juya.uk/1", title="Issue",
+        raw_snippet="Alpha model launches。Beta model launches。",
+    )
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: story_item)
+    story_svc = ChatService(store=story_store, workflow_runner=forbidden, session_service=story_service, research_handoff=forbidden)
+    asyncio.run(_collect_stream_events(
+        story_svc, "Research this issue", session_id=story_session.id,
+        request_id="story", research_target={"digest_id": story_digest_id, "display_rank": 1},
+        chunk_size=1000, chunk_delay_s=0,
+    ))
+    assert story_service.pending_clarification(story_session.id)["choice_kind"] == "story"
+
+
+def test_research_unavailable_cases_store_their_code_without_a_record(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.services.research import ResearchTurn
+
+    cases = (
+        ("no_model", ResearchTurn(text="No model.", unavailable="no_model")),
+        ("tokenizer", ResearchTurn(text="No tokenizer.", unavailable="tokenizer")),
+    )
+    for code, turn in cases:
+        db_path = tmp_path / f"research-unavailable-{code}.db"
+        store = DigestStore(db_path)
+        store.init_schema()
+        sessions = SessionStore(db_path)
+        service = SessionService(sessions)
+        session = service.create_session()
+        _, digest_id = _save_session_digest_ids(
+            store, sessions, session_id=session.id, topics=["topic"],
+            request_id="digest", ensure_session=False,
+        )
+
+        async def handoff(**kwargs):
+            return turn
+
+        svc = ChatService(
+            store=store, workflow_runner=handoff,
+            session_service=service, research_handoff=handoff,
+        )
+        asyncio.run(_collect_stream_events(
+            svc, "Research this entry", session_id=session.id, request_id="unavailable",
+            research_target={"digest_id": digest_id, "display_rank": 1},
+            chunk_size=1000, chunk_delay_s=0,
+        ))
+
+        request = service.get_request(session.id, "unavailable")
+        assert request.interpretation["research_unavailable"] == code
+        assert service.get_research_record(session.id, "unavailable") is None
+
+    db_path = tmp_path / "research-unavailable-no-handoff.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(
+        store, sessions, session_id=session.id, topics=["topic"],
+        request_id="digest", ensure_session=False,
+    )
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service)
+    events = asyncio.run(_collect_stream_events(
+        svc, "Research this entry", session_id=session.id, request_id="no-handoff",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+        chunk_size=1000, chunk_delay_s=0,
+    ))
+    request = service.get_request(session.id, "no-handoff")
+    assert request.interpretation["research_unavailable"] == "no_handoff"
+    assert service.get_research_record(session.id, "no-handoff") is None
+    assert "not available yet" in "".join(
+        e.text for e in events if isinstance(e, DeltaEvent)
+    )
