@@ -53,6 +53,33 @@ class ResearchRecord(BaseModel):
     continuation_available: bool
 
 
+def _research_record_from_row(row: sqlite3.Row) -> ResearchRecord:
+    return ResearchRecord(
+        session_id=row["session_id"],
+        request_id=row["request_id"],
+        question=row["question"],
+        digest_id=row["digest_id"],
+        display_rank=row["display_rank"],
+        subject=row["subject"],
+        continuation_of=row["continuation_of"],
+        evidence=[
+            ResearchObservation.model_validate(item)
+            for item in json.loads(row["evidence_json"])
+        ],
+        answer=None
+        if row["answer_json"] is None
+        else ResearchAnswer.model_validate_json(row["answer_json"]),
+        outcomes=[
+            SourceOutcome.model_validate(item)
+            for item in json.loads(row["outcomes_json"])
+        ],
+        limitations=json.loads(row["limitations_json"]),
+        unresolved_gap=row["unresolved_gap"],
+        stop_reason=row["stop_reason"],
+        continuation_available=bool(row["continuation_available"]),
+    )
+
+
 @dataclass
 class FollowupContext:
     """Snapshot for follow-up chat over the latest persisted digest run."""
@@ -554,30 +581,33 @@ class DigestStore:
             ).fetchone()
         if row is None:
             return None
-        return ResearchRecord(
-            session_id=row["session_id"],
-            request_id=row["request_id"],
-            question=row["question"],
-            digest_id=row["digest_id"],
-            display_rank=row["display_rank"],
-            subject=row["subject"],
-            continuation_of=row["continuation_of"],
-            evidence=[
-                ResearchObservation.model_validate(item)
-                for item in json.loads(row["evidence_json"])
-            ],
-            answer=None
-            if row["answer_json"] is None
-            else ResearchAnswer.model_validate_json(row["answer_json"]),
-            outcomes=[
-                SourceOutcome.model_validate(item)
-                for item in json.loads(row["outcomes_json"])
-            ],
-            limitations=json.loads(row["limitations_json"]),
-            unresolved_gap=row["unresolved_gap"],
-            stop_reason=row["stop_reason"],
-            continuation_available=bool(row["continuation_available"]),
-        )
+        return _research_record_from_row(row)
+
+    def research_records_for_messages(
+        self, session_id: str, message_ids: list[int]
+    ) -> dict[int, ResearchRecord]:
+        """Full saved records behind the given assistant replies of one session.
+
+        Only a succeeded request whose record was saved in this session qualifies.
+        """
+        if not message_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in message_ids)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT request.assistant_message_id AS message_id, record.*
+                FROM session_requests AS request
+                JOIN research_records AS record
+                  ON record.session_id = request.session_id
+                 AND record.request_id = request.id
+                WHERE request.session_id = ?
+                  AND request.status = 'succeeded'
+                  AND request.assistant_message_id IN ({placeholders})
+                """,
+                (session_id, *message_ids),
+            ).fetchall()
+        return {int(row["message_id"]): _research_record_from_row(row) for row in rows}
 
     def save_run(
         self,

@@ -49,6 +49,7 @@ from ai_news_agent.services.research import (
     format_saved_evidence_answer,
     research_record_footer,
 )
+from ai_news_agent.services.research_view import fallback_saved_reply
 from ai_news_agent.services.session_records import SessionRequestRecord
 from ai_news_agent.services.session_service import (
     CANCELLED_ASSISTANT_MESSAGE,
@@ -1143,6 +1144,7 @@ class ChatService:
             user_message_id=record.user_message_id,
             intent="research_followup",
         )
+        saved_reply = None
         try:
             if not reference_id:
                 text = _RESEARCH_RECORD_SYNTAX
@@ -1158,13 +1160,27 @@ class ChatService:
                     )
                 else:
                     if self._research_evidence_answer is not None:
-                        body = await self._research_evidence_answer(
+                        outcome = await self._research_evidence_answer(
                             session_id=session_id,
                             record=saved,
                             question=question,
                         )
+                        if isinstance(outcome, ResearchTurn):
+                            body = outcome.text
+                            saved_reply = outcome.saved_reply
+                        else:
+                            body = str(outcome)
                     else:
                         body = format_saved_evidence_answer(saved, question)
+                        saved_reply = fallback_saved_reply(
+                            saved, stop_reason="final_failure"
+                        )
+                    if saved_reply is not None:
+                        self._session_service.set_request_interpretation(
+                            session_id,
+                            record.id,
+                            {"saved_reply": saved_reply.model_dump(mode="json")},
+                        )
                     text = (
                         f"{body}\n\nSaved evidence from research record "
                         f'"{reference_id}"; not freshly checked.'

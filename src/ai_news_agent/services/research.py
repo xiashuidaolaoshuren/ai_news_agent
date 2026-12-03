@@ -32,6 +32,11 @@ from ai_news_agent.research_scope import (
     authorize_research_url,
     canonical_research_url,
 )
+from ai_news_agent.services.research_view import (
+    SavedReply,
+    apply_saved_reply,
+    fallback_saved_reply,
+)
 from ai_news_agent.tools.schemas import ToolObservationStatus
 
 
@@ -42,6 +47,7 @@ class ResearchTurn:
     text: str
     record: ResearchRecord | None = None
     continuation_available: bool = False
+    saved_reply: SavedReply | None = None
 
 
 def research_record_footer(record: ResearchRecord) -> str:
@@ -505,13 +511,13 @@ async def _run_research_turn(
 
 def build_evidence_answer(
     *, model_supplier: Callable[[], Any | None]
-) -> Callable[..., Awaitable[str]]:
+) -> Callable[..., Awaitable[ResearchTurn]]:
     """Answer a saved-record follow-up from stored text with no retrieval."""
 
     async def _forbidden_read(url: str) -> ResearchObservation:
         raise AssertionError("a saved-record follow-up must not retrieve")
 
-    async def answer(**kwargs: Any) -> str:
+    async def answer(**kwargs: Any) -> ResearchTurn:
         record: ResearchRecord = kwargs["record"]
         question: str = kwargs["question"]
         try:
@@ -519,7 +525,10 @@ def build_evidence_answer(
         except TokenizerUnavailable:
             model = None
         if model is None:
-            return format_saved_evidence_answer(record, question)
+            return ResearchTurn(
+                text=format_saved_evidence_answer(record, question),
+                saved_reply=fallback_saved_reply(record, stop_reason="final_failure"),
+            )
         try:
             runner = build_research_runner(model=model, retrieve=_forbidden_read)
             result = await runner.run(
@@ -532,18 +541,27 @@ def build_evidence_answer(
             close = getattr(model, "aclose", None)
             if close is not None:
                 await close()
-        view = record.model_copy(
-            update={
-                "answer": result.answer,
-                "limitations": result.limitations,
-                "unresolved_gap": result.unresolved_gap,
-                "stop_reason": result.stop_reason,
-                "continuation_available": False,
-            }
-        )
         if result.answer is None:
-            return format_saved_evidence_answer(record, question)
-        return format_research_text(view)
+            fallback = fallback_saved_reply(
+                record,
+                stop_reason=result.stop_reason,
+                limitations=result.limitations,
+            )
+            return ResearchTurn(
+                text=format_saved_evidence_answer(record, question),
+                saved_reply=fallback,
+            )
+        reply = SavedReply(
+            record_request_id=record.request_id,
+            answer=result.answer,
+            limitations=result.limitations,
+            unresolved_gap=result.unresolved_gap,
+            stop_reason=result.stop_reason,
+        )
+        return ResearchTurn(
+            text=format_research_text(apply_saved_reply(record, reply)),
+            saved_reply=reply,
+        )
 
     return answer
 

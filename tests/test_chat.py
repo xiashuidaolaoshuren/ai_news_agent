@@ -3808,3 +3808,114 @@ def test_continue_juya_all_duplicate_submission_rejected(
     asyncio.run(race())
     assert runs == 1
 
+
+
+def test_saved_evidence_answer_persists_its_reply_for_reload(tmp_path: Path) -> None:
+    from ai_news_agent.research_loop import ResearchAnswer
+    from ai_news_agent.services.research import ResearchTurn
+    from ai_news_agent.services.research_view import SavedReply
+
+    db_path = tmp_path / "saved-reply-persist.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["model"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+
+    async def evidence_answer(**kwargs):
+        return ResearchTurn(
+            text="Answered from saved evidence.",
+            saved_reply=SavedReply(
+                record_request_id="req-research",
+                answer=ResearchAnswer(summary="Follow-up answer.", findings=[]),
+                stop_reason="model_stop",
+            ),
+        )
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a saved-record follow-up must not fetch or retrieve")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+        tool_agent_runner=forbidden,
+        research_evidence_answer=evidence_answer,
+    )
+    asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-research": Which format are the weights?',
+            session_id=session.id,
+            request_id="followup",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+
+    saved = (service.get_request(session.id, "followup").interpretation or {}).get(
+        "saved_reply"
+    )
+    assert saved is not None
+    assert saved["record_request_id"] == "req-research"
+    assert saved["answer"]["summary"] == "Follow-up answer."
+
+
+def test_saved_evidence_reply_without_a_model_persists_the_saved_fallback(tmp_path: Path) -> None:
+    db_path = tmp_path / "saved-reply-fallback.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["model"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a saved-record follow-up must not fetch or retrieve")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+        tool_agent_runner=forbidden,
+    )
+    asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-research": Which format are the weights?',
+            session_id=session.id,
+            request_id="followup",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+
+    saved = (service.get_request(session.id, "followup").interpretation or {}).get(
+        "saved_reply"
+    )
+    assert saved is not None
+    assert saved["record_request_id"] == "req-research"
+    assert saved["stop_reason"] == "final_failure"

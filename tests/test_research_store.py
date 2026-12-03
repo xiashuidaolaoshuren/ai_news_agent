@@ -693,3 +693,42 @@ def test_records_follow_existing_request_lifecycle(tmp_path: Path) -> None:
     assert service.get_research_record(first, "req-shared") is None
     assert service.get_research_record(first, committed.id) is None
     assert service.get_research_record(second, "req-shared") is not None
+
+
+def test_records_load_by_assistant_message_within_the_session_only(tmp_path: Path) -> None:
+    from ai_news_agent.services.session_service import SessionService
+
+    db_path = tmp_path / "records-by-message.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    service = SessionService(SessionStore(db_path))
+    session_id = service.create_session().id
+    other_session = service.create_session().id
+
+    saved = service.begin_request(session_id, content="Research item 1", request_id="req-saved")
+    _bind_research(service, session_id, saved.id)
+    saved_message = service.complete_request(
+        session_id, saved.id, status="succeeded", content="Saved findings.",
+        research_record=_record(session_id=session_id, request_id=saved.id,
+                                digest_id=1, display_rank=1),
+    )
+    recordless = service.begin_request(session_id, content="Plain", request_id="req-plain")
+    recordless_message = service.complete_request(
+        session_id, recordless.id, status="succeeded", content="No record saved."
+    )
+    foreign = service.begin_request(other_session, content="Research item 1", request_id="req-foreign")
+    _bind_research(service, other_session, foreign.id)
+    foreign_message = service.complete_request(
+        other_session, foreign.id, status="succeeded", content="Foreign findings.",
+        research_record=_record(session_id=other_session, request_id=foreign.id,
+                                digest_id=1, display_rank=1),
+    )
+
+    records = store.research_records_for_messages(
+        session_id, [saved_message, recordless_message, foreign_message]
+    )
+
+    assert set(records) == {saved_message}
+    assert records[saved_message].request_id == "req-saved"
+    assert records[saved_message].evidence[0].passages[0].text == "Needs 16 GB."
+    assert store.research_records_for_messages(session_id, []) == {}

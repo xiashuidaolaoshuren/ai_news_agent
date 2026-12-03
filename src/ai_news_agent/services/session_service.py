@@ -225,6 +225,17 @@ class SessionService:
                 out[request.assistant_message_id] = payload
         return out
 
+    def research_projection(self, session_id: str) -> dict[int, dict[str, object]]:
+        """Saved-evidence answers keyed by the assistant message that carries them."""
+        out: dict[int, dict[str, object]] = {}
+        for request in self._store.list_requests(session_id):
+            if request.status != "succeeded" or request.assistant_message_id is None:
+                continue
+            saved = (request.interpretation or {}).get("saved_reply")
+            if isinstance(saved, dict) and saved:
+                out[request.assistant_message_id] = {"saved_reply": saved}
+        return out
+
     def rename_session(self, session_id: str, title: str) -> None:
         self._store.rename_session(session_id, title)
 

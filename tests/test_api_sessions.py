@@ -2310,3 +2310,181 @@ def test_post_juya_confirmation_cancel_cancels_active_request(tmp_path: Path) ->
 
     status = client.get(f"/api/v1/sessions/{session_id}/requests/req-juya-cancel")
     assert status.json()["status"] == "cancelled"
+
+
+def test_research_reply_carries_structured_view_on_an_older_page(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    created = service.begin_request(
+        session_id,
+        content="Research this entry",
+        request_id="req-view",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": "Research this entry",
+                "subject": None,
+                "continuation_of": None,
+            },
+        },
+    )
+    page = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Read.",
+        requested_url="https://huggingface.co/acme/widget",
+        final_url="https://huggingface.co/acme/widget", evidence_id="ev2-api",
+        retrieval_outcome="retrieved", extraction_completeness="complete",
+        retrieved_at=datetime(2026, 12, 1, 8, 0, tzinfo=UTC), fresh=True,
+        passages=[ResearchPassage(passage_id="ev2-api:p1", text="Needs 16 GB.")],
+    )
+    service.complete_request(
+        session_id,
+        created.id,
+        status="succeeded",
+        content="Structured research answer.",
+        research_record=ResearchRecord(
+            session_id=session_id, request_id="req-view", question="Research this entry",
+            digest_id=digest_id, display_rank=1, evidence=[page],
+            stop_reason="model_stop", continuation_available=False,
+            answer=ResearchAnswer(summary="Needs 16 GB.", findings=[
+                ResearchFinding(kind="documented", claim="Needs 16 GB.",
+                                passage_ids=["ev2-api:p1"]),
+            ]),
+        ),
+    )
+    for index in range(3):
+        filler = service.begin_request(
+            session_id, content=f"Later question {index}", request_id=f"view-later-{index}"
+        )
+        service.complete_request(
+            session_id, filler.id, status="succeeded", content=f"Later answer {index}"
+        )
+
+    newest = client.get(f"/api/v1/sessions/{session_id}/messages?limit=2").json()
+    older = client.get(
+        f"/api/v1/sessions/{session_id}/messages?limit=20&cursor={newest['next_cursor']}"
+    ).json()
+    reply = next(
+        message for message in older["messages"]
+        if message["content"] == "Structured research answer."
+    )
+
+    view = reply["research_view"]
+    assert view["kind"] == "research"
+    assert view["summary"] == "Needs 16 GB."
+    assert view["documented"][0]["citations"] == [{"source_number": 1, "passage_id": "ev2-api:p1"}]
+    assert view["sources"][0]["url"] == "https://huggingface.co/acme/widget"
+    assert view["sources"][0]["passages"] == [{"passage_id": "ev2-api:p1", "text": "Needs 16 GB."}]
+    assert reply["content"] == "Structured research answer."
+    for message in older["messages"]:
+        if message["id"] != reply["id"]:
+            assert message["research_view"] is None
+
+
+def test_saved_evidence_reply_reloads_as_a_saved_view(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.services.research_view import SavedReply
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    original = service.begin_request(
+        session_id, content="Research this entry", request_id="req-orig",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(session_id, original.id, {
+        "intent": "research",
+        "research": {
+            "target": {"digest_id": digest_id, "display_rank": 1},
+            "question": "Research this entry",
+            "subject": None,
+            "continuation_of": None,
+        },
+    })
+    page = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Read.",
+        requested_url="https://huggingface.co/acme/widget",
+        final_url="https://huggingface.co/acme/widget", evidence_id="ev2-orig",
+        retrieval_outcome="retrieved", extraction_completeness="complete",
+        retrieved_at=datetime(2026, 12, 1, 8, 0, tzinfo=UTC), fresh=True,
+        passages=[ResearchPassage(passage_id="ev2-orig:p1", text="Needs 16 GB.")],
+    )
+    service.complete_request(
+        session_id, original.id, status="succeeded", content="Original research answer.",
+        research_record=ResearchRecord(
+            session_id=session_id, request_id="req-orig", question="Research this entry",
+            digest_id=digest_id, display_rank=1, evidence=[page],
+            stop_reason="retrieval_limit", continuation_available=True,
+            answer=ResearchAnswer(summary="Original answer.", findings=[
+                ResearchFinding(kind="documented", claim="Needs 16 GB.",
+                                passage_ids=["ev2-orig:p1"]),
+            ]),
+        ),
+    )
+    follow = service.begin_request(
+        session_id, content='Research record "req-orig": Is 8 GB enough?', request_id="req-follow",
+    )
+    reply = SavedReply(
+        record_request_id="req-orig",
+        answer=ResearchAnswer(summary="Saved follow-up answer.", findings=[
+            ResearchFinding(kind="documented", claim="Needs 16 GB.",
+                            passage_ids=["ev2-orig:p1"]),
+        ]),
+        stop_reason="model_stop",
+    )
+    service.set_request_interpretation(session_id, follow.id, {
+        "intent": "research_followup",
+        "research_followup": {"record_request_id": "req-orig"},
+        "saved_reply": reply.model_dump(mode="json"),
+    })
+    service.complete_request(
+        session_id, follow.id, status="succeeded", content="Saved follow-up text.",
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()["messages"]
+    saved = next(m for m in messages if m["content"] == "Saved follow-up text.")
+
+    view = saved["research_view"]
+    assert view["kind"] == "saved"
+    assert view["record_request_id"] == "req-orig"
+    assert view["summary"] == "Saved follow-up answer."
+    assert view["continuation_available"] is False
+    assert [s["reused"] for s in view["sources"]] == [True]
+    assert view["sources"][0]["passages"] == [{"passage_id": "ev2-orig:p1", "text": "Needs 16 GB."}]
+
+
+def test_corrupt_stored_saved_reply_leaves_the_page_loadable(tmp_path: Path) -> None:
+    client, session_id, _digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    follow = service.begin_request(
+        session_id, content='Research record "req-gone": What now?', request_id="req-broken",
+    )
+    service.set_request_interpretation(session_id, follow.id, {
+        "intent": "research_followup",
+        "saved_reply": {"record_request_id": "req-gone", "stop_reason": 7, "unexpected": True},
+    })
+    service.complete_request(
+        session_id, follow.id, status="succeeded", content="Broken follow-up text.",
+    )
+
+    response = client.get(f"/api/v1/sessions/{session_id}/messages")
+
+    assert response.status_code == 200
+    reply = next(
+        m for m in response.json()["messages"] if m["content"] == "Broken follow-up text."
+    )
+    assert reply["research_view"] is None

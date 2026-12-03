@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ai_news_agent.api.schemas.digests import DigestView
 from ai_news_agent.collection_outcomes import CollectionOutcome
 from ai_news_agent.models import ConnectorWarning
+from ai_news_agent.research_evidence import ExtractionCompleteness, RetrievalOutcome
+from ai_news_agent.research_scope import Relationship
 
 
 class SessionOut(BaseModel):
@@ -91,6 +93,63 @@ class ResearchSummaryOut(BaseModel):
     continuation_available: bool
 
 
+class ResearchPassageOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    passage_id: str
+    text: str
+
+
+class ResearchSourceOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    number: int
+    url: str
+    read: bool
+    outcome: RetrievalOutcome
+    completeness: ExtractionCompleteness
+    relationship: Relationship | None = None
+    publisher: str | None = None
+    retrieved_at: datetime | None = None
+    snapshot_at: datetime | None = None
+    reused: bool
+    passages: list[ResearchPassageOut] = Field(default_factory=list)
+
+
+class ResearchCitationOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_number: int
+    passage_id: str
+
+
+class ResearchFindingOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim: str
+    assumptions: list[str] = Field(default_factory=list)
+    citations: list[ResearchCitationOut] = Field(default_factory=list)
+
+
+class ResearchViewOut(BaseModel):
+    """Structured public view of one research or saved-evidence reply."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["research", "saved"]
+    record_request_id: str
+    stop_reason: str
+    continuation_available: bool
+    summary: str | None = None
+    documented: list[ResearchFindingOut] = Field(default_factory=list)
+    estimates: list[ResearchFindingOut] = Field(default_factory=list)
+    qualifications: list[str] = Field(default_factory=list)
+    unresolved_gap: str | None = None
+    limitations: list[str] = Field(default_factory=list)
+    sources: list[ResearchSourceOut] = Field(default_factory=list)
+    evidence_at: datetime | None = None
+
+
 class MessageOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -116,6 +175,8 @@ class MessageOut(BaseModel):
     collection_outcome: CollectionOutcome | None = None
     #: The saved investigation behind this reply, so its controls survive reload.
     research: ResearchSummaryOut | None = None
+    #: The structured answer of a research reply, built from its saved record.
+    research_view: ResearchViewOut | None = None
 
 
 class MessageListPage(BaseModel):

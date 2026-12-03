@@ -732,11 +732,11 @@ def test_saved_record_answer_falls_back_to_stored_text_on_tokenizer_outage() -> 
         session_id="s1", request_id="r1", question="Can it run?", digest_id=1,
         display_rank=1, stop_reason="model_stop", continuation_available=False,
     )
-    text = asyncio.run(
+    turn = asyncio.run(
         build_evidence_answer(model_supplier=unavailable)(record=record, question="Follow-up?")
     )
 
-    assert "not freshly checked" in text
+    assert "not freshly checked" in turn.text
 
 
 def test_answered_reply_lists_each_source_read_with_its_outcome() -> None:
@@ -811,3 +811,327 @@ def test_reused_live_read_keeps_its_original_retrieval_time_in_the_reply() -> No
         f"- {reused.requested_url} (retrieved {retrieved_at.isoformat()}; "
         "reused from the earlier record, not freshly checked)"
     ) in text
+
+
+def test_answer_view_links_cited_passages_to_numbered_sources() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding, SourceOutcome
+    from ai_news_agent.services.research_view import build_research_view
+
+    page = _page(
+        ORIGINAL,
+        passages=(("ev:p1", "Weights are 4-bit."), ("ev:p2", "Unused text.")),
+    )
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Can it run?", digest_id=1,
+        display_rank=1, evidence=[page], stop_reason="model_stop",
+        continuation_available=False,
+        answer=ResearchAnswer(
+            summary="Probably.",
+            findings=[
+                ResearchFinding(kind="documented", claim="Published in 4-bit.",
+                                passage_ids=["ev:p1"]),
+                ResearchFinding(kind="estimate", claim="Fits.",
+                                passage_ids=["ev:p1", "missing"],
+                                assumptions=["Short context."]),
+            ],
+            qualifications=["Display uses VRAM."],
+            unresolved_gap="No tested figure.",
+        ),
+        outcomes=[
+            SourceOutcome(
+                requested_url=ORIGINAL, final_url=ORIGINAL,
+                retrieval_outcome="retrieved", extraction_completeness="complete",
+                evidence_id=page.evidence_id,
+            )
+        ],
+    )
+
+    view = build_research_view(record, kind="research")
+
+    assert view["kind"] == "research"
+    assert view["summary"] == "Probably."
+    assert view["documented"] == [{
+        "claim": "Published in 4-bit.",
+        "assumptions": [],
+        "citations": [{"source_number": 1, "passage_id": "ev:p1"}],
+    }]
+    assert view["estimates"][0]["citations"] == [{"source_number": 1, "passage_id": "ev:p1"}]
+    assert view["estimates"][0]["assumptions"] == ["Short context."]
+    assert view["qualifications"] == ["Display uses VRAM."]
+    assert view["unresolved_gap"] == "No tested figure."
+    [source] = view["sources"]
+    assert source["number"] == 1
+    assert source["url"] == ORIGINAL
+    assert source["read"] is True
+    assert source["outcome"] == "retrieved"
+    assert source["completeness"] == "complete"
+    assert [p["passage_id"] for p in source["passages"]] == ["ev:p1"]
+    assert view["stop_reason"] == "model_stop"
+    assert view["continuation_available"] is False
+
+
+def test_unread_and_unsupported_sources_keep_outcome_without_provenance() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import SourceOutcome
+    from ai_news_agent.services.research_view import build_research_view
+
+    pdf = f"{DOC_DEPLOY}/report.pdf"
+    page = _page(ORIGINAL)
+    unsupported = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Unsupported.",
+        requested_url=pdf, evidence_id="ev:pdf", retrieval_outcome="retrieved",
+        extraction_completeness="unsupported", fresh=True,
+    )
+    missing = SourceOutcome(
+        requested_url=DOC_DEPLOY, final_url=None, retrieval_outcome="inaccessible",
+        extraction_completeness="unsuccessful", evidence_id=f"inaccessible:{DOC_DEPLOY}",
+    )
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Q", digest_id=1, display_rank=1,
+        evidence=[page, unsupported], stop_reason="retrieval_limit",
+        continuation_available=True,
+        outcomes=[
+            SourceOutcome(requested_url=ORIGINAL, final_url=ORIGINAL,
+                          retrieval_outcome="retrieved",
+                          extraction_completeness="complete",
+                          evidence_id=page.evidence_id),
+            SourceOutcome(requested_url=pdf, final_url=None,
+                          retrieval_outcome="retrieved",
+                          extraction_completeness="unsupported",
+                          evidence_id="ev:pdf"),
+            missing,
+            missing,
+        ],
+    )
+
+    sources = build_research_view(record, kind="research")["sources"]
+
+    assert [(s["url"], s["outcome"], s["read"]) for s in sources] == [
+        (ORIGINAL, "retrieved", True),
+        (pdf, "retrieved", False),
+        (DOC_DEPLOY, "inaccessible", False),
+    ]
+    assert sources[1]["completeness"] == "unsupported"
+    unread = sources[2]
+    assert unread["passages"] == []
+    assert unread["retrieved_at"] is None
+    assert unread["publisher"] is None
+    assert unread["relationship"] is None
+    assert unread["reused"] is False
+
+
+def test_identical_reread_merges_and_changed_text_stays_separate() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.services.research_view import build_research_view
+
+    early = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    late = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    first = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Read.", requested_url=ORIGINAL,
+        final_url=ORIGINAL, evidence_id="ev2-a", retrieval_outcome="retrieved",
+        extraction_completeness="complete", retrieved_at=early, fresh=True,
+        passages=[ResearchPassage(passage_id="ev2-a:p1", text="Documented fact.")],
+    )
+    again = first.model_copy(update={"retrieved_at": late})
+    changed = first.model_copy(update={
+        "evidence_id": "ev2-b",
+        "passages": [ResearchPassage(passage_id="ev2-b:p1", text="Revised fact.")],
+    })
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Q", digest_id=1, display_rank=1,
+        evidence=[first, again, changed], stop_reason="model_stop",
+        continuation_available=False,
+        answer=ResearchAnswer(summary="Answer.", findings=[
+            ResearchFinding(kind="documented", claim="Old wording.", passage_ids=["ev2-a:p1"]),
+            ResearchFinding(kind="documented", claim="New wording.", passage_ids=["ev2-b:p1"]),
+        ]),
+    )
+
+    view = build_research_view(record, kind="research")
+
+    assert [s["number"] for s in view["sources"]] == [1, 2]
+    assert view["sources"][0]["retrieved_at"] == late
+    assert [c["source_number"] for c in view["documented"][0]["citations"]] == [1]
+    assert [c["source_number"] for c in view["documented"][1]["citations"]] == [2]
+    assert [p["passage_id"] for p in view["sources"][0]["passages"]] == ["ev2-a:p1"]
+
+
+def test_reused_sources_are_flagged_and_evidence_time_is_the_latest_reuse() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research_view import build_research_view
+
+    early = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
+    snapshot = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    fresh_page = _page(ORIGINAL)
+    reused_live = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Reused.", requested_url=DOC_ENTRY,
+        final_url=DOC_ENTRY, evidence_id="ev2-reused", retrieval_outcome="retrieved",
+        extraction_completeness="complete", retrieved_at=early, fresh=False,
+        relationship="variant_maintainer", publisher="Vendor Maintainers",
+    )
+    seeded_excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Saved excerpt.", requested_url=ORIGINAL,
+        evidence_id="saved-0123456789abcdef", retrieval_outcome="retrieved",
+        extraction_completeness="truncated", fresh=False, snapshot_at=snapshot,
+        passages=[ResearchPassage(passage_id="saved-0123456789abcdef:p1", text="Saved.")],
+    )
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Q", digest_id=1, display_rank=1,
+        evidence=[fresh_page, reused_live, seeded_excerpt], stop_reason="model_stop",
+        continuation_available=False,
+    )
+
+    view = build_research_view(record, kind="research")
+    sources = view["sources"]
+
+    assert [s["reused"] for s in sources] == [False, True, True]
+    assert sources[1]["retrieved_at"] == early
+    assert sources[1]["relationship"] == "variant_maintainer"
+    assert sources[2]["relationship"] is None
+    assert sources[2]["snapshot_at"] == snapshot
+    assert view["evidence_at"] == snapshot
+
+
+def test_record_without_answer_keeps_sources_and_limitations_but_no_conclusion() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import SourceOutcome
+    from ai_news_agent.services.research_view import build_research_view
+
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Q", digest_id=1, display_rank=1,
+        stop_reason="final_failure", continuation_available=True,
+        limitations=["The final answer was not usable, so it was not presented."],
+        unresolved_gap="The question could not be concluded within the run limits.",
+        outcomes=[
+            SourceOutcome(requested_url=DOC_DEPLOY, final_url=None,
+                          retrieval_outcome="inaccessible",
+                          extraction_completeness="unsuccessful",
+                          evidence_id=f"inaccessible:{DOC_DEPLOY}"),
+        ],
+    )
+
+    view = build_research_view(record, kind="research")
+
+    assert view["summary"] is None
+    assert view["documented"] == []
+    assert view["estimates"] == []
+    assert view["qualifications"] == []
+    assert view["unresolved_gap"] is None
+    assert view["limitations"] == [
+        "The final answer was not usable, so it was not presented.",
+    ]
+    assert [s["url"] for s in view["sources"]] == [DOC_DEPLOY]
+
+
+def test_saved_view_lists_only_passage_sources_all_reused_without_continuation() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import SourceOutcome
+    from ai_news_agent.services.research_view import build_research_view
+
+    snapshot = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Saved excerpt.", requested_url=ORIGINAL,
+        evidence_id="saved-aaaaaaaaaaaaaaaa", retrieval_outcome="retrieved",
+        extraction_completeness="truncated", fresh=False, snapshot_at=snapshot,
+        passages=[ResearchPassage(passage_id="saved-aaaaaaaaaaaaaaaa:p1", text="Saved.")],
+    )
+    unsupported = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Unsupported.",
+        requested_url=f"{DOC_DEPLOY}/report.pdf", evidence_id="ev:pdf-reused",
+        retrieval_outcome="retrieved", extraction_completeness="unsupported", fresh=False,
+    )
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Q", digest_id=1, display_rank=1,
+        evidence=[excerpt, unsupported], stop_reason="retrieval_limit",
+        continuation_available=True,
+        outcomes=[
+            SourceOutcome(requested_url=DOC_DEPLOY, final_url=None,
+                          retrieval_outcome="inaccessible",
+                          extraction_completeness="unsuccessful",
+                          evidence_id=f"inaccessible:{DOC_DEPLOY}"),
+        ],
+    )
+
+    view = build_research_view(record, kind="saved")
+
+    assert view["kind"] == "saved"
+    assert view["continuation_available"] is False
+    assert [s["url"] for s in view["sources"]] == [ORIGINAL]
+    assert all(source["reused"] for source in view["sources"])
+
+
+def test_saved_answer_turn_carries_saved_reply_and_no_read_in_this_run_wording() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, SourceOutcome
+    from ai_news_agent.services.research import build_evidence_answer
+
+    snapshot = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK, summary="Saved excerpt.", requested_url=ORIGINAL,
+        evidence_id="saved-bbbbbbbbbbbbbbbb", retrieval_outcome="retrieved",
+        extraction_completeness="truncated", fresh=False, snapshot_at=snapshot,
+        passages=[ResearchPassage(passage_id="saved-bbbbbbbbbbbbbbbb:p1", text="Saved fact.")],
+    )
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Can it run?", digest_id=1,
+        display_rank=1, evidence=[excerpt], stop_reason="model_stop",
+        continuation_available=True,
+        answer=ResearchAnswer(summary="Old answer.", findings=[]),
+        outcomes=[
+            SourceOutcome(requested_url=ORIGINAL, final_url=ORIGINAL,
+                          retrieval_outcome="retrieved",
+                          extraction_completeness="truncated",
+                          evidence_id=excerpt.evidence_id),
+        ],
+    )
+    model = _ScriptedResearchModel([{
+        "summary": "Saved answer.",
+        "findings": [{"kind": "documented", "claim": "Saved fact is stored.",
+                      "passage_ids": ["saved-bbbbbbbbbbbbbbbb:p1"]}],
+        "qualifications": [],
+        "unresolved_gap": None,
+    }])
+
+    turn = asyncio.run(
+        build_evidence_answer(model_supplier=lambda: model)(record=record, question="Follow-up?")
+    )
+
+    assert "Sources read in this run" not in turn.text
+    assert "not freshly checked" in turn.text
+    assert turn.saved_reply is not None
+    assert turn.saved_reply.record_request_id == "r1"
+    assert turn.saved_reply.answer is not None
+    assert turn.saved_reply.answer.summary == "Saved answer."
+    assert len(model.prompts) == 1
+
+
+def test_saved_answer_without_a_model_falls_back_to_the_saved_answer() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer
+    from ai_news_agent.services.research import build_evidence_answer
+
+    record = ResearchRecord(
+        session_id="s1", request_id="r1", question="Can it run?", digest_id=1,
+        display_rank=1, stop_reason="model_stop", continuation_available=False,
+        answer=ResearchAnswer(summary="Old answer.", findings=[]),
+    )
+
+    turn = asyncio.run(
+        build_evidence_answer(model_supplier=lambda: None)(record=record, question="Follow-up?")
+    )
+
+    assert "not freshly checked" in turn.text
+    assert turn.saved_reply is not None
+    assert turn.saved_reply.record_request_id == "r1"
+    assert turn.saved_reply.answer is not None
+    assert turn.saved_reply.answer.summary == "Old answer."
+    assert turn.saved_reply.stop_reason == "final_failure"
+    assert "could not be answered from the saved evidence" in " ".join(
+        turn.saved_reply.limitations
+    )
