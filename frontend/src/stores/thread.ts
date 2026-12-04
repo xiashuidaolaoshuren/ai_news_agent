@@ -747,6 +747,8 @@ export function createThreadController(deps: ThreadDeps) {
     if (sessionId === undefined || requestId === null || messageId < 0) {
       return
     }
+    // The confirmed request is answered, so what this page sent no longer names it.
+    sentResearch.value = undefined
     if (action === 'continue') {
       // Continue streams the digest, so the run card, progress and Cancel all work.
       // A stale panel means the request already moved on; the reload says how.

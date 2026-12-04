@@ -147,7 +147,7 @@ IDs continue after the research plan's R9.
 
 #### R13 — Reload identity and recovery
 
-- [ ] **Do:** Keep research messages recognisable after reload and make recovery keep the research scope.
+- [x] **Do:** Keep research messages recognisable after reload and make recovery keep the research scope.
 - **Consumes:** R11 fields; R12 chip and actions.
 - **Produces:** `research_request.continuation_of` (API, regenerated types); `MessageVm.researchRequest`, `MessageVm.unavailable`; scope-aware `runAgain(messageId?)`; `ResearchUnavailable.vue`.
 - **Acceptance:**
@@ -235,3 +235,4 @@ R10 → R11 → R12 → then R13, R14, R15, R16 in any order → Slice 1 exit ch
 | 2026-12-03 | R10: passages carry only cited ones; saved replies store their answer and rebuild the view from the record; digest_store added to the file map | material (agreed) |
 | 2026-12-03 | R12: also updates vm/session.ts, the Thread.vue footer and App.vue for the two actions and the saved-question entry ref; scoped sends skip the sources check | equivalent |
 | 2026-12-03 | R13: research_request gains continuation_of so a failed read-more or re-answer can be repeated; adds ResearchUnavailable.vue; also touches composer, App.vue, RefChip, labels and CancelledReply | material (agreed) |
+| 2026-12-03 | R13 ticked: live browser check passed except the tokenizer alert (component tests only) and the failed and interrupted states (not run live) | equivalent |

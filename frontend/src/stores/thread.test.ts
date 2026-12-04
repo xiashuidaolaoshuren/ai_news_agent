@@ -237,6 +237,33 @@ describe('thread store session loading', () => {
     expect(store.controller.snapshot.value.state).not.toBe('streaming')
   })
 
+  it('forgets what this page sent once a Juya confirmation is answered', async () => {
+    const store = makeStore({
+      post: async () =>
+        events([
+          started,
+          { event: 'done', data: { request_id: 'r1', message_id: 1, run_id: null, path: 'juya_confirmation' } },
+        ]),
+      confirmJuya: async () => {},
+      loadMessages: async () => [message({ id: 2, sequence: 2, role: 'user', content: 'Hi' })],
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, {
+      kind: 'research',
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    })
+    await store.lifecycle.send('s1', { content: 'Can it run?', client_request_id: 'c1' })
+
+    await store.controller.confirmJuya(1, 'cancel')
+
+    expect(store.controller.recovery()).toBeNull()
+  })
+
   it('marks the conversation opening only for the load that opens it', async () => {
     const gate = deferred<MessageOut[]>()
     let opened = false
