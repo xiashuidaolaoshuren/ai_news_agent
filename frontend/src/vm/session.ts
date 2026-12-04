@@ -8,6 +8,7 @@ import { t, timeframeLabel, type UiLang } from '@/i18n/labels'
 import { sourceKindOf, sourceLabel, toDigestVm, toWarningVm } from '@/vm/digest'
 import type { DigestVm, WarningVm } from '@/vm/digest'
 import { textOrNull } from '@/vm/entries'
+import { toResearchViewVm, type ResearchViewVm } from '@/vm/research'
 import type { EntryKind, FollowupActionVm, RefVm } from '@/vm/types'
 
 /** Exact assistant content the backend writes when a request is cancelled. */
@@ -111,6 +112,8 @@ export interface MessageVm {
   juyaConfirm?: JuyaConfirmVm
   /** A saved research reply: the record its controls act on, and why it stopped. */
   research?: ResearchReplyVm
+  /** Assistant message: the structured research reply, when the API sends one. */
+  researchView?: ResearchViewVm
   /** What this message asked research to do, on the user row and on its reply. */
   researchRequest?: ResearchRequestVm
   /** Why research did not start, on a reply that reports it. */
@@ -617,6 +620,16 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
   }
   if (message.research_unavailable) {
     vm.unavailable = message.research_unavailable
+  }
+  if (message.role !== 'user' && message.research_view) {
+    const request = vm.researchRequest
+    vm.researchView = toResearchViewVm(message.research_view, {
+      lang: request?.ref.lang ?? 'en',
+      ref: request?.ref ?? null,
+      retrieves: request?.retrieves ?? true,
+      requestKind: request?.kind ?? null,
+      continuesMessageId: message.research_request?.continues_message_id ?? null,
+    })
   }
   if (message.role === 'user') {
     vm.kind = 'user'

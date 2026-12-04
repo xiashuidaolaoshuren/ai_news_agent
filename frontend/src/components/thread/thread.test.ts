@@ -52,6 +52,75 @@ function assistantMessage(over: Partial<MessageOut> = {}): MessageOut {
   } as MessageOut
 }
 
+const RESEARCH_VIEW = {
+  kind: 'research' as const,
+  record_request_id: 'req-research',
+  stop_reason: 'retrieval_limit',
+  continuation_available: true,
+  summary: 'Use `load_in_4bit=True`.',
+  documented: [
+    {
+      claim: 'CLM is an 8.2B reranker.',
+      assumptions: [],
+      citations: [{ source_number: 1, passage_id: 'e1:p1' }],
+    },
+  ],
+  estimates: [],
+  qualifications: [],
+  unresolved_gap: null,
+  limitations: [],
+  sources: [
+    {
+      number: 1,
+      url: 'https://huggingface.co/Contrastive-LM/CLM-v0.1-8B',
+      read: true,
+      outcome: 'retrieved' as const,
+      completeness: 'complete' as const,
+      relationship: 'original_source' as const,
+      publisher: null,
+      retrieved_at: '2026-10-01T20:04:00Z',
+      snapshot_at: null,
+      reused: false,
+      passages: [
+        { passage_id: 'e1:p1', text: 'CLM-v0.1-8B is an 8.2B-parameter reranker.' },
+      ],
+    },
+  ],
+  evidence_at: null,
+}
+
+function researchRequest(overrides: Record<string, unknown> = {}) {
+  return {
+    kind: 'research' as const,
+    target: { digest_id: 15, display_rank: 3 },
+    question: 'Can it run?',
+    retrieves: true,
+    language: 'en',
+    continues_message_id: null,
+    record_request_id: 'req-research',
+    ...overrides,
+  }
+}
+
+function researchMessage(id: number, overrides: Partial<MessageOut> = {}): MessageOut {
+  return assistantMessage({
+    id,
+    sequence: id,
+    content: 'Partial support was found.',
+    digest: null,
+    digest_id: null,
+    warnings: [],
+    research: {
+      record_request_id: 'req-research',
+      stop_reason: 'retrieval_limit',
+      continuation_available: true,
+    },
+    research_request: researchRequest(),
+    research_view: RESEARCH_VIEW,
+    ...overrides,
+  })
+}
+
 describe('Thread research', () => {
   it('forwards research from a settled digest and a live one', async () => {
     const [reply] = toMessages([assistantMessage()])
@@ -521,51 +590,50 @@ describe('Thread', () => {
     expect(wrapper.get('.ai-label').text()).toContain('20:04')
   })
 
-  it('shows a saved research answer its stop reason and actions', async () => {
-    function saved(continuation: boolean) {
-      return toMessageVm(
-        assistantMessage({
-          content: 'Partial support was found.',
-          digest: null,
-          digest_id: null,
-          warnings: [],
-          research: {
-            record_request_id: 'req-research',
-            stop_reason: continuation ? 'retrieval_limit' : 'model_stop',
-            continuation_available: continuation,
-          },
-          research_request: {
-            kind: 'research',
-            target: { digest_id: 15, display_rank: 3 },
-            question: 'Can it run?',
-            retrieves: true,
-            language: 'en',
-            continues_message_id: null,
-            record_request_id: 'req-research',
-          },
-        }),
-      )
-    }
-
-    const partial = mount(Thread, { props: { messages: [saved(true)] } })
-    const status = partial.get('[data-od-id="research-stop"]')
-    expect(status.text()).toContain('Stopped because the retrieval limit was reached')
-    expect(status.attributes('role')).toBe('status')
+  it('shows a research answer its stop reason and actions', async () => {
+    const partial = mount(Thread, { props: { messages: [toMessageVm(researchMessage(2))] } })
+    const status = partial.get('[data-od-id="research-stop-line"]')
+    expect(status.text()).toContain('Stopped at the limit of 6 reads')
     await partial.get('[data-od-id="research-read-more"]').trigger('click')
     await partial.get('[data-od-id="research-reanswer"]').trigger('click')
-    await partial.get('[data-od-id="research-saved"]').trigger('click')
+    await partial.get('[data-od-id="research-ask-saved"]').trigger('click')
     const entry = { digestId: 15, rank: 3, title: '#3', lang: 'en' }
     expect(partial.emitted('readMore')).toEqual([['req-research', entry]])
     expect(partial.emitted('reanswer')).toEqual([['req-research', entry]])
-    expect(partial.emitted('askRecord')).toEqual([
-      ['req-research', { digestId: 15, rank: 3, title: '#3', lang: 'en' }],
-    ])
+    expect(partial.emitted('askRecord')).toEqual([['req-research', entry]])
 
-    const finished = mount(Thread, { props: { messages: [saved(false)] } })
-    expect(finished.find('[data-od-id="research-stop"]').exists()).toBe(false)
+    const finished = mount(Thread, {
+      props: {
+        messages: [
+          toMessageVm(
+            researchMessage(4, {
+              research_view: {
+                ...RESEARCH_VIEW,
+                stop_reason: 'model_stop',
+                continuation_available: false,
+              },
+            }),
+          ),
+        ],
+      },
+    })
+    expect(finished.find('[data-od-id="research-stop-line"]').exists()).toBe(false)
     expect(finished.find('[data-od-id="research-read-more"]').exists()).toBe(false)
     expect(finished.find('[data-od-id="research-reanswer"]').exists()).toBe(false)
-    expect(finished.find('[data-od-id="research-saved"]').exists()).toBe(true)
+    expect(finished.find('[data-od-id="research-ask-saved"]').exists()).toBe(true)
+  })
+
+  it('renders a research reply as the structured answer, and any other reply as Markdown', () => {
+    const structured = mount(Thread, { props: { messages: [toMessageVm(researchMessage(2))] } })
+    expect(structured.find('section.ra').exists()).toBe(true)
+    expect(structured.find('.md').exists()).toBe(false)
+
+    const withoutView = mount(Thread, {
+      props: { messages: [toMessageVm(researchMessage(4, { research_view: null }))] },
+    })
+    expect(withoutView.find('section.ra').exists()).toBe(false)
+    expect(withoutView.get('.md').text()).toContain('Partial support was found.')
+    expect(withoutView.find('[data-od-id^="research-"]').exists()).toBe(false)
 
     const ordinary = mount(Thread, {
       props: {
@@ -576,7 +644,109 @@ describe('Thread', () => {
         ],
       },
     })
-    expect(ordinary.find('[data-od-id^="research-"]').exists()).toBe(false)
+    expect(ordinary.find('section.ra').exists()).toBe(false)
+    expect(ordinary.get('.md').text()).toContain('Ordinary.')
+  })
+
+  it('keeps one passage open across two research replies', async () => {
+    const messages = [
+      toMessageVm(researchMessage(2)),
+      toMessageVm(
+        researchMessage(4, {
+          research_request: researchRequest({ record_request_id: 'req-2' }),
+          research_view: { ...RESEARCH_VIEW, record_request_id: 'req-2' },
+        }),
+      ),
+    ]
+    const wrapper = mount(Thread, { props: { messages } })
+    const citations = () => wrapper.findAll('[data-od-id="citation-doc0-1"]')
+
+    await citations()[0]?.trigger('click')
+    expect(wrapper.findAll('[data-od-id="citation-passage"]')).toHaveLength(1)
+    expect(citations()[0]?.attributes('aria-expanded')).toBe('true')
+
+    await citations()[1]?.trigger('click')
+    const panels = wrapper.findAll('[data-od-id="citation-passage"]')
+    expect(panels).toHaveLength(1)
+    expect(panels[0]?.element.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe(
+      '4',
+    )
+    expect(citations()[0]?.attributes('aria-expanded')).toBe('false')
+    expect(citations()[1]?.attributes('aria-expanded')).toBe('true')
+  })
+
+  it('jumps from a continuation to the reply it continues, and highlights it', async () => {
+    const scrolled = observeScroll()
+    const messages = [
+      toMessageVm(researchMessage(2)),
+      toMessageVm(
+        researchMessage(4, {
+          research_request: researchRequest({
+            kind: 'read_more',
+            record_request_id: 'req-2',
+            continues_message_id: 2,
+          }),
+          research_view: { ...RESEARCH_VIEW, record_request_id: 'req-2' },
+        }),
+      ),
+    ]
+    const wrapper = mount(Thread, { props: { messages }, attachTo: document.body })
+    const link = wrapper.get('[data-od-id="research-jump"]')
+    expect(link.text()).toBe('Continues the research above')
+
+    await link.trigger('click')
+
+    const target = wrapper.get('[data-message-id="2"]')
+    expect(scrolled).toEqual([target.element])
+    expect(target.classes()).toContain('hl')
+    expect(document.activeElement).toBe(target.get('section.ra').element)
+
+    const unloaded = mount(Thread, {
+      props: {
+        messages: [
+          toMessageVm(
+            researchMessage(6, {
+              research_request: researchRequest({
+                kind: 'read_more',
+                record_request_id: 'req-2',
+                continues_message_id: 5,
+              }),
+            }),
+          ),
+        ],
+      },
+    })
+    expect(unloaded.find('[data-od-id="research-jump"]').exists()).toBe(false)
+    expect(unloaded.get('.ra-top').text()).toContain('Continues the research above')
+  })
+
+  it('a saved question links to the loaded research it uses, or says so plainly', async () => {
+    const scrolled = observeScroll()
+    const asked = toMessageVm(
+      researchMessage(6, {
+        research_request: researchRequest({
+          kind: 'saved_question',
+          retrieves: false,
+          question: 'Why?',
+        }),
+        research_view: { ...RESEARCH_VIEW, kind: 'saved', continuation_available: false },
+      }),
+    )
+    const loaded = mount(Thread, {
+      props: { messages: [toMessageVm(researchMessage(2)), asked] },
+      attachTo: document.body,
+    })
+
+    const link = loaded.get('[data-od-id="research-jump"]')
+    expect(link.text()).toBe('Uses the research “Can it run?”')
+    await link.trigger('click')
+    const target = loaded.get('[data-message-id="2"]')
+    expect(scrolled).toEqual([target.element])
+    expect(target.classes()).toContain('hl')
+
+    const alone = mount(Thread, { props: { messages: [asked] } })
+    expect(alone.find('[data-od-id="research-jump"]').exists()).toBe(false)
+    expect(alone.get('[data-od-id="saved-evidence-line"]').text()).toContain('Uses earlier research')
   })
 
   it('sanitizes the markdown of a plain assistant reply', () => {

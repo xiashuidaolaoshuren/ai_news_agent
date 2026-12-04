@@ -13,6 +13,7 @@ import HoverPreview from '@/components/thread/HoverPreview.vue'
 import InterruptedReply from '@/components/thread/InterruptedReply.vue'
 import MarkdownReply from '@/components/thread/MarkdownReply.vue'
 import RefChip from '@/components/thread/RefChip.vue'
+import ResearchReply from '@/components/research/ResearchReply.vue'
 import ResearchRunCard from '@/components/research/ResearchRunCard.vue'
 import RunCard from '@/components/thread/RunCard.vue'
 import SourceLogo from '@/components/thread/SourceLogo.vue'
@@ -94,22 +95,6 @@ const emit = defineEmits<{
  * A cancelled reply loaded from the transcript carries no live source counts and
  * no client clock, so only its copy is known.
  */
-/** Why a saved investigation stopped, or nothing when it finished on its own. */
-const RESEARCH_STOP_REASONS: Record<string, string> = {
-  no_progress: 'Stopped because repeated reads added no new evidence.',
-  retrieval_limit: 'Stopped because the retrieval limit was reached.',
-  model_call_limit: 'Stopped because the model-call limit was reached.',
-  deadline: 'Stopped because the time budget was reached.',
-  payload_limit: 'Stopped because the evidence did not fit the prompt budget.',
-  token_limit: 'Stopped because the token budget was reached.',
-  invalid_decision: 'Stopped because a model decision was not usable.',
-  final_failure: 'Stopped because the final answer could not be produced.',
-}
-
-function researchStopReason(reason: string): string | null {
-  return RESEARCH_STOP_REASONS[reason] ?? null
-}
-
 /** A reloaded cancelled row, with the research copy when its request was research. */
 function persistedCancelled(message: MessageVm): CancelledVm {
   const request = message.researchRequest
@@ -228,9 +213,9 @@ function entryRow(refVm: RefVm): HTMLElement | null {
   )
 }
 
-/** Scroll an element into view and flash it. */
-function reveal(el: HTMLElement): void {
-  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+/** Scroll an element into view and flash it. A tall card starts at its top. */
+function reveal(el: HTMLElement, block: ScrollLogicalPosition = 'center'): void {
+  el.scrollIntoView({ block, behavior: 'smooth' })
   el.classList.add('hl')
   if (hlClearTimer !== null) {
     window.clearTimeout(hlClearTimer)
@@ -325,9 +310,66 @@ async function gotoRelatedEntry(messageId: number, refVm: RefVm): Promise<void> 
   }
 }
 
+/** The one passage open in the whole thread, as the reply it belongs to and its key. */
+const openCite = ref<{ messageId: number; key: string } | null>(null)
+
+function setCite(messageId: number, key: string | null): void {
+  openCite.value = key === null ? null : { messageId, key }
+}
+
+function openCiteKey(messageId: number): string | null {
+  return openCite.value?.messageId === messageId ? openCite.value.key : null
+}
+
+/**
+ * The loaded reply a research reply continues or uses, or null when it is not on
+ * screen. A saved question names no message, so it finds the research that shares
+ * its record; its label quotes that research's question.
+ */
+function jumpTarget(message: MessageVm): { messageId: number; question: string } | null {
+  const view = message.researchView
+  if (view === undefined) {
+    return null
+  }
+  if (view.continuesMessageId !== null) {
+    const continued = props.messages.some((item) => item.id === view.continuesMessageId)
+    return continued ? { messageId: view.continuesMessageId, question: '' } : null
+  }
+  if (!view.ask) {
+    return null
+  }
+  const used = props.messages.find(
+    (item) =>
+      item.id !== message.id &&
+      item.researchView !== undefined &&
+      !item.researchView.ask &&
+      item.researchView.recordRequestId === view.recordRequestId,
+  )
+  return used === undefined
+    ? null
+    : { messageId: used.id, question: used.researchRequest?.question ?? '' }
+}
+
+/** Scroll to a research reply and flash it; the section takes focus so the reader lands in it. */
+function gotoMessage(messageId: number): void {
+  const root = thread.value
+  if (root === null) {
+    return
+  }
+  const el = root.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+  if (el === null) {
+    return
+  }
+  reveal(el, 'start')
+  el.querySelector<HTMLElement>('section.ra')?.focus({ preventScroll: true })
+}
+
 watch(
   () => props.transcriptGeneration,
-  () => { relatedJump.value = null },
+  () => {
+    relatedJump.value = null
+    openCite.value = null
+  },
 )
 
 /**
@@ -560,6 +602,7 @@ defineExpose({ gotoRef })
           v-else-if="message.kind !== 'user'"
           class="msg-ai"
           :class="{ 'fade-in': isFresh(message) && message.kind !== 'digest' }"
+          :data-message-id="message.id"
           :data-od-id="message.kind === 'digest' ? 'digest-reply' : undefined"
         >
           <div class="ai-label">
@@ -623,46 +666,19 @@ defineExpose({ gotoRef })
             @retry="emit('retryResearch', message.id)"
             @open-keys="emit('openKeys')"
           />
-          <template v-else>
-            <MarkdownReply :text="message.text" />
-            <div v-if="message.research" class="entry-foot">
-              <p
-                v-if="researchStopReason(message.research.stopReason)"
-                class="muted"
-                role="status"
-                data-od-id="research-stop"
-              >
-                {{ researchStopReason(message.research.stopReason) }}
-              </p>
-              <button
-                v-if="message.research.continuationAvailable"
-                type="button"
-                class="link-btn"
-                data-od-id="research-read-more"
-                @click="emit('readMore', message.research.recordRequestId, message.research.ref)"
-              >
-                Read more sources
-              </button>
-              <button
-                v-if="message.research.continuationAvailable"
-                type="button"
-                class="link-btn"
-                data-od-id="research-reanswer"
-                @click="emit('reanswer', message.research.recordRequestId, message.research.ref)"
-              >
-                Re-answer from saved evidence
-              </button>
-              <button
-                v-if="message.research.ref"
-                type="button"
-                class="link-btn"
-                data-od-id="research-saved"
-                @click="emit('askRecord', message.research.recordRequestId, message.research.ref)"
-              >
-                Ask about saved evidence
-              </button>
-            </div>
-          </template>
+          <ResearchReply
+            v-else-if="message.researchView"
+            :view="message.researchView"
+            :message-id="message.id"
+            :open-cite="openCiteKey(message.id)"
+            :jump="jumpTarget(message)"
+            @cite="setCite(message.id, $event)"
+            @jump="gotoMessage"
+            @read-more="(id, ref) => emit('readMore', id, ref)"
+            @reanswer="(id, ref) => emit('reanswer', id, ref)"
+            @ask-record="(id, ref) => emit('askRecord', id, ref)"
+          />
+          <MarkdownReply v-else :text="message.text" />
           <div
             v-if="message.replyRef && message.relatedRanks?.length"
             class="row-related"

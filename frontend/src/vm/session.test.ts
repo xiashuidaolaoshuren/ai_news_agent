@@ -9,6 +9,7 @@ import {
   toRequestStateVm,
   toSessionVm,
 } from '@/vm'
+import { toResearchViewVm } from '@/vm/research'
 
 const CANCELLED_TEXT = 'The request was cancelled.'
 
@@ -159,6 +160,79 @@ describe('toMessageVm kinds', () => {
     }
     expect(user.researchRequest).toEqual(expected)
     expect(reply.researchRequest).toEqual(expected)
+  })
+
+  it('maps a research reply to its structured view, in its entry language', () => {
+    const view = {
+      kind: 'research' as const,
+      record_request_id: 'req-2',
+      stop_reason: 'retrieval_limit',
+      continuation_available: true,
+      summary: 'Yes.',
+      documented: [],
+      estimates: [],
+      qualifications: [],
+      unresolved_gap: null,
+      limitations: [],
+      sources: [],
+      evidence_at: null,
+    }
+    const reply = toMessageVm(
+      message({
+        id: 4,
+        sequence: 4,
+        role: 'assistant',
+        content: 'Answer.',
+        research_request: {
+          kind: 'read_more',
+          target: { digest_id: 15, display_rank: 3 },
+          question: 'Can it run?',
+          retrieves: true,
+          language: 'zh-CN',
+          continues_message_id: 9,
+          record_request_id: 'req-2',
+        },
+        research_view: view,
+      }),
+    )
+
+    expect(reply.researchView).toEqual(
+      toResearchViewVm(view, {
+        lang: 'zh-CN',
+        ref: { digestId: 15, rank: 3, title: '#3', lang: 'zh-CN' },
+        retrieves: true,
+        requestKind: 'read_more',
+        continuesMessageId: 9,
+      }),
+    )
+    expect(reply.researchView?.continuesMessageId).toBe(9)
+    expect(reply.researchView?.saved).toBe(false)
+
+    const savedQuestion = toMessageVm(
+      message({
+        id: 6,
+        sequence: 6,
+        role: 'assistant',
+        content: 'Answer.',
+        research_request: {
+          kind: 'saved_question',
+          target: { digest_id: 15, display_rank: 3 },
+          question: 'Why?',
+          retrieves: false,
+          continues_message_id: null,
+          record_request_id: 'req-2',
+        },
+        research_view: { ...view, kind: 'saved', continuation_available: false },
+      }),
+    )
+    expect(savedQuestion.researchView?.saved).toBe(true)
+    expect(savedQuestion.researchView?.ask).toBe(true)
+    expect(savedQuestion.researchView?.lang).toBe('en')
+
+    const plain = toMessageVm(
+      message({ id: 5, sequence: 5, role: 'assistant', content: 'Ordinary answer.' }),
+    )
+    expect(plain.researchView).toBeUndefined()
   })
 
   it('shows a research user row as what it asked, not its wire text', () => {

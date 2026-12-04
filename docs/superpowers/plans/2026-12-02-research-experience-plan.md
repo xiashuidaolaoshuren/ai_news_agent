@@ -184,7 +184,7 @@ IDs continue after the research plan's R9.
 
 #### R15 — Structured research reply
 
-- [ ] **Do:** Replace the Markdown block for research and saved-evidence replies with the prototype's structured answer.
+- [x] **Do:** Replace the Markdown block for research and saved-evidence replies with the prototype's structured answer.
 - **Consumes:** R10 `research_view`; R11 `research_request.continues_message_id` and `language`; R12 actions.
 - **Produces:** `vm/research.ts`, `ResearchReply.vue`, `ResearchSources.vue`.
 - **Acceptance:**
@@ -240,3 +240,5 @@ R10 → R11 → R12 → then R13, R14, R15, R16 in any order → Slice 1 exit ch
 | 2026-12-03 | R13 ticked: live browser check passed except the tokenizer alert (component tests only) and the failed and interrupted states (not run live) | equivalent |
 | 2026-12-03 | R14: research runs keep polling while active (about 3 minutes); also touches api/lifecycle.ts and ReconnectBanner | material (agreed) |
 | 2026-12-03 | R14 ticked: live check passed for the live card, reload mid-run (card past 31 s, elapsed from the request row), cancelled research, digest headline, and 390 px dark; the saved-evidence card copy is covered by component tests only | equivalent |
+| 2026-12-03 | R15: adds styles/research.css and the chev icon; sources start open on a reply with no answer; only a saved-question reply is labelled "Ask another question about this research", as in the prototype (a re-answer keeps "Ask about saved evidence") | equivalent |
+| 2026-12-03 | R15 ticked: live check passed for documented and estimate answers (zh and en), citation open, Escape and focus return, no answer with and without a source, Read more, Re-answer, a saved question, jump links, reload, 390 px and dark, keyboard only; not run live: Limitations content, unread and unsupported source rows, a jump target that is not loaded (component tests only) | equivalent |

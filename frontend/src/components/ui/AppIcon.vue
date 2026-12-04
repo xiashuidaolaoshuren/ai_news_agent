@@ -7,6 +7,7 @@ import {
   Ban,
   BookOpen,
   Check,
+  ChevronRight,
   Dot,
   ExternalLink,
   FlaskConical,
@@ -61,6 +62,7 @@ const props = defineProps<{
     | 'lock'
     | 'book'
     | 'archive'
+    | 'chev'
   }>()
 
 const ICONS = {
@@ -92,6 +94,7 @@ const ICONS = {
   lock: Lock,
   book: BookOpen,
   archive: Archive,
+  chev: ChevronRight,
 } as const
 
 const icon = computed(() => ICONS[props.name])
