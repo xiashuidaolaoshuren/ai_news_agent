@@ -176,6 +176,8 @@
   justify-self: end;
   max-width: min(560px, 88%);
   display: grid;
+  /* A long reference chip ellipsizes its title instead of widening the row. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   justify-items: end;
 }

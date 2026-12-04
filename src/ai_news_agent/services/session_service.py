@@ -65,7 +65,8 @@ def continuation_question(message: str, prior_question: str) -> tuple[str, bool]
     stripped = message.strip()
     refresh = _REFRESH_COMMAND.match(stripped)
     if refresh is not None:
-        return (refresh.group(1).strip() or prior_question), True
+        # A bare "Refresh" has no question of its own and re-reads the prior one.
+        return ((refresh.group(1) or "").strip() or prior_question), True
     if _CONTINUE_COMMAND.match(stripped):
         return prior_question, False
     return stripped, False

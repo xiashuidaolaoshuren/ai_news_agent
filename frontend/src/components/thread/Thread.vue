@@ -61,9 +61,9 @@ const emit = defineEmits<{
   ask: [ref: RefVm]
   research: [ref: RefVm]
   /** Read more sources of one saved investigation (a new run that retrieves). */
-  readMore: [recordRequestId: string]
+  readMore: [recordRequestId: string, ref?: RefVm]
   /** Re-answer from saved evidence; nothing is fetched. */
-  reanswer: [recordRequestId: string]
+  reanswer: [recordRequestId: string, ref?: RefVm]
   /** Stage a question about one saved record, with the entry it is about. */
   askRecord: [recordRequestId: string, ref: RefVm]
   suggest: [text: string]
@@ -638,7 +638,7 @@ defineExpose({ gotoRef })
                 type="button"
                 class="link-btn"
                 data-od-id="research-read-more"
-                @click="emit('readMore', message.research.recordRequestId)"
+                @click="emit('readMore', message.research.recordRequestId, message.research.ref)"
               >
                 Read more sources
               </button>
@@ -647,7 +647,7 @@ defineExpose({ gotoRef })
                 type="button"
                 class="link-btn"
                 data-od-id="research-reanswer"
-                @click="emit('reanswer', message.research.recordRequestId)"
+                @click="emit('reanswer', message.research.recordRequestId, message.research.ref)"
               >
                 Re-answer from saved evidence
               </button>

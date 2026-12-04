@@ -61,7 +61,7 @@ const rest = computed(() => {
     <AppIcon name="ban" />
     <p><b>{{ lead }}</b>{{ rest }}</p>
     <button type="button" class="btn btn-sm act" @click="emit('runAgain')">
-      <AppIcon name="refresh" />Run again
+      <AppIcon name="refresh" />{{ t(props.cancelled.research?.lang ?? 'en', 'runAgain') }}
     </button>
   </div>
 </template>

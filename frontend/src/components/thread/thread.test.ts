@@ -433,6 +433,31 @@ describe('Thread', () => {
     )
   })
 
+  it('labels Run again in the language of a cancelled Chinese research request', () => {
+    const [row] = toMessages([
+      assistantMessage({
+        id: 5,
+        sequence: 5,
+        content: 'The request was cancelled.',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+        research_request: {
+          kind: 'research',
+          target: { digest_id: 20, display_rank: 3 },
+          question: '价格是多少？',
+          retrieves: true,
+          language: 'zh-CN',
+          continues_message_id: null,
+          record_request_id: 'req-research',
+        },
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [row!] } })
+
+    expect(wrapper.get('[data-od-id="cancelled-reply"] .act').text()).toBe('重新运行')
+  })
+
   it('names a reloaded cancelled row to Run again, so its request is the one repeated', () => {
     const [cancelledRow] = toMessages([
       assistantMessage({
@@ -529,8 +554,9 @@ describe('Thread', () => {
     await partial.get('[data-od-id="research-read-more"]').trigger('click')
     await partial.get('[data-od-id="research-reanswer"]').trigger('click')
     await partial.get('[data-od-id="research-saved"]').trigger('click')
-    expect(partial.emitted('readMore')).toEqual([['req-research']])
-    expect(partial.emitted('reanswer')).toEqual([['req-research']])
+    const entry = { digestId: 15, rank: 3, title: '#3', lang: 'en' }
+    expect(partial.emitted('readMore')).toEqual([['req-research', entry]])
+    expect(partial.emitted('reanswer')).toEqual([['req-research', entry]])
     expect(partial.emitted('askRecord')).toEqual([
       ['req-research', { digestId: 15, rank: 3, title: '#3', lang: 'en' }],
     ])

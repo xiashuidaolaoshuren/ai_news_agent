@@ -2602,6 +2602,13 @@ def test_research_request_language_is_none_when_the_target_does_not_resolve(
     assert user["research_request"]["language"] is None
 
 
+def test_a_bare_refresh_rereads_the_prior_question() -> None:
+    from ai_news_agent.services.session_service import continuation_question
+
+    assert continuation_question("Refresh", "Can it run?") == ("Can it run?", True)
+    assert continuation_question("Refresh: Newer?", "Can it run?") == ("Newer?", True)
+
+
 def test_research_continuation_kind_comes_from_its_stored_submission(
     tmp_path: Path,
 ) -> None:
