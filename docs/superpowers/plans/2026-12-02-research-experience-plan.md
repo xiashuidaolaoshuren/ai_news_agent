@@ -128,7 +128,7 @@ IDs continue after the research plan's R9.
 
 #### R12 — Composer scopes and continuation actions
 
-- [ ] **Do:** Make the next message's scope visible and removable, and replace "Continue research" with two honest actions.
+- [x] **Do:** Make the next message's scope visible and removable, and replace "Continue research" with two honest actions.
 - **Consumes:** R11 `target` and `language`; existing `DraftScope`.
 - **Produces:** `RefChip` with a scope; `readMore(recordRequestId)`, `reanswer(recordRequestId)`; `askRecord(recordRequestId, ref)`.
 - **Acceptance:**
@@ -149,7 +149,7 @@ IDs continue after the research plan's R9.
 
 - [ ] **Do:** Keep research messages recognisable after reload and make recovery keep the research scope.
 - **Consumes:** R11 fields; R12 chip and actions.
-- **Produces:** `MessageVm.researchRequest`, `MessageVm.unavailable`; scope-aware `runAgain(messageId?)`.
+- **Produces:** `research_request.continuation_of` (API, regenerated types); `MessageVm.researchRequest`, `MessageVm.unavailable`; scope-aware `runAgain(messageId?)`; `ResearchUnavailable.vue`.
 - **Acceptance:**
   - User messages keep their scope chip after reload and on the optimistic row. Saved-record questions show only the question. `read_more` and `reanswer` messages read as those actions, not "Refresh" or "Continue".
   - Replies keep the `re: #n` link, including when the target digest is on an older page (title falls back as follow-up targets do).
@@ -234,3 +234,4 @@ R10 → R11 → R12 → then R13, R14, R15, R16 in any order → Slice 1 exit ch
 | 2026-12-02 | Initial plan | — |
 | 2026-12-03 | R10: passages carry only cited ones; saved replies store their answer and rebuild the view from the record; digest_store added to the file map | material (agreed) |
 | 2026-12-03 | R12: also updates vm/session.ts, the Thread.vue footer and App.vue for the two actions and the saved-question entry ref; scoped sends skip the sources check | equivalent |
+| 2026-12-03 | R13: research_request gains continuation_of so a failed read-more or re-answer can be repeated; adds ResearchUnavailable.vue; also touches composer, App.vue, RefChip, labels and CancelledReply | material (agreed) |

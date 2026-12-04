@@ -132,6 +132,128 @@ describe('toMessageVm kinds', () => {
     expect(reply.research?.ref).toEqual({ digestId: 15, rank: 3, title: '#3', lang: 'zh-CN' })
   })
 
+  it('keeps what a research request asked on its user row and reply', () => {
+    const request = {
+      kind: 'research' as const,
+      target: { digest_id: 15, display_rank: 3 },
+      question: 'Can it run?',
+      retrieves: true,
+      language: 'en',
+      continues_message_id: null,
+      record_request_id: 'req-research',
+    }
+    const user = toMessageVm(
+      message({ id: 3, sequence: 3, role: 'user', content: 'Can it run?', research_request: request }),
+    )
+    const reply = toMessageVm(
+      message({ id: 4, sequence: 4, role: 'assistant', content: 'Answer.', research_request: request }),
+    )
+
+    const expected = {
+      kind: 'research',
+      ref: { digestId: 15, rank: 3, title: '#3', lang: 'en' },
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: 'req-research',
+      continuationOf: null,
+    }
+    expect(user.researchRequest).toEqual(expected)
+    expect(reply.researchRequest).toEqual(expected)
+  })
+
+  it('shows a research user row as what it asked, not its wire text', () => {
+    const request = (overrides: Partial<NonNullable<MessageOut['research_request']>>) => ({
+      kind: 'research' as const,
+      target: { digest_id: 15, display_rank: 3 },
+      question: 'Can it run?',
+      retrieves: true,
+      language: 'en',
+      continues_message_id: null,
+      record_request_id: 'req-research',
+      ...overrides,
+    })
+    const saved = toMessageVm(
+      message({
+        id: 3,
+        sequence: 3,
+        role: 'user',
+        content: 'Research record "req-research": Why?',
+        research_request: request({ kind: 'saved_question', question: 'Why?' }),
+      }),
+    )
+    const more = toMessageVm(
+      message({
+        id: 4,
+        sequence: 4,
+        role: 'user',
+        content: 'Refresh',
+        research_request: request({ kind: 'read_more', language: 'zh-CN' }),
+      }),
+    )
+    const reanswer = toMessageVm(
+      message({
+        id: 5,
+        sequence: 5,
+        role: 'user',
+        content: 'Continue',
+        research_request: request({ kind: 'reanswer' }),
+      }),
+    )
+    const typed = toMessageVm(
+      message({
+        id: 6,
+        sequence: 6,
+        role: 'user',
+        content: 'Research it',
+        research_request: request({}),
+      }),
+    )
+
+    expect(saved.text).toBe('Why?')
+    expect(saved.ref?.title).toBe('#3')
+    expect(more.text).toBe('读取更多来源')
+    expect(reanswer.text).toBe('Re-answer from saved evidence')
+    expect(typed.text).toBe('Research it')
+  })
+
+  it('keeps the re: link on a research reply whose question is on an older page', () => {
+    const reply = toMessageVm(
+      message({
+        id: 8,
+        sequence: 8,
+        role: 'assistant',
+        content: 'Answer.',
+        research_request: {
+          kind: 'research',
+          target: { digest_id: 15, display_rank: 3 },
+          question: 'Can it run?',
+          retrieves: true,
+          language: 'zh-CN',
+          continues_message_id: null,
+          record_request_id: 'req-research',
+        },
+      }),
+      { digestTitles: new Map(), previousUserRef: null },
+    )
+
+    expect(reply.replyRef).toEqual({ digestId: 15, rank: 3, title: '#3', lang: 'zh-CN' })
+  })
+
+  it('reports why a research reply did not start', () => {
+    const unavailable = toMessageVm(
+      message({
+        id: 5,
+        sequence: 5,
+        role: 'assistant',
+        content: 'Research is not available yet.',
+        research_unavailable: 'tokenizer',
+      }),
+    )
+
+    expect(unavailable.unavailable).toBe('tokenizer')
+    expect(toMessageVm(message({ id: 6, sequence: 6, role: 'assistant', content: 'Hi.' })).unavailable).toBeUndefined()
+  })
+
   it('marks a plain assistant reply as markdown', () => {
     const vm = toMessageVm(
       message({ id: 3, sequence: 3, role: 'assistant', content: '## Answer', run_id: null }),

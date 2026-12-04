@@ -723,7 +723,8 @@ tr.hl,
   flex: none;
 }
 
-.ref-chip.scope-research {
+.ref-chip.scope-research,
+.ref-chip.scope-more {
   background: var(--chk);
   color: var(--fg);
   border-color: var(--chk-bd);
@@ -736,11 +737,13 @@ tr.hl,
 }
 
 .ref-chip.scope-research .icon-btn,
+.ref-chip.scope-more .icon-btn,
 .ref-chip.scope-saved .icon-btn {
   color: var(--fg);
 }
 
 .ref-chip.scope-research .icon-btn:hover,
+.ref-chip.scope-more .icon-btn:hover,
 .ref-chip.scope-saved .icon-btn:hover {
   background: var(--active);
   color: var(--fg);
@@ -1070,5 +1073,20 @@ tr.hl,
 
   .entry-body.spec dd {
     white-space: nowrap;
+  }
+}
+
+/* A stacked alert keeps its action on its own line when the column is narrow. */
+@media (max-width: 560px) {
+  .alert.stackable {
+    flex-wrap: wrap;
+  }
+
+  .alert.stackable p {
+    flex: 1 1 calc(100% - 26px);
+  }
+
+  .alert.stackable .act {
+    margin-left: 26px;
   }
 }

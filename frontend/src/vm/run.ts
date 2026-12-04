@@ -1,4 +1,5 @@
 import type { LifecycleState } from '@/api/lifecycle'
+import type { UiLang } from '@/i18n/labels'
 import { sourceLabel } from '@/vm/digest'
 import type { EntryKind } from '@/vm/types'
 
@@ -54,6 +55,14 @@ export interface CancelledVm {
   at: string | null
   done: number | null
   total: number | null
+  /** A cancelled research request says what it left unchanged. */
+  research?: CancelledResearchVm
+}
+
+export interface CancelledResearchVm {
+  /** True for a re-answer or a saved question, which fetch nothing and keep the record. */
+  saved: boolean
+  lang: UiLang
 }
 
 export interface RunVm {

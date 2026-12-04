@@ -357,6 +357,130 @@ describe('Thread', () => {
     expect(wrapper.find('.ai-label').exists()).toBe(false)
   })
 
+  it('tags a sent research message with its scope, not a plain reference chip', () => {
+    const request = (kind: string, retrieves: boolean) => ({
+      kind,
+      target: { digest_id: 15, display_rank: 3 },
+      question: 'Can it run?',
+      retrieves,
+      language: 'en',
+      continues_message_id: null,
+      record_request_id: 'req-research',
+    })
+    const [more, saved] = toMessages([
+      assistantMessage({
+        id: 1,
+        sequence: 1,
+        role: 'user',
+        content: 'Refresh',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+        research_request: request('read_more', true) as never,
+      }),
+      assistantMessage({
+        id: 2,
+        sequence: 2,
+        role: 'user',
+        content: 'Research record "req-research": Can it run?',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+        research_request: request('saved_question', false) as never,
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [more!, saved!] } })
+
+    const chips = wrapper.findAll('[data-od-id="message-ref-chip"]')
+    expect(chips[0]?.classes()).toContain('scope-more')
+    expect(chips[0]?.text()).toContain('Research continued')
+    expect(chips[1]?.classes()).toContain('scope-saved')
+    expect(chips[1]?.text()).toContain('Saved research · re:')
+    expect(wrapper.findAll('.bubble').map((bubble) => bubble.text())).toEqual([
+      'Read more sources',
+      'Can it run?',
+    ])
+  })
+
+  it('says what a cancelled research message left unchanged, reloaded or live', () => {
+    const cancelledRow = (kind: 'research' | 'reanswer') =>
+      toMessages([
+        assistantMessage({
+          id: 1,
+          sequence: 1,
+          content: 'The request was cancelled.',
+          digest: null,
+          digest_id: null,
+          warnings: [],
+          research_request: {
+            kind,
+            target: { digest_id: 15, display_rank: 3 },
+            question: 'Can it run?',
+            retrieves: kind === 'research',
+            language: 'en',
+            continues_message_id: null,
+            record_request_id: 'req-research',
+          } as never,
+        }),
+      ])
+    const research = mount(Thread, { props: { messages: cancelledRow('research') } })
+    expect(research.get('[data-od-id="cancelled-reply"]').text()).toContain(
+      'No research record was saved.',
+    )
+    const saved = mount(Thread, { props: { messages: cancelledRow('reanswer') } })
+    expect(saved.get('[data-od-id="cancelled-reply"]').text()).toContain(
+      'Nothing was fetched and the saved research is unchanged.',
+    )
+  })
+
+  it('names a reloaded cancelled row to Run again, so its request is the one repeated', () => {
+    const [cancelledRow] = toMessages([
+      assistantMessage({
+        id: 7,
+        sequence: 7,
+        content: 'The request was cancelled.',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [cancelledRow!] } })
+
+    wrapper.get('[data-od-id="cancelled-reply"] .act').trigger('click')
+
+    expect(wrapper.emitted('runAgain')).toEqual([[7]])
+  })
+
+  it('shows why research did not start as an alert with the action that fixes it', async () => {
+    const unavailable = (reason: 'tokenizer' | 'no_model' | 'no_handoff') =>
+      toMessages([
+        assistantMessage({
+          id: 9,
+          sequence: 9,
+          content: 'Research is not available yet; no investigation was started.',
+          digest: null,
+          digest_id: null,
+          warnings: [],
+          research_unavailable: reason,
+        }),
+      ])
+    const tokenizer = mount(Thread, { props: { messages: unavailable('tokenizer') } })
+    const retry = tokenizer.get('[data-od-id="research-unavailable-tokenizer"]')
+    expect(retry.attributes('role')).toBe('alert')
+    expect(retry.text()).toContain('Try again')
+    await retry.get('button').trigger('click')
+    expect(tokenizer.emitted('retryResearch')).toEqual([[9]])
+
+    const model = mount(Thread, { props: { messages: unavailable('no_model') } })
+    await model.get('[data-od-id="research-unavailable-model"] button').trigger('click')
+    expect(model.emitted('openKeys')).toEqual([[]])
+
+    const handoff = mount(Thread, { props: { messages: unavailable('no_handoff') } })
+    const note = handoff.get('[data-od-id="research-unavailable-handoff"]')
+    expect(note.text()).toContain('Research is not available yet')
+    expect(note.find('button').exists()).toBe(false)
+  })
+
   it('labels an assistant reply with the agent name and clock time', () => {
     const wrapper = mount(Thread, {
       props: {

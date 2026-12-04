@@ -5,8 +5,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import { t } from '@/i18n/labels'
 import type { RefVm } from '@/vm/types'
 
-/** What the next message will do with this reference; absent on a sent message. */
-type ChipScope = 'ask' | 'research' | 'record'
+/** What the next message will do with this reference; absent on a plain reference. */
+export type ChipScope = 'ask' | 'research' | 'record' | 'more'
 
 const props = defineProps<{
   refVm: RefVm
@@ -26,6 +26,7 @@ const SCOPE_ICON: Record<ChipScope, 'reply' | 'book' | 'archive'> = {
   ask: 'reply',
   research: 'book',
   record: 'archive',
+  more: 'book',
 }
 
 const scopeName = computed(() => {
@@ -35,6 +36,9 @@ const scopeName = computed(() => {
   if (props.scope === 'record') {
     return t(lang.value, 'scopeSaved')
   }
+  if (props.scope === 'more') {
+    return t(lang.value, 'scopeMore')
+  }
   return t(lang.value, 'scopeAsk')
 })
 
@@ -42,6 +46,9 @@ const scopeName = computed(() => {
 const scopeClass = computed(() => {
   if (props.scope === 'research') {
     return 'scope-research'
+  }
+  if (props.scope === 'more') {
+    return 'scope-more'
   }
   if (props.scope === 'record') {
     return 'scope-saved'

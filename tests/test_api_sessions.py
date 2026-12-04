@@ -2652,6 +2652,7 @@ def test_research_continuation_kind_comes_from_its_stored_submission(
         assert request["kind"] == kind
         assert request["retrieves"] is retrieves
         assert request["continues_message_id"] == original_reply["id"]
+        assert request["continuation_of"] == original.id
 
 
 def _seed_original_research_record(

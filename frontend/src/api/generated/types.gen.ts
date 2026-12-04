@@ -1059,6 +1059,10 @@ export type ResearchRequestOut = {
      * Record Request Id
      */
     record_request_id?: string | null;
+    /**
+     * Continuation Of
+     */
+    continuation_of?: string | null;
 };
 
 /**

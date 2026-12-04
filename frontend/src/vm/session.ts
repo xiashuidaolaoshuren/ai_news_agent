@@ -111,6 +111,24 @@ export interface MessageVm {
   juyaConfirm?: JuyaConfirmVm
   /** A saved research reply: the record its controls act on, and why it stopped. */
   research?: ResearchReplyVm
+  /** What this message asked research to do, on the user row and on its reply. */
+  researchRequest?: ResearchRequestVm
+  /** Why research did not start, on a reply that reports it. */
+  unavailable?: ResearchUnavailableVm
+}
+
+export type ResearchUnavailableVm = NonNullable<MessageOut['research_unavailable']>
+
+/** A research message's request, as the thread shows and recovers it. */
+export interface ResearchRequestVm {
+  kind: 'research' | 'read_more' | 'reanswer' | 'continuation' | 'saved_question'
+  /** The entry the request asked about; its title falls back to `#rank`. */
+  ref: RefVm
+  question: string
+  retrieves: boolean
+  recordRequestId: string | null
+  /** The record request this one continues; null for a first research. */
+  continuationOf: string | null
 }
 
 /** The controls a saved research reply keeps after the live answer stands down. */
@@ -590,6 +608,16 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
     warnings: warnings.map((warning) => toWarningVm(warning)),
     research: researchReply(message, titles),
   }
+  if (message.research_request) {
+    vm.researchRequest = researchRequestVm(message.research_request, titles)
+    if (message.role === 'user') {
+      vm.text = researchUserText(vm.researchRequest, message.content)
+      vm.ref = vm.researchRequest.ref
+    }
+  }
+  if (message.research_unavailable) {
+    vm.unavailable = message.research_unavailable
+  }
   if (message.role === 'user') {
     vm.kind = 'user'
     if (message.request) {
@@ -661,7 +689,10 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
     vm.alert = { kind: 'failed', message: vm.text, canRunAgain: true }
     return vm
   }
-  if (context?.previousUserRef !== undefined && context?.previousUserRef !== null) {
+  if (vm.researchRequest !== undefined) {
+    // A research reply names its own entry, so the link survives a question on an older page.
+    vm.replyRef = vm.researchRequest.ref
+  } else if (context?.previousUserRef !== undefined && context?.previousUserRef !== null) {
     vm.replyRef = context.previousUserRef
   }
   attachDeepDiveRelated(vm, context, message.followup_related_display_ranks)
@@ -689,13 +720,52 @@ function researchReply(
   }
   const target = message.research_request?.target
   if (target !== undefined && target !== null) {
-    const language = message.research_request?.language
-    reply.ref = {
-      ...followupTargetToRef(target, titles),
-      ...(language === 'en' || language === 'zh-CN' ? { lang: language as UiLang } : {}),
-    }
+    reply.ref = researchRef(target, message.research_request?.language, titles)
   }
   return reply
+}
+
+/**
+ * What a research user row says: the saved question alone, the action's label for
+ * a read-more or re-answer, and what was typed otherwise.
+ */
+function researchUserText(request: ResearchRequestVm, content: string): string {
+  const lang = request.ref.lang ?? 'en'
+  if (request.kind === 'saved_question') {
+    return request.question
+  }
+  if (request.kind === 'read_more') {
+    return t(lang, 'readMoreAction')
+  }
+  if (request.kind === 'reanswer') {
+    return t(lang, 'reanswerAction')
+  }
+  return content
+}
+
+function researchRef(
+  target: FollowupTarget,
+  language: string | null | undefined,
+  titles: Map<string, string>,
+): RefVm {
+  return {
+    ...followupTargetToRef(target, titles),
+    ...(language === 'en' || language === 'zh-CN' ? { lang: language as UiLang } : {}),
+  }
+}
+
+function researchRequestVm(
+  request: NonNullable<MessageOut['research_request']>,
+  titles: Map<string, string>,
+): ResearchRequestVm {
+  return {
+    kind: request.kind,
+    ref: researchRef(request.target, request.language, titles),
+    question: request.question,
+    retrieves: request.retrieves,
+    recordRequestId: request.record_request_id ?? null,
+    continuationOf: request.continuation_of ?? null,
+  }
 }
 
 function attachDeepDiveRelated(

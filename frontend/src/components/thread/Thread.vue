@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import CancelledReply from '@/components/thread/CancelledReply.vue'
+import ResearchUnavailable from '@/components/research/ResearchUnavailable.vue'
 import CollectionFailed from '@/components/thread/CollectionFailed.vue'
 import ConversationSkeleton from '@/components/thread/ConversationSkeleton.vue'
 import DigestReply from '@/components/thread/DigestReply.vue'
@@ -22,7 +23,7 @@ import { shouldStickToBottom } from '@/lib/scroll'
 import { t, type LabelKey } from '@/i18n/labels'
 import { PENDING_MESSAGE_ID, type OlderPageResult } from '@/stores/thread'
 import type { MessageVm, RequestStateVm } from '@/vm'
-import type { RepeatVm } from '@/vm/session'
+import type { RepeatVm, ResearchRequestVm } from '@/vm/session'
 import type { EntryKind } from '@/vm/types'
 import type { DigestVm } from '@/vm/digest'
 import type { CancelledVm, RunVm } from '@/vm/run'
@@ -66,7 +67,12 @@ const emit = defineEmits<{
   /** Stage a question about one saved record, with the entry it is about. */
   askRecord: [recordRequestId: string, ref: RefVm]
   suggest: [text: string]
-  runAgain: []
+  /** Run again; a reloaded row names its message so its own request is repeated. */
+  runAgain: [messageId?: number]
+  /** Try the same research again, from the row that reported it unavailable. */
+  retryResearch: [messageId: number]
+  /** Open the Keys tab on the model row. */
+  openKeys: []
   /** Poll the request again after the reconnect attempts ran out. */
   retryPoll: []
   /** Ask for the page of messages before the oldest row on screen. */
@@ -101,6 +107,40 @@ const RESEARCH_STOP_REASONS: Record<string, string> = {
 
 function researchStopReason(reason: string): string | null {
   return RESEARCH_STOP_REASONS[reason] ?? null
+}
+
+/** A reloaded cancelled row, with the research copy when its request was research. */
+function persistedCancelled(message: MessageVm): CancelledVm {
+  const request = message.researchRequest
+  if (request === undefined) {
+    return PERSISTED_CANCELLED
+  }
+  return {
+    ...PERSISTED_CANCELLED,
+    research: { saved: !request.retrieves, lang: request.ref.lang ?? 'en' },
+  }
+}
+
+/**
+ * The scope a sent research message's chip shows: what its request did. A plain
+ * Ask or deep dive has no request, so it keeps the plain reference chip.
+ */
+function sentChipScope(
+  request: ResearchRequestVm | undefined,
+): 'research' | 'more' | 'record' | undefined {
+  if (request === undefined) {
+    return undefined
+  }
+  if (request.kind === 'research') {
+    return 'research'
+  }
+  if (request.kind === 'read_more' || (request.kind === 'continuation' && request.retrieves)) {
+    return 'more'
+  }
+  if (request.kind === 'reanswer' || request.kind === 'saved_question' || request.kind === 'continuation') {
+    return 'record'
+  }
+  return undefined
 }
 
 const PERSISTED_CANCELLED: CancelledVm = {
@@ -445,6 +485,7 @@ defineExpose({ gotoRef })
             v-if="message.ref"
             :ref-vm="message.ref"
             od-id="message-ref-chip"
+            :scope="sentChipScope(message.researchRequest)"
           />
           <div class="bubble">{{ message.text }}</div>
           <div v-if="message.chips" class="req-meta" data-od-id="user-message-meta">
@@ -565,13 +606,21 @@ defineExpose({ gotoRef })
           />
           <CancelledReply
             v-else-if="message.kind === 'cancelled'"
-            :cancelled="PERSISTED_CANCELLED"
-            @run-again="emit('runAgain')"
+            :cancelled="persistedCancelled(message)"
+            @run-again="emit('runAgain', message.id)"
           />
           <FailedReply
             v-else-if="message.kind === 'failed' && message.alert"
             :state="message.alert"
-            @run-again="emit('runAgain')"
+            @run-again="emit('runAgain', message.id)"
+          />
+          <ResearchUnavailable
+            v-else-if="message.unavailable"
+            :reason="message.unavailable"
+            :text="message.text"
+            :lang="message.researchRequest?.ref.lang ?? 'en'"
+            @retry="emit('retryResearch', message.id)"
+            @open-keys="emit('openKeys')"
           />
           <template v-else>
             <MarkdownReply :text="message.text" />

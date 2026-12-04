@@ -105,6 +105,7 @@ class ResearchRequestOut(BaseModel):
     language: str | None = None
     continues_message_id: int | None = None
     record_request_id: str | None = None
+    continuation_of: str | None = None
 
 
 class ResearchClarificationOut(BaseModel):

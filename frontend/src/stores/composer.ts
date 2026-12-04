@@ -27,7 +27,7 @@ import {
   type ComposerVm,
   type SourceOption,
 } from '@/vm/composer'
-import type { SentSourcesInput } from '@/vm/session'
+import type { ResearchRequestVm, SentSourcesInput } from '@/vm/session'
 import type { DraftScope, RefVm } from '@/vm/types'
 
 /** One `GET /sources` payload: the visible catalog and the names it hides. */
@@ -52,7 +52,14 @@ export interface ComposerDeps {
   patchPrefs(sessionId: string, body: SessionPatch): Promise<SessionOut>
   applySession(next: SessionOut): void
   runAgain(): void
-  markUserSent(text: string, sources: SentSourcesInput, ref?: RefVm | null): void
+  /** The research request Run again repeats: a row's own, or the live outcome's. */
+  recovery(messageId?: number): ResearchRequestVm | null
+  markUserSent(
+    text: string,
+    sources: SentSourcesInput,
+    ref?: RefVm | null,
+    research?: ResearchRequestVm,
+  ): void
   newId(): string
 }
 
@@ -66,6 +73,36 @@ function randomId(): string {
     return source.randomUUID()
   }
   return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** What a sent research or saved-question message asked, for its row and recovery. */
+function researchIdentity(
+  scope: DraftScope,
+  ref: RefVm,
+  question: string,
+  savedRecord: string | null,
+): ResearchRequestVm | undefined {
+  if (scope === 'research') {
+    return {
+      kind: 'research',
+      ref,
+      question,
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    }
+  }
+  if (scope === 'record' && savedRecord !== null) {
+    return {
+      kind: 'saved_question',
+      ref,
+      question,
+      retrieves: false,
+      recordRequestId: savedRecord,
+      continuationOf: null,
+    }
+  }
+  return undefined
 }
 
 /** Production dependencies wired to the generated client and the app stores. */
@@ -119,8 +156,9 @@ export function defaultComposerDeps(): ComposerDeps {
     runAgain: () => {
       thread.runAgain()
     },
-    markUserSent: (text, sources, ref) => {
-      thread.markUserSent(text, sources, ref)
+    recovery: (messageId) => thread.recovery(messageId),
+    markUserSent: (text, sources, ref, research) => {
+      thread.markUserSent(text, sources, ref, research)
     },
     newId: randomId,
   }
@@ -389,7 +427,8 @@ export function createComposerController(deps: ComposerDeps) {
         // The resolved request reports the global counts once the run starts.
         perSource: null,
       },
-      scope === 'record' ? undefined : (ref ?? undefined),
+      ref ?? undefined,
+      ref === null ? undefined : researchIdentity(scope, ref, content, savedRecord),
     )
     void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
     return true
@@ -483,9 +522,12 @@ export function createComposerController(deps: ComposerDeps) {
     focusToken.value += 1
   }
 
-  /** Continue one saved investigation now, without changing the staged draft. */
   /** One continuation of a saved investigation: `Refresh` retrieves, `Continue` only re-answers. */
-  function continuation(recordRequestId: string, content: 'Refresh' | 'Continue'): boolean {
+  function continuation(
+    recordRequestId: string,
+    content: 'Refresh' | 'Continue',
+    ref?: RefVm,
+  ): boolean {
     if (active.value) {
       sendBlocked.value = true
       return false
@@ -502,22 +544,85 @@ export function createComposerController(deps: ComposerDeps) {
       juya_item_mode: 'stories',
       research_continuation_of: recordRequestId,
     }
-    deps.markUserSent(content, {
-      names: [...selected.value],
-      perSource: null,
-    })
+    // The row reads as the action it is, in the entry's language.
+    const label = t(ref?.lang ?? 'en', content === 'Refresh' ? 'readMoreAction' : 'reanswerAction')
+    deps.markUserSent(
+      label,
+      {
+        names: [...selected.value],
+        perSource: null,
+      },
+      ref,
+      ref === undefined
+        ? undefined
+        : {
+            kind: content === 'Refresh' ? 'read_more' : 'reanswer',
+            ref,
+            question: label,
+            retrieves: content === 'Refresh',
+            recordRequestId: null,
+            continuationOf: recordRequestId,
+          },
+    )
+    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    return true
+  }
+
+  /**
+   * Try again on an unavailable reply: resend the research it reported. The draft
+   * and the staged scope stay as they are, and a busy thread refuses it.
+   */
+  function retryResearch(messageId: number): boolean {
+    const request = deps.recovery(messageId)
+    if (request === null) {
+      return false
+    }
+    if (request.kind === 'read_more' && request.continuationOf !== null) {
+      return readMore(request.continuationOf, request.ref)
+    }
+    if (request.kind === 'reanswer' && request.continuationOf !== null) {
+      return reanswer(request.continuationOf, request.ref)
+    }
+    if (active.value) {
+      sendBlocked.value = true
+      return false
+    }
+    const sessionId = deps.session()?.id
+    if (sessionId === undefined) {
+      return false
+    }
+    errors.value = {}
+    sendBlocked.value = false
+    const body: PostMessageBody = {
+      content: request.question,
+      client_request_id: deps.newId(),
+      juya_item_mode: 'stories',
+    }
+    if (request.kind === 'continuation' && request.continuationOf !== null) {
+      body.research_continuation_of = request.continuationOf
+    } else if (request.kind === 'research') {
+      body.research_target = followupTargetPayload(request.ref)
+    } else {
+      return false
+    }
+    deps.markUserSent(
+      request.question,
+      { names: [...selected.value], perSource: null },
+      request.ref,
+      request,
+    )
     void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
     return true
   }
 
   /** Read more sources: a new run with up to 6 more reads. */
-  function readMore(recordRequestId: string): boolean {
-    return continuation(recordRequestId, 'Refresh')
+  function readMore(recordRequestId: string, ref?: RefVm): boolean {
+    return continuation(recordRequestId, 'Refresh', ref)
   }
 
   /** Re-answer from saved evidence: nothing is fetched. */
-  function reanswer(recordRequestId: string): boolean {
-    return continuation(recordRequestId, 'Continue')
+  function reanswer(recordRequestId: string, ref?: RefVm): boolean {
+    return continuation(recordRequestId, 'Continue', ref)
   }
 
   /** Stage a question about one saved record, replacing any staged entry. */
@@ -555,9 +660,26 @@ export function createComposerController(deps: ComposerDeps) {
     focusToken.value += 1
   }
 
-  /** “Run again” refills from the last user message; it never resends. */
-  function runAgain(): void {
-    deps.runAgain()
+  /**
+   * “Run again” on a research message restores its question and scope without
+   * sending, except a read-more or re-answer, which repeats its action once. Any
+   * other message refills from the last user message and never resends.
+   */
+  function runAgain(messageId?: number): void {
+    const request = deps.recovery(messageId)
+    if (request === null) {
+      deps.runAgain()
+    } else if (request.kind === 'read_more' && request.continuationOf !== null) {
+      readMore(request.continuationOf, request.ref)
+    } else if (request.kind === 'reanswer' && request.continuationOf !== null) {
+      reanswer(request.continuationOf, request.ref)
+    } else if (request.kind === 'saved_question' && request.recordRequestId !== null) {
+      deps.draft.value = request.question
+      askRecord(request.recordRequestId, request.ref)
+    } else {
+      deps.draft.value = request.question
+      research(request.ref)
+    }
     focusToken.value += 1
   }
 
@@ -595,6 +717,7 @@ export function createComposerController(deps: ComposerDeps) {
     askRecord,
     readMore,
     reanswer,
+    retryResearch,
     removeRef,
     cancel,
     setText,

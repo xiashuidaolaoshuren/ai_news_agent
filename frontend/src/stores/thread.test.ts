@@ -363,6 +363,35 @@ describe('thread store pending user message', () => {
     expect(store.controller.visibleMessages.value).toEqual([])
   })
 
+  it('gives a research send its request and no source chips on the pending row', async () => {
+    const hold = deferred()
+    const store = makeStore({
+      loadMessages: async () => [],
+      post: async () =>
+        (async function* generate() {
+          yield started
+          await hold.promise
+        })(),
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    const research = {
+      kind: 'research' as const,
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    }
+
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, research)
+
+    const pending = store.controller.visibleMessages.value[0]
+    expect(pending?.researchRequest).toEqual(research)
+    expect(pending?.chips).toBeUndefined()
+    hold.resolve()
+  })
+
   it('drops the pending message when another conversation is opened', async () => {
     const store = makeStore({ loadMessages: async () => [] })
     await store.controller.openSession(sessionOut())
@@ -818,6 +847,41 @@ describe('thread store live run clocks', () => {  it('stamps the run start and e
     })
     expect(store.controller.run.value).toBeNull()
     expect(store.controller.alert.value).toBeNull()
+  })
+
+  it('says no research record was saved when a live research run is cancelled', async () => {
+    const store = makeStore({
+      loadMessages: async () => [],
+      post: async () =>
+        (async function* generate() {
+          yield started
+          yield {
+            event: 'error',
+            data: {
+              request_id: 'r1',
+              code: 'cancelled',
+              message: 'The request was cancelled.',
+              correlation_id: 'c1',
+            },
+          } satisfies SseEvent
+        })(),
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, {
+      kind: 'research',
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    })
+
+    await store.lifecycle.send('s1', { content: 'Can it run?' })
+
+    expect(store.controller.cancelled.value).toMatchObject({
+      research: { saved: false, lang: 'en' },
+    })
   })
 
   it('surfaces a failed run as the safe alert with Run again', async () => {
@@ -1370,6 +1434,83 @@ describe('thread store older messages', () => {
     await loading
 
     expect(store.controller.messages.value).toEqual([])
+  })
+})
+
+describe('thread store recovery', () => {
+  const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+  const research = {
+    kind: 'research' as const,
+    ref,
+    question: 'Can it run?',
+    retrieves: true,
+    recordRequestId: 'req-research',
+    continuationOf: null,
+  }
+
+  function researchRow(id: number, kind: 'research' | 'read_more', content: string) {
+    return message({
+      id,
+      sequence: id,
+      role: 'user',
+      content,
+      research_request: {
+        kind,
+        target: { digest_id: 15, display_rank: 3 },
+        question: 'Can it run?',
+        retrieves: true,
+        language: 'en',
+        continues_message_id: null,
+        record_request_id: 'req-research',
+      },
+    })
+  }
+
+  it('recovers the request of a reloaded session from its last user message', async () => {
+    const store = makeStore({
+      loadMessages: async () => [message({ id: 1, sequence: 1, role: 'user', content: 'Hi' }), researchRow(2, 'research', 'Can it run?')],
+    })
+    await store.controller.openSession(sessionOut())
+    await waitFor(() => store.controller.messages.value.length > 0)
+
+    expect(store.controller.recovery()).toEqual(research)
+  })
+
+  it('recovers a request just sent in this page before its row is loaded', async () => {
+    const store = makeStore({ loadMessages: async () => [] })
+    await store.controller.openSession(sessionOut())
+
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, research)
+    expect(store.controller.recovery()).toEqual(research)
+
+    store.controller.markUserSent('Hello', SENT_SOURCES)
+    expect(store.controller.recovery()).toBeNull()
+  })
+
+  it('recovers a persisted row by its message id', async () => {
+    const store = makeStore({
+      loadMessages: async () => [researchRow(4, 'research', 'Can it run?')],
+    })
+    await store.controller.openSession(sessionOut())
+    await waitFor(() => store.controller.messages.value.length > 0)
+
+    expect(store.controller.recovery(4)).toEqual(research)
+    expect(store.controller.recovery(99)).toBeNull()
+  })
+
+  it('refills the draft from the last question, never from a read-more label', async () => {
+    const store = makeStore({
+      loadMessages: async () => [
+        message({ id: 1, sequence: 1, role: 'user', content: 'Hello' }),
+        researchRow(2, 'read_more', 'Refresh'),
+      ],
+    })
+    await store.controller.openSession(sessionOut())
+    await waitFor(() => store.controller.messages.value.length > 0)
+
+    store.controller.runAgain()
+
+    expect(store.controller.draft.value).toBe('Hello')
   })
 })
 

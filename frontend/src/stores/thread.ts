@@ -23,6 +23,7 @@ import {
   toSentSourcesVm,
   type MessageVm,
   type RequestStateVm,
+  type ResearchRequestVm,
   type SentSourcesInput,
   type SentSourcesVm,
 } from '@/vm/session'
@@ -154,8 +155,15 @@ export function createThreadController(deps: ThreadDeps) {
     text: string
     chips: SentSourcesVm | null
     ref?: RefVm | null
+    researchRequest?: ResearchRequestVm
   } | null>(null)
   const freshIds = ref<number[]>([])
+  /**
+   * The research request this page last sent: undefined until a send happens in
+   * this conversation, null when that send was not research. It names a live
+   * outcome whose row is not loaded yet.
+   */
+  const sentResearch = ref<ResearchRequestVm | null | undefined>(undefined)
   const rawSnapshot = shallowRef<RequestSnapshot>(deps.lifecycle.state)
   const progressTimes = ref<string[]>([])
   const startedAt = ref<string | null>(null)
@@ -388,7 +396,18 @@ export function createThreadController(deps: ThreadDeps) {
   }
 
   const run = computed<RunVm | null>(() => toRunVm(runInput()))
-  const cancelled = computed<CancelledVm | null>(() => toCancelledVm(runInput()))
+  /** A cancelled research run says what it left unchanged, from the request it belongs to. */
+  const cancelled = computed<CancelledVm | null>(() => {
+    const view = toCancelledVm(runInput())
+    const origin = view === null ? null : liveOrigin()
+    if (view === null || origin === null) {
+      return view
+    }
+    return {
+      ...view,
+      research: { saved: !origin.retrieves, lang: origin.ref.lang ?? 'en' },
+    }
+  })
 
   /** A run owns the conversation while its stream is open or being polled. */
   const runActive = computed(() => {
@@ -418,6 +437,9 @@ export function createThreadController(deps: ThreadDeps) {
               ...(pendingUser.value.ref !== undefined && pendingUser.value.ref !== null
                 ? { ref: pendingUser.value.ref }
                 : {}),
+              ...(pendingUser.value.researchRequest === undefined
+                ? {}
+                : { researchRequest: pendingUser.value.researchRequest }),
               warnings: [],
             },
           ]
@@ -599,6 +621,7 @@ export function createThreadController(deps: ThreadDeps) {
     loadError.value = null
     draft.value = ''
     pendingUser.value = null
+    sentResearch.value = undefined
     freshIds.value = []
     nextCursor.value = null
     // A digest that was streaming in the conversation being left behind belongs to
@@ -649,8 +672,47 @@ export function createThreadController(deps: ThreadDeps) {
 
   /** "Run again" refills the composer; it never resends by itself. */
   function runAgain(): void {
-    const last = [...messages.value].reverse().find((message) => message.kind === 'user')
+    // A read-more or re-answer row reads as its action, so its label stays out of the draft.
+    const last = [...messages.value]
+      .reverse()
+      .find(
+        (message) =>
+          message.kind === 'user' &&
+          message.researchRequest?.kind !== 'read_more' &&
+          message.researchRequest?.kind !== 'reanswer',
+      )
     draft.value = last?.text ?? ''
+  }
+
+  /**
+   * The research request a live outcome belongs to: the sent row once it is loaded,
+   * else what this page sent, else the last user row after a reload.
+   */
+  function liveOrigin(): ResearchRequestVm | null {
+    const userMessageId = snapshot.value.userMessageId
+    if (userMessageId !== null) {
+      const row = messages.value.find((message) => message.id === userMessageId)
+      if (row !== undefined) {
+        return row.researchRequest ?? null
+      }
+    }
+    if (sentResearch.value !== undefined) {
+      return sentResearch.value
+    }
+    const last = [...messages.value].reverse().find((message) => message.kind === 'user')
+    return last?.researchRequest ?? null
+  }
+
+  /**
+   * The research request Run again or Try again repeats. With a message id it is that
+   * row's request; without one it is the request of the live outcome. Null when the
+   * request was not research.
+   */
+  function recovery(messageId?: number): ResearchRequestVm | null {
+    if (messageId !== undefined) {
+      return messages.value.find((message) => message.id === messageId)?.researchRequest ?? null
+    }
+    return liveOrigin()
   }
 
   /**
@@ -699,11 +761,19 @@ export function createThreadController(deps: ThreadDeps) {
     await loadMessages(sessionId)
   }
 
-  function markUserSent(text: string, sources: SentSourcesInput, ref?: RefVm | null): void {
+  function markUserSent(
+    text: string,
+    sources: SentSourcesInput,
+    ref?: RefVm | null,
+    research?: ResearchRequestVm,
+  ): void {
+    sentResearch.value = research ?? null
+    // A research request reads no connector, so its row carries no source chips.
     pendingUser.value = {
       text,
-      chips: toSentSourcesVm(sources),
+      chips: research === undefined ? toSentSourcesVm(sources) : null,
       ...(ref !== undefined ? { ref } : {}),
+      ...(research === undefined ? {} : { researchRequest: research }),
     }
   }
 
@@ -731,6 +801,7 @@ export function createThreadController(deps: ThreadDeps) {
     retryLoad,
     syncSession,
     runAgain,
+    recovery,
     retryPoll,
     markUserSent,
     confirmJuya,

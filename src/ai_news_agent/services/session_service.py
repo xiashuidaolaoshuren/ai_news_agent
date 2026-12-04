@@ -171,9 +171,11 @@ def _research_request_of(
     continuation_of = research.get("continuation_of")
     kind = "research"
     continues_message_id = None
+    continued_request_id = None
     if isinstance(continuation_of, str) and continuation_of:
         kind = continuation_kind(submission(request.user_message_id))
         continues_message_id = assistant_message_of(continuation_of)
+        continued_request_id = continuation_of
     return {
         "kind": kind,
         "target": resolved,
@@ -182,6 +184,7 @@ def _research_request_of(
         "language": language(resolved),
         "continues_message_id": continues_message_id,
         "record_request_id": request.id,
+        "continuation_of": continued_request_id,
     }
 
 

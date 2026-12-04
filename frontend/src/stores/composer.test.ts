@@ -6,7 +6,7 @@ import type { RequestLifecycle, RequestSnapshot } from '@/api/lifecycle'
 import { SseHttpError } from '@/api/sse'
 import { createComposerController, type ComposerDeps } from '@/stores/composer'
 import { PREFS_FAILED, TEXT_REQUIRED, parseSources } from '@/vm/composer'
-import type { SentSourcesInput } from '@/vm/session'
+import type { ResearchRequestVm, SentSourcesInput } from '@/vm/session'
 import type { RefVm } from '@/vm/types'
 
 const CATALOG = parseSources({
@@ -63,7 +63,7 @@ interface Harness {
   applied: SessionOut[]
   cancelCount: { value: number }
   patchError: { value: string | null }
-  marked: { text: string; sources: SentSourcesInput; ref?: RefVm | null }[]
+  marked: { text: string; sources: SentSourcesInput; ref?: RefVm | null; research?: ResearchRequestVm }[]
 }
 
 /** Composer controller wired to spies, so no HTTP layer is involved. */
@@ -124,8 +124,14 @@ function makeComposer(overrides: Partial<ComposerDeps> = {}): Harness {
       applied.push(next)
     },
     runAgain: () => {},
-    markUserSent: (text, sources, ref) => {
-      marked.push(ref === undefined ? { text, sources } : { text, sources, ref })
+    recovery: () => null,
+    markUserSent: (text, sources, ref, research) => {
+      marked.push({
+        text,
+        sources,
+        ...(ref === undefined ? {} : { ref }),
+        ...(research === undefined ? {} : { research }),
+      })
     },
     newId: () => {
       ids += 1
@@ -630,6 +636,131 @@ describe('composer prefill', () => {
     expect(draft.value).toBe('scratch')
     expect(controller.vm.value.scope).toBe('research')
     expect(controller.vm.value.ref?.digestId).toBe(15)
+  })
+
+  it('marks a research send with its research identity', async () => {
+    const { controller, draft, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    controller.research(ref)
+    draft.value = 'Can it run on 8 GB?'
+
+    controller.send()
+
+    expect(marked.at(-1)?.research).toEqual({
+      kind: 'research',
+      ref,
+      question: 'Can it run on 8 GB?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    })
+  })
+
+  it('marks a read-more continuation with its label, entry and the record it continues', async () => {
+    const { controller, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+
+    expect(controller.readMore('req-research', ref)).toBe(true)
+
+    expect(marked.at(-1)).toMatchObject({
+      text: 'Read more sources',
+      research: {
+        kind: 'read_more',
+        ref,
+        retrieves: true,
+        continuationOf: 'req-research',
+      },
+    })
+  })
+
+  it('restores a cancelled research request as its question and chip, without sending', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'research',
+        ref,
+        question: 'Can it run on 8 GB?',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: null,
+      }),
+    })
+    draft.value = 'scratch'
+
+    controller.runAgain()
+
+    expect(draft.value).toBe('Can it run on 8 GB?')
+    expect(controller.vm.value.scope).toBe('research')
+    expect(controller.vm.value.ref).toEqual(ref)
+    expect(sends).toEqual([])
+  })
+
+  it('restores a saved question with its saved scope', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'saved_question',
+        ref,
+        question: 'Why?',
+        retrieves: false,
+        recordRequestId: 'req-research',
+        continuationOf: null,
+      }),
+    })
+
+    controller.runAgain()
+
+    expect(draft.value).toBe('Why?')
+    expect(controller.vm.value.scope).toBe('record')
+    expect(sends).toEqual([])
+  })
+
+  it('resends the research an unavailable reply reported, leaving the draft and scope alone', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'research',
+        ref,
+        question: 'Can it run on 8 GB?',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: null,
+      }),
+    })
+    draft.value = 'scratch'
+
+    expect(controller.retryResearch(9)).toBe(true)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body).toMatchObject({
+      content: 'Can it run on 8 GB?',
+      research_target: { digest_id: 15, display_rank: 3 },
+    })
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('none')
+  })
+
+  it('repeats a failed read-more once and leaves the draft alone', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'read_more',
+        ref,
+        question: 'Read more sources',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: 'req-research',
+      }),
+    })
+    draft.value = 'scratch'
+
+    controller.runAgain()
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body.research_continuation_of).toBe('req-research')
+    expect(sends[0]?.body.content).toBe('Refresh')
+    expect(draft.value).toBe('scratch')
   })
 
   it('re-answers from saved evidence with Continue, which fetches nothing', async () => {

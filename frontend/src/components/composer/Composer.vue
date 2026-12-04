@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 
 import AppIcon from '@/components/ui/AppIcon.vue'
 import RefChip from '@/components/thread/RefChip.vue'
@@ -21,11 +21,47 @@ const emit = defineEmits<{
 
 const dock = useTemplateRef<HTMLElement>('dock')
 const input = useTemplateRef<HTMLTextAreaElement>('input')
+const bar = useTemplateRef<HTMLElement>('bar')
 
 const hasErrors = computed(() => Object.keys(props.vm.errors).length > 0)
 
 /** Research and saved scopes read no connector, so their sources are off. */
 const scoped = computed(() => props.vm.scope === 'research' || props.vm.scope === 'record')
+
+/**
+ * Entering a scope adds the scoped chip and helper, which can push the bar's
+ * sources onto a taller row. The bar keeps its pre-scope height while it is
+ * measured; if the scoped content still overflows that height, `tight` hides
+ * the gear and squares the chips so the bar stays put.
+ */
+const tight = ref(false)
+const holdHeight = ref<number | null>(null)
+const barStyle = computed(() =>
+  holdHeight.value === null ? undefined : { minHeight: `${holdHeight.value}px` },
+)
+
+watch(scoped, async (isScoped) => {
+  const element = bar.value
+  if (element === null) {
+    return
+  }
+  if (!isScoped) {
+    tight.value = false
+    holdHeight.value = null
+    return
+  }
+  // `flush: 'pre'` runs before the DOM patch, so this is the pre-scope height.
+  const before = element.offsetHeight
+  holdHeight.value = before
+  tight.value = false
+  await nextTick()
+  tight.value = element.offsetHeight > before
+})
+
+/** A resize can reflow the sources, so the held height is released to be measured again. */
+function onResize(): void {
+  holdHeight.value = null
+}
 
 /** The chrome follows the staged entry's language; a plain Ask stays English. */
 const scopeLang = computed(() => props.vm.ref?.lang ?? 'en')
@@ -114,6 +150,7 @@ function syncDock(): void {
 
 onMounted(() => {
   syncDock()
+  window.addEventListener('resize', onResize)
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(syncDock)
     if (dock.value !== null) {
@@ -127,6 +164,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', onResize)
   observer?.disconnect()
   observer = null
 })
@@ -236,7 +274,7 @@ defineExpose({
         @keydown="onKeydown"
       />
 
-      <div class="c-bar">
+      <div ref="bar" class="c-bar" :class="{ scoped, tight }" :style="barStyle">
         <fieldset
           class="sources"
           :aria-invalid="props.vm.errors.sources !== undefined"

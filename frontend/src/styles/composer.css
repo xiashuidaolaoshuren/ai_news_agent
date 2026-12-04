@@ -62,6 +62,15 @@
   align-content: end;
 }
 
+/* The bar outgrew its row when scoped: drop the gear and square the chips. */
+.c-bar.tight .src-gear {
+  display: none;
+}
+
+.c-bar.tight .src-item .src-chk span {
+  border-radius: 6px;
+}
+
 .c-notice {
   display: flex;
   align-items: center;
