@@ -1,7 +1,8 @@
 import type { LifecycleState } from '@/api/lifecycle'
 import type { UiLang } from '@/i18n/labels'
 import { sourceLabel } from '@/vm/digest'
-import type { EntryKind } from '@/vm/types'
+import type { ResearchRequestVm } from '@/vm/session'
+import type { EntryKind, RefVm } from '@/vm/types'
 
 /** Step marker for one source in the run card's list and segmented bar. */
 export type StepStatus = 'queued' | 'run' | 'done' | 'warn'
@@ -39,12 +40,19 @@ export interface RunVmInput {
   reconnectLeaving: boolean
   /** The stream ended but the reply's paced reveal is still catching up. */
   holding: boolean
+  /** What the backend interpreted this request as, once `started` has arrived. */
+  intent?: string | null
+  /** The research request this run belongs to, when the thread knows it. */
+  researchRequest?: ResearchRequestVm | null
+  /** When the request started, in epoch milliseconds, when that is known. */
+  startedAtMs?: number | null
 }
 
 export interface ReconnectVm {
   droppedAt: string | null
   attempt: number
-  max: number
+  /** The normal attempt cap, or null once research polling goes past it. */
+  max: number | null
   nextSeconds: number | null
   ok: boolean
 }
@@ -65,8 +73,16 @@ export interface CancelledResearchVm {
   lang: UiLang
 }
 
+/** The research card: the entry, whether anything is fetched, and the start time. */
+export interface ResearchRunVm {
+  ref: RefVm | null
+  retrieves: boolean
+  lang: UiLang
+  startedAtMs: number | null
+}
+
 export interface RunVm {
-  mode: 'digest' | 'followup'
+  mode: 'digest' | 'followup' | 'research'
   phase: 'fetching' | 'writing'
   headline: string
   steps: RunStepVm[]
@@ -81,6 +97,8 @@ export interface RunVm {
   reconnect: ReconnectVm | null
   /** The reconnected banner is on its way out; it collapses as it goes. */
   reconnectLeaving: boolean
+  /** Set on a research or saved-evidence run; null otherwise. */
+  research: ResearchRunVm | null
 }
 
 const KINDS: Record<string, EntryKind> = {
@@ -152,6 +170,12 @@ function buildSteps(input: RunVmInput): RunStepVm[] {
 
 const MAX_ATTEMPTS = 5
 
+/** `m:ss` elapsed time for the research card's timer. */
+export function elapsedLabel(startedAtMs: number, nowMs: number): string {
+  const seconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
 /** Digest mode when connector progress arrived, text mode when only reply text did. */
 function runMode(input: RunVmInput, structured: boolean): 'digest' | 'followup' {
   return !structured && input.text !== '' ? 'followup' : 'digest'
@@ -161,6 +185,10 @@ function runMode(input: RunVmInput, structured: boolean): 'digest' | 'followup' 
 export function toCancelledVm(input: RunVmInput): CancelledVm | null {
   if (input.state !== 'cancelled') {
     return null
+  }
+  if (isResearchIntent(input.intent)) {
+    // Research reports no source counts; its copy comes from the run's request.
+    return { mode: 'text', at: input.endedAt, done: null, total: null }
   }
   const structured = input.progress.some((event) => event.source !== null)
   const mode = runMode(input, structured)
@@ -181,7 +209,11 @@ function reconnectVm(input: RunVmInput): ReconnectVm | null {
     return {
       droppedAt: input.droppedAt,
       attempt: input.attempt,
-      max: MAX_ATTEMPTS,
+      // Research keeps polling past the normal attempts, so it shows no cap then.
+      max:
+        isResearchIntent(input.intent) && input.attempt > MAX_ATTEMPTS
+          ? null
+          : MAX_ATTEMPTS,
       nextSeconds: input.nextDelayMs === null ? null : Math.round(input.nextDelayMs / 1000),
       ok: false,
     }
@@ -206,7 +238,53 @@ function showsCard(input: RunVmInput): boolean {
   return input.state === 'streaming' && (input.progress.length > 0 || input.text !== '')
 }
 
+/** True for the two intents that stream a research answer rather than a digest. */
+function isResearchIntent(intent: string | null | undefined): boolean {
+  return intent === 'research' || intent === 'research_followup'
+}
+
+/** The research card's data, or null when this run is not research. */
+function researchRun(input: RunVmInput): ResearchRunVm | null {
+  if (!isResearchIntent(input.intent)) {
+    return null
+  }
+  const request = input.researchRequest ?? null
+  const ref = request?.ref ?? null
+  return {
+    ref,
+    // Without the request yet, the intent alone says whether anything is fetched.
+    retrieves: request?.retrieves ?? input.intent === 'research',
+    lang: ref?.lang ?? 'en',
+    startedAtMs: input.startedAtMs ?? null,
+  }
+}
+
 export function toRunVm(input: RunVmInput): RunVm | null {
+  const research = researchRun(input)
+  if (research !== null) {
+    // The reply's own deltas never stand in for the card; it ends when the
+    // reply row is loaded (holding cleared) or the run fails or is cancelled.
+    const active = input.state === 'streaming' || input.state === 'reconnecting'
+    if (!active && !input.holding) {
+      return null
+    }
+    return {
+      mode: 'research',
+      phase: 'fetching',
+      headline: '',
+      steps: [],
+      finished: 0,
+      total: 0,
+      startedAt: input.startedAt,
+      structured: false,
+      fallbackStage: null,
+      streamText: '',
+      ended: !active,
+      reconnect: reconnectVm(input),
+      reconnectLeaving: input.reconnectLeaving,
+      research,
+    }
+  }
   const steps = buildSteps(input)
   const finished = steps.filter((step) => step.status === 'done' || step.status === 'warn').length
   const fallback = [...input.progress].reverse().find((event) => event.source === null)
@@ -220,7 +298,7 @@ export function toRunVm(input: RunVmInput): RunVm | null {
     mode,
     phase,
     headline:
-      phase === 'writing' ? 'Writing digest' : `Researching · ${finished} of ${steps.length} sources`,
+      phase === 'writing' ? 'Writing digest' : `Collecting · ${finished} of ${steps.length} sources`,
     steps,
     finished,
     total: steps.length,
@@ -231,5 +309,6 @@ export function toRunVm(input: RunVmInput): RunVm | null {
     ended: input.state !== 'streaming' && input.state !== 'reconnecting',
     reconnect: reconnectVm(input),
     reconnectLeaving: input.reconnectLeaving,
+    research: null,
   }
 }

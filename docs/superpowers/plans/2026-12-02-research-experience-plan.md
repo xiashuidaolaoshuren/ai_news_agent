@@ -51,6 +51,7 @@ Out of scope: per-source progress during a run, new stop reasons or budgets, a s
 | `frontend/src/components/research/ResearchReply.vue`, `ResearchSources.vue`, `ResearchRunCard.vue`, `ResearchClarify.vue`, `ResearchOffer.vue` | create | One research surface each | props and emits | provisional split |
 | `frontend/src/components/thread/Thread.vue` | modify | Choose the research component; drop the old footer block | emits | verified |
 | `frontend/src/i18n/labels.ts` | modify | English and Simplified Chinese research chrome | `t(lang, key)` | verified |
+| `frontend/src/api/lifecycle.ts`, `components/thread/ReconnectBanner.vue` | modify | Research runs poll while active; banner without an attempt cap | `RequestLifecycle.resume` | verified |
 
 ### Blast radius
 
@@ -164,7 +165,7 @@ IDs continue after the research plan's R9.
 
 #### R14 — Research running card
 
-- [ ] **Do:** Show that research or a saved-evidence answer is in progress, without inventing progress.
+- [x] **Do:** Show that research or a saved-evidence answer is in progress, without inventing progress.
 - **Consumes:** `started.intent`; R11 `research_request` for reopened sessions; R12 ref.
 - **Produces:** a research mode in `RunVm`.
 - **Acceptance:**
@@ -172,13 +173,14 @@ IDs continue after the research plan's R9.
   - The elapsed time is outside the polite live region. Reduced motion shows no moving indicator. Only the composer has Cancel.
   - Research reply deltas are not typed out in the card; the structured reply replaces it on settle.
   - Reconnect and reopening a session with an active research request show the same card. Elapsed time comes from the request start when known, otherwise it is omitted.
+  - Research and saved-evidence runs keep polling while the server reports them active, up to about 3 minutes; other runs are unchanged.
   - A research clarification (`intent="clarify"`) and digest or follow-up runs behave as before.
   - The digest card headline reads "Collecting · n of m sources".
 - **Blocked by:** R11, R12
-- **Plan mode:** medium (unknown: source of the intent and start time when reopening an active request)
+- **Plan mode:** resolved (reopen intent and start time come from the last user row's `research_request` and `created_at`)
 - **TDD suitable:** partial
-- **TDD suitable reason:** run-state selection is test-first; motion and layout are visual
-- **Verification:** `cd frontend && npx vitest run src/vm/run.test.ts src/stores/thread.test.ts`
+- **TDD suitable reason:** run-state selection, polling, and card semantics are test-first; motion and layout are visual
+- **Verification:** `cd frontend && npx vitest run src/vm/run.test.ts src/stores/thread.test.ts src/api/lifecycle.test.ts src/components`
 
 #### R15 — Structured research reply
 
@@ -236,3 +238,5 @@ R10 → R11 → R12 → then R13, R14, R15, R16 in any order → Slice 1 exit ch
 | 2026-12-03 | R12: also updates vm/session.ts, the Thread.vue footer and App.vue for the two actions and the saved-question entry ref; scoped sends skip the sources check | equivalent |
 | 2026-12-03 | R13: research_request gains continuation_of so a failed read-more or re-answer can be repeated; adds ResearchUnavailable.vue; also touches composer, App.vue, RefChip, labels and CancelledReply | material (agreed) |
 | 2026-12-03 | R13 ticked: live browser check passed except the tokenizer alert (component tests only) and the failed and interrupted states (not run live) | equivalent |
+| 2026-12-03 | R14: research runs keep polling while active (about 3 minutes); also touches api/lifecycle.ts and ReconnectBanner | material (agreed) |
+| 2026-12-03 | R14 ticked: live check passed for the live card, reload mid-run (card past 31 s, elapsed from the request row), cancelled research, digest headline, and 390 px dark; the saved-evidence card copy is covered by component tests only | equivalent |

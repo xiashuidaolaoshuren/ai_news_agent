@@ -633,3 +633,80 @@ describe('createRequestLifecycle blocked sends', () => {
     await second
   })
 })
+
+describe('lifecycle resume intent', () => {
+  it('keeps the intent the caller opened the request for', async () => {
+    const lifecycle = makeLifecycle({
+      getRequest: async () => requestOut({ status: 'succeeded' }),
+    })
+
+    await lifecycle.resume('s1', 'r1', 'research')
+
+    expect(lifecycle.state.intent).toBe('research')
+    expect(lifecycle.state.state).toBe('succeeded')
+  })
+
+  it('has no intent for a resume that names none', async () => {
+    const lifecycle = makeLifecycle({
+      getRequest: async () => requestOut({ status: 'succeeded' }),
+    })
+
+    await lifecycle.resume('s1', 'r1')
+
+    expect(lifecycle.state.intent).toBeNull()
+  })
+})
+
+describe('lifecycle research polling', () => {
+  it('keeps polling past the reconnect attempts while a research run is still active', async () => {
+    let polls = 0
+    const lifecycle = makeLifecycle({
+      getRequest: async () => {
+        polls += 1
+        return requestOut({ status: 'active' })
+      },
+      backoffMs: [1],
+    })
+
+    await lifecycle.resume('s1', 'r1', 'research')
+
+    // One attempt, then ten patient polls, then the alert.
+    expect(polls).toBe(11)
+    expect(lifecycle.state.state).toBe('failed')
+  })
+
+  it('gives up after the reconnect attempts for any other request', async () => {
+    let polls = 0
+    const lifecycle = makeLifecycle({
+      getRequest: async () => {
+        polls += 1
+        return requestOut({ status: 'active' })
+      },
+      backoffMs: [1],
+    })
+
+    await lifecycle.resume('s1', 'r1')
+
+    expect(polls).toBe(1)
+    expect(lifecycle.state.state).toBe('failed')
+  })
+
+  it('ends a research run when a poll fails after the first attempts', async () => {
+    let polls = 0
+    const lifecycle = makeLifecycle({
+      getRequest: async () => {
+        polls += 1
+        if (polls > 1) {
+          throw new Error('backend down')
+        }
+        return requestOut({ status: 'active' })
+      },
+      backoffMs: [1],
+    })
+
+    await lifecycle.resume('s1', 'r1', 'research')
+
+    expect(polls).toBe(2)
+    expect(lifecycle.state.state).toBe('failed')
+  })
+})

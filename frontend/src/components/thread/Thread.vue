@@ -13,6 +13,7 @@ import HoverPreview from '@/components/thread/HoverPreview.vue'
 import InterruptedReply from '@/components/thread/InterruptedReply.vue'
 import MarkdownReply from '@/components/thread/MarkdownReply.vue'
 import RefChip from '@/components/thread/RefChip.vue'
+import ResearchRunCard from '@/components/research/ResearchRunCard.vue'
 import RunCard from '@/components/thread/RunCard.vue'
 import SourceLogo from '@/components/thread/SourceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -747,6 +748,7 @@ defineExpose({ gotoRef })
               :ended="props.run.ended"
               @revealed="emit('revealDone')"
             />
+            <ResearchRunCard v-else-if="props.run.mode === 'research'" :run="props.run" />
             <RunCard v-else :run="props.run" />
           </div>
         </template>

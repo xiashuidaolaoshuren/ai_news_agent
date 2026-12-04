@@ -111,7 +111,7 @@ describe('toRunVm per-source steps', () => {
     })
 
     expect(fetching.phase).toBe('fetching')
-    expect(fetching.headline).toBe('Researching · 1 of 3 sources')
+    expect(fetching.headline).toBe('Collecting · 1 of 3 sources')
 
     const writing = run({
       progress: [
@@ -173,6 +173,25 @@ describe('toRunVm per-source steps', () => {
     })
   })
 
+  it('drops the attempt cap once research polling goes past the normal attempts', () => {
+    const patient = run({
+      state: 'reconnecting',
+      intent: 'research',
+      attempt: 6,
+      nextDelayMs: 16000,
+    })
+
+    expect(patient.reconnect).toEqual({
+      droppedAt: null,
+      attempt: 6,
+      max: null,
+      nextSeconds: 16,
+      ok: false,
+    })
+    // A digest run keeps the cap it has always shown.
+    expect(run({ state: 'reconnecting', attempt: 6 }).reconnect?.max).toBe(5)
+  })
+
   it('renders no card for a state that shows none', () => {
     expect(toRunVm(input({ state: 'idle' }))).toBeNull()
     expect(toRunVm(input({ state: 'succeeded' }))).toBeNull()
@@ -204,6 +223,97 @@ describe('toRunVm per-source steps', () => {
     expect(run({ state: 'streaming', text: 'Alpha' }).ended).toBe(false)
     expect(run({ state: 'reconnecting', text: 'Alpha' }).ended).toBe(false)
     expect(run({ state: 'succeeded', holding: true, text: 'Alpha' }).ended).toBe(true)
+  })
+})
+
+describe('toRunVm research runs', () => {
+  const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+  const request = {
+    kind: 'research' as const,
+    ref,
+    question: 'Can it run?',
+    retrieves: true,
+    recordRequestId: null,
+    continuationOf: null,
+  }
+
+  it('shows a research card from the started intent alone, without invented progress', () => {
+    const vm = run({ intent: 'research', researchRequest: request })
+
+    expect(vm.mode).toBe('research')
+    expect(vm.research).toEqual({ ref, retrieves: true, lang: 'en', startedAtMs: null })
+    expect(vm.steps).toEqual([])
+    expect(vm.phase).toBe('fetching')
+  })
+
+  it('never types out research deltas', () => {
+    const vm = run({ intent: 'research', researchRequest: request, text: 'Alpha beta' })
+
+    expect(vm.mode).toBe('research')
+    expect(vm.streamText).toBe('')
+  })
+
+  it('marks a saved-evidence run as retrieving nothing', () => {
+    const saved = { ...request, kind: 'saved_question' as const, retrieves: false }
+    const vm = run({ intent: 'research_followup', researchRequest: saved, text: 'Alpha' })
+
+    expect(vm.mode).toBe('research')
+    expect(vm.research?.retrieves).toBe(false)
+  })
+
+  it('defaults a saved intent with no known request to retrieving nothing', () => {
+    expect(run({ intent: 'research_followup' }).research?.retrieves).toBe(false)
+  })
+
+  it('leaves a clarification run to the digest card', () => {
+    const vm = run({
+      intent: 'clarify',
+      progress: [
+        { stage: 'Done juya: Found 5 juya results.', source: 'juya', status: 'done', count: 5 },
+      ],
+    })
+
+    expect(vm.mode).toBe('digest')
+    expect(vm.research).toBeNull()
+  })
+
+  it('shows no research card for a state that shows none', () => {
+    expect(toRunVm(input({ intent: 'research', state: 'idle' }))).toBeNull()
+    expect(toRunVm(input({ intent: 'research', state: 'succeeded' }))).toBeNull()
+    expect(
+      toRunVm(
+        input({
+          intent: 'research',
+          state: 'succeeded',
+          reconnected: true,
+          progress: [
+            { stage: 'Done juya: Found 5.', source: 'juya', status: 'done', count: 5 },
+          ],
+        }),
+      ),
+    ).toBeNull()
+  })
+
+  it('keeps a held research card up until the reply row loads', () => {
+    const vm = run({ intent: 'research', state: 'succeeded', holding: true })
+
+    expect(vm.mode).toBe('research')
+    expect(vm.ended).toBe(true)
+  })
+
+  it('reports a cancelled research run as a text reply without source counts', () => {
+    const vm = toCancelledVm(
+      input({
+        intent: 'research',
+        state: 'cancelled',
+        endedAt: '20:15:00',
+        progress: [
+          { stage: 'Done juya: Found 5.', source: 'juya', status: 'done', count: 5 },
+        ],
+      }),
+    )
+
+    expect(vm).toEqual({ mode: 'text', at: '20:15:00', done: null, total: null })
   })
 })
 

@@ -17,6 +17,13 @@ const droppedCopy = computed(() =>
     ? 'Stream dropped.'
     : `Stream dropped at ${props.reconnect.droppedAt}.`,
 )
+
+/** Research polls past the normal attempts, so its banner names no cap. */
+const attemptCopy = computed(() =>
+  props.reconnect.max === null
+    ? ''
+    : ` · attempt ${props.reconnect.attempt} of ${props.reconnect.max}`,
+)
 </script>
 
 <template>
@@ -30,8 +37,7 @@ const droppedCopy = computed(() =>
         <AppIcon name="refresh" class="spin" />
         <p>
           <b>{{ droppedCopy }}</b>
-          Reconnecting to the running request · attempt {{ props.reconnect.attempt }} of
-          {{ props.reconnect.max }} · {{ nextCopy }}
+          Reconnecting to the running request{{ attemptCopy }} · {{ nextCopy }}
         </p>
       </div>
     </div>

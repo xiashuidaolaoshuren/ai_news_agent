@@ -167,6 +167,8 @@ export function createThreadController(deps: ThreadDeps) {
   const rawSnapshot = shallowRef<RequestSnapshot>(deps.lifecycle.state)
   const progressTimes = ref<string[]>([])
   const startedAt = ref<string | null>(null)
+  /** When this page started the run, in epoch milliseconds; null once reopened. */
+  const activatedAtMs = ref<number | null>(null)
   const droppedAt = ref<string | null>(null)
   const endedAt = ref<string | null>(null)
   const reconnected = ref(false)
@@ -212,6 +214,7 @@ export function createThreadController(deps: ThreadDeps) {
   function resetRunClocks(): void {
     progressTimes.value = []
     startedAt.value = null
+    activatedAtMs.value = null
     droppedAt.value = null
     endedAt.value = null
     reconnected.value = false
@@ -251,6 +254,7 @@ export function createThreadController(deps: ThreadDeps) {
         }
         resetRunClocks()
         startedAt.value = next.state === 'streaming' ? clock() : null
+        activatedAtMs.value = next.state === 'streaming' ? deps.now().getTime() : null
       }
       if (
         next.userMessageId !== null &&
@@ -277,6 +281,17 @@ export function createThreadController(deps: ThreadDeps) {
         }
         sentSources.value = nextSources
         pendingUser.value = { ...pendingUser.value, chips }
+      }
+      if (
+        next.userMessageId !== null &&
+        next.userMessageId !== previous.userMessageId &&
+        pendingUser.value !== null &&
+        pendingUser.value.researchRequest === undefined &&
+        (next.intent === 'research' || next.intent === 'research_followup')
+      ) {
+        // The backend found a research target for a typed message; its saved row
+        // carries the entry, which the pending row has no way to know on its own.
+        void adoptResearchRow(next.userMessageId)
       }
       if (next.digest !== null) {
         // The `digest` event is the reply: show it now rather than waiting for `done`
@@ -337,6 +352,8 @@ export function createThreadController(deps: ThreadDeps) {
         const live = next.state === 'succeeded' ? toRunVm(runInput(next, true)) : null
         if (live?.mode === 'followup') {
           holding.value = true
+        } else if (live?.mode === 'research') {
+          void settleResearch()
         } else {
           settleRun()
         }
@@ -360,12 +377,53 @@ export function createThreadController(deps: ThreadDeps) {
     liveDigest.value = null
   }
 
+  /**
+   * A research run ended with no streamed reply to reveal, so its card stands in
+   * for the reply until the reloaded transcript carries that row.
+   */
+  async function settleResearch(): Promise<void> {
+    holding.value = true
+    const held = pendingUser.value
+    const sessionId = session.value?.id
+    if (sessionId !== undefined) {
+      await loadMessages(sessionId, { markFresh: true })
+    }
+    if (pendingUser.value !== held) {
+      // Another question was sent while this reload was in flight; that send owns
+      // the pending row and the live slot now.
+      return
+    }
+    pendingUser.value = null
+    holding.value = false
+  }
+
   /** The live reply's reveal caught up, so the transcript can take the row over. */
   function revealFinished(): void {
     if (!holding.value) {
       return
     }
     settleRun()
+  }
+
+  /**
+   * When the running request started, in epoch milliseconds: this page's own send
+   * clock, else the request row's creation time, else unknown.
+   */
+  function runStartedAtMs(current: RequestSnapshot): number | null {
+    if (activatedAtMs.value !== null) {
+      return activatedAtMs.value
+    }
+    const id = current.userMessageId
+    const row =
+      id === null
+        ? undefined
+        : messages.value.find((message) => message.id === id)
+    // A resumed request only learns its user message row once it settles, so the
+    // last user row stands in for it until then.
+    const source =
+      row ?? [...messages.value].reverse().find((message) => message.kind === 'user')
+    const parsed = source === undefined ? Number.NaN : Date.parse(source.createdAt)
+    return Number.isNaN(parsed) ? null : parsed
   }
 
   function runInput(
@@ -379,6 +437,7 @@ export function createThreadController(deps: ThreadDeps) {
       count: event.count ?? null,
       at: progressTimes.value[index] ?? null,
     }))
+    const startedAtMs = runStartedAtMs(current)
     return {
       state: current.state,
       progress,
@@ -386,12 +445,15 @@ export function createThreadController(deps: ThreadDeps) {
       attempt: current.attempt,
       nextDelayMs: current.nextDelayMs,
       selectedSources: session.value?.connector_names ?? null,
-      startedAt: startedAt.value,
+      startedAt: startedAtMs === null ? startedAt.value : clockLabel(new Date(startedAtMs)),
       droppedAt: droppedAt.value,
       endedAt: endedAt.value,
       reconnected: reconnected.value,
       reconnectLeaving: reconnectLeaving.value,
       holding: holds,
+      intent: current.intent,
+      researchRequest: liveOrigin(current),
+      startedAtMs,
     }
   }
 
@@ -468,6 +530,39 @@ export function createThreadController(deps: ThreadDeps) {
     }
     const { juyaConfirm: _answered, ...rest } = message
     return rest
+  }
+
+  /**
+   * Give the pending row the request the backend saved for a typed research
+   * message, so the card can name the entry before the reply lands.
+   */
+  function adoptResearchRow(userMessageId: number): void {
+    const sessionId = session.value?.id
+    const held = pendingUser.value
+    if (sessionId === undefined || held === null) {
+      return
+    }
+    void (async () => {
+      try {
+        const page = await deps.loadMessages(sessionId)
+        if (
+          (session.value?.id ?? null) !== sessionId ||
+          pendingUser.value !== held ||
+          held.researchRequest !== undefined
+        ) {
+          return
+        }
+        const mapped = toMessages(mergeRawMessages(rawMessages.value, page.messages))
+        const request = mapped.find((item) => item.id === userMessageId)?.researchRequest
+        if (request === undefined) {
+          return
+        }
+        sentResearch.value = request
+        pendingUser.value = { ...held, researchRequest: request, ref: request.ref }
+      } catch {
+        // The card stands without a target; the settle reload can still link it.
+      }
+    })()
   }
 
   /** A question sent in this page session carries the sources it was sent with. */
@@ -622,6 +717,7 @@ export function createThreadController(deps: ThreadDeps) {
     draft.value = ''
     pendingUser.value = null
     sentResearch.value = undefined
+    resetRunClocks()
     freshIds.value = []
     nextCursor.value = null
     // A digest that was streaming in the conversation being left behind belongs to
@@ -645,8 +741,22 @@ export function createThreadController(deps: ThreadDeps) {
     // failure over a healthy confirmation.
     const awaitingConfirmation = messages.value.some((item) => item.juyaConfirm !== undefined)
     if (active !== null && !awaitingConfirmation) {
-      await deps.lifecycle.resume(next.id, active)
+      await deps.lifecycle.resume(next.id, active, reopenedIntent(messages.value))
     }
+  }
+
+  /**
+   * The intent of the request this transcript last sent: the last user row's
+   * research request, which the backend projected onto it. Null when that row is
+   * not research (or is not loaded).
+   */
+  function reopenedIntent(rows: MessageVm[]): string | null {
+    const last = rows.at(-1)
+    const request = last?.kind === 'user' ? last.researchRequest : undefined
+    if (request === undefined) {
+      return null
+    }
+    return request.kind === 'saved_question' ? 'research_followup' : 'research'
   }
 
   /**
@@ -688,8 +798,8 @@ export function createThreadController(deps: ThreadDeps) {
    * The research request a live outcome belongs to: the sent row once it is loaded,
    * else what this page sent, else the last user row after a reload.
    */
-  function liveOrigin(): ResearchRequestVm | null {
-    const userMessageId = snapshot.value.userMessageId
+  function liveOrigin(current: RequestSnapshot = snapshot.value): ResearchRequestVm | null {
+    const userMessageId = current.userMessageId
     if (userMessageId !== null) {
       const row = messages.value.find((message) => message.id === userMessageId)
       if (row !== undefined) {
@@ -725,7 +835,7 @@ export function createThreadController(deps: ThreadDeps) {
     if (requestId === null || sessionId === undefined) {
       return
     }
-    await deps.lifecycle.resume(sessionId, requestId)
+    await deps.lifecycle.resume(sessionId, requestId, snapshot.value.intent)
   }
 
   /**
