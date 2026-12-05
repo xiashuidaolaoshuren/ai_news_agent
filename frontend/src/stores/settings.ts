@@ -248,6 +248,7 @@ export function createSettingsController(deps: SettingsDeps) {
       refuseWrite('llm', error, 'Could not save the LLM settings.')
       return
     }
+    forgetTestResult('llm')
     state.keysDraft.llmKey = ''
     state.keysDraft.llmUrl = ''
     state.keysDraft.llmModel = ''
@@ -272,6 +273,7 @@ export function createSettingsController(deps: SettingsDeps) {
       refuseWrite(key, error, 'Could not save this credential.')
       return
     }
+    forgetTestResult(name)
     state.keysDraft[key] = ''
     state.keysMessage[key] = 'Saved in app. The value won’t be shown again.'
   }
@@ -285,15 +287,21 @@ export function createSettingsController(deps: SettingsDeps) {
       refuseWrite('llm', error, 'Could not clear the saved key.')
       return
     }
+    forgetTestResult('llm')
     await loadCredentials()
     state.keysMessage.llm = 'Saved key cleared. Using OPENAI_API_KEY from the environment.'
   }
 
-  /** Test one credential. The result replaces any earlier one for that name. */
-  async function testCredential(name: string): Promise<void> {
+  /** Drop a test result that no longer describes the stored credential. */
+  function forgetTestResult(name: string): void {
     const rest = { ...state.testResults }
     delete rest[name]
     state.testResults = rest
+  }
+
+  /** Test one credential. The result replaces any earlier one for that name. */
+  async function testCredential(name: string): Promise<void> {
+    forgetTestResult(name)
     state.keysMessage = { ...state.keysMessage, [name]: '' }
     state.testing = name
     try {

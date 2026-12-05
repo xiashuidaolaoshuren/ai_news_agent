@@ -427,6 +427,40 @@ describe('createSettingsController keys', () => {
     expect(controller.testing).toBe(null)
   })
 
+  it('forgets a test result once that credential is saved again', async () => {
+    const controller = createSettingsController(deps())
+    await controller.load()
+    await controller.testCredential('GITHUB_TOKEN')
+    await controller.testCredential('HUGGINGFACE_TOKEN')
+    controller.keysDraft.github = 'ghp_new'
+
+    await controller.saveCredential('github')
+
+    expect(controller.testResults.GITHUB_TOKEN).toBeUndefined()
+    expect(controller.testResults.HUGGINGFACE_TOKEN).toBeDefined()
+  })
+
+  it('forgets the LLM test result once the LLM settings are saved', async () => {
+    const controller = createSettingsController(deps())
+    await controller.load()
+    await controller.testCredential('llm')
+    controller.keysDraft.llmKey = 'sk-new'
+
+    await controller.saveLlm()
+
+    expect(controller.testResults.llm).toBeUndefined()
+  })
+
+  it('forgets the LLM test result once the saved key is cleared', async () => {
+    const controller = createSettingsController(deps())
+    await controller.load()
+    await controller.testCredential('llm')
+
+    await controller.clearLlmOverride()
+
+    expect(controller.testResults.llm).toBeUndefined()
+  })
+
   it('refuses to save the LLM group without a new key', async () => {
     let calls = 0
     const controller = createSettingsController(
