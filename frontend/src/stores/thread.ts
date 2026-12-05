@@ -889,6 +889,12 @@ export function createThreadController(deps: ThreadDeps) {
     }
   }
 
+  /** The backend refused the last send, so nothing it showed was saved. */
+  function discardPending(): void {
+    pendingUser.value = null
+    sentResearch.value = undefined
+  }
+
   return {
     messages: messages as Ref<MessageVm[]>,
     visibleMessages,
@@ -916,6 +922,7 @@ export function createThreadController(deps: ThreadDeps) {
     recovery,
     retryPoll,
     markUserSent,
+    discardPending,
     confirmJuya,
     revealFinished,
   }

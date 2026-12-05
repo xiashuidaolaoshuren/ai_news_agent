@@ -60,6 +60,8 @@ export interface ComposerDeps {
     ref?: RefVm | null,
     research?: ResearchRequestVm,
   ): void
+  /** Drop the row `markUserSent` added, for a send the backend refused. */
+  discardPending(): void
   newId(): string
 }
 
@@ -159,6 +161,9 @@ export function defaultComposerDeps(): ComposerDeps {
     recovery: (messageId) => thread.recovery(messageId),
     markUserSent: (text, sources, ref, research) => {
       thread.markUserSent(text, sources, ref, research)
+    },
+    discardPending: () => {
+      thread.discardPending()
     },
     newId: randomId,
   }
@@ -369,6 +374,35 @@ export function createComposerController(deps: ComposerDeps) {
     errors.value = { send: SEND_FAILED }
   }
 
+  /**
+   * Start the run for one message. A refused send saved nothing, so its pending
+   * row is dropped and `restore` puts the composer back.
+   */
+  function dispatch(sessionId: string, body: PostMessageBody, restore?: () => void): void {
+    /** False once the reader has moved on: the refusal belongs to the sender. */
+    function undo(): boolean {
+      if (deps.session()?.id !== sessionId) {
+        return false
+      }
+      deps.discardPending()
+      restore?.()
+      return true
+    }
+    void deps.lifecycle.send(sessionId, body).then(
+      () => {
+        // A busy conversation refuses without throwing; the notice already says so.
+        if (deps.snapshot().blocked !== null) {
+          undo()
+        }
+      },
+      (caught: unknown) => {
+        if (undo()) {
+          handleSendFailure(caught)
+        }
+      },
+    )
+  }
+
   /** Validate, then start one run. Returns false when nothing was sent. */
   function send(): boolean {
     if (active.value) {
@@ -430,7 +464,16 @@ export function createComposerController(deps: ComposerDeps) {
       ref ?? undefined,
       ref === null ? undefined : researchIdentity(scope, ref, content, savedRecord),
     )
-    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    dispatch(sessionId, body, () => {
+      // Anything typed or staged since the send is newer, so it stays.
+      if (deps.draft.value !== '' || targetRef.value !== null) {
+        return
+      }
+      deps.draft.value = draftText
+      targetRef.value = ref
+      draftScope.value = scope
+      recordId.value = savedRecord
+    })
     return true
   }
 
@@ -463,7 +506,7 @@ export function createComposerController(deps: ComposerDeps) {
       },
       ref,
     )
-    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    dispatch(sessionId, body)
     return true
   }
 
@@ -498,7 +541,7 @@ export function createComposerController(deps: ComposerDeps) {
       names: input.sources,
       perSource: input.perSource,
     })
-    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    dispatch(sessionId, body)
     return true
   }
 
@@ -564,7 +607,7 @@ export function createComposerController(deps: ComposerDeps) {
             continuationOf: recordRequestId,
           },
     )
-    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    dispatch(sessionId, body)
     return true
   }
 
@@ -602,7 +645,7 @@ export function createComposerController(deps: ComposerDeps) {
       research_target: followupTargetPayload(ref),
     }
     deps.markUserSent(question, sources, ref, research)
-    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    dispatch(sessionId, body)
     return true
   }
 
@@ -654,7 +697,7 @@ export function createComposerController(deps: ComposerDeps) {
       request.ref,
       request,
     )
-    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    dispatch(sessionId, body)
     return true
   }
 
@@ -715,7 +758,7 @@ export function createComposerController(deps: ComposerDeps) {
       juya_item_mode: 'stories',
     }
     deps.markUserSent(text, { names: [], perSource: null })
-    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    dispatch(sessionId, body)
     return true
   }
 

@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { ref, shallowRef } from 'vue'
 
@@ -64,6 +65,7 @@ interface Harness {
   cancelCount: { value: number }
   patchError: { value: string | null }
   marked: { text: string; sources: SentSourcesInput; ref?: RefVm | null; research?: ResearchRequestVm }[]
+  discarded: { count: number }
 }
 
 /** Composer controller wired to spies, so no HTTP layer is involved. */
@@ -77,6 +79,7 @@ function makeComposer(overrides: Partial<ComposerDeps> = {}): Harness {
   const cancelCount = { value: 0 }
   const patchError = { value: null as string | null }
   const marked: Harness['marked'] = []
+  const discarded = { count: 0 }
   let ids = 0
 
   const lifecycle = {
@@ -133,6 +136,9 @@ function makeComposer(overrides: Partial<ComposerDeps> = {}): Harness {
         ...(research === undefined ? {} : { research }),
       })
     },
+    discardPending: () => {
+      discarded.count += 1
+    },
     newId: () => {
       ids += 1
       return `req-${ids}`
@@ -151,6 +157,7 @@ function makeComposer(overrides: Partial<ComposerDeps> = {}): Harness {
     cancelCount,
     patchError,
     marked,
+    discarded,
   }
 }
 
@@ -567,6 +574,111 @@ describe('composer repeat', () => {
     await Promise.resolve()
 
     expect(controller.vm.value.errors.send).toBe('That request can’t be repeated.')
+  })
+})
+
+/** A lifecycle whose send is refused before the backend saves anything. */
+function refusingLifecycle(error: unknown): RequestLifecycle {
+  return {
+    get state() {
+      return idleSnapshot()
+    },
+    async send(): Promise<void> {
+      throw error
+    },
+    async cancel(): Promise<void> {},
+    async resume(): Promise<void> {},
+    subscribe(): () => void {
+      return () => {}
+    },
+  } as unknown as RequestLifecycle
+}
+
+/** A send that stays open until the test refuses it. */
+function heldLifecycle(): { lifecycle: RequestLifecycle; refuse: () => void } {
+  let refuse = (): void => {}
+  const held = new Promise<void>((_resolve, reject) => {
+    refuse = () => reject(new Error('network down'))
+  })
+  const lifecycle = Object.assign(refusingLifecycle(null), { send: () => held })
+  return { lifecycle, refuse: () => refuse() }
+}
+
+describe('composer refused send', () => {
+  it('drops the pending message of a send the backend refused', async () => {
+    const { controller, draft, discarded } = await ready({
+      lifecycle: refusingLifecycle(new Error('network down')),
+    })
+    draft.value = 'Still there?'
+
+    controller.send()
+    await flushPromises()
+
+    expect(discarded.count).toBe(1)
+  })
+
+  it('puts the typed question and its chip back', async () => {
+    const { controller, draft } = await ready({
+      lifecycle: refusingLifecycle(new Error('network down')),
+    })
+    const entry: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    controller.askAbout(entry)
+    draft.value = 'Still there?'
+
+    controller.send()
+    await flushPromises()
+
+    expect(draft.value).toBe('Still there?')
+    expect(controller.targetRef.value).toEqual(entry)
+    expect(controller.draftScope.value).toBe('ask')
+  })
+
+  it('leaves what was typed while the send was open', async () => {
+    const held = heldLifecycle()
+    const { controller, draft } = await ready({ lifecycle: held.lifecycle })
+    draft.value = 'Still there?'
+    controller.send()
+    draft.value = 'A newer question'
+
+    held.refuse()
+    await flushPromises()
+
+    expect(draft.value).toBe('A newer question')
+  })
+
+  it('touches nothing once another conversation is open', async () => {
+    const held = heldLifecycle()
+    const { controller, draft, session, discarded } = await ready({ lifecycle: held.lifecycle })
+    draft.value = 'Still there?'
+    controller.send()
+    session.value = sessionOut({ id: 's2' })
+
+    held.refuse()
+    await flushPromises()
+
+    expect(draft.value).toBe('')
+    expect(discarded.count).toBe(0)
+    expect(controller.vm.value.errors).toEqual({})
+  })
+
+  it('undoes a send refused because the conversation is busy', async () => {
+    const harness = makeComposer()
+    const controller = createComposerController({
+      ...harness.deps,
+      lifecycle: Object.assign(refusingLifecycle(null), {
+        async send(): Promise<void> {
+          harness.snapshot.value = { ...idleSnapshot(), blocked: 'session_busy' }
+        },
+      }),
+    })
+    await controller.load()
+    harness.draft.value = 'Still there?'
+
+    controller.send()
+    await flushPromises()
+
+    expect(harness.discarded.count).toBe(1)
+    expect(harness.draft.value).toBe('Still there?')
   })
 })
 

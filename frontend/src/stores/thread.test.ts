@@ -443,6 +443,16 @@ describe('thread store pending user message', () => {
     expect(store.controller.visibleMessages.value).toEqual([])
   })
 
+  it('drops the pending message of a send the backend refused', async () => {
+    const store = makeStore({ loadMessages: async () => [] })
+    await store.controller.openSession(sessionOut())
+    store.controller.markUserSent('Still there?', SENT_SOURCES)
+
+    store.controller.discardPending()
+
+    expect(store.controller.visibleMessages.value).toEqual([])
+  })
+
   it('gives a research send its request and no source chips on the pending row', async () => {
     const hold = deferred()
     const store = makeStore({
