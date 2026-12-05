@@ -2808,7 +2808,9 @@ def _record_clarification(
 
 
 def test_research_clarification_projects_its_kind_and_choices(tmp_path: Path) -> None:
-    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    client, session_id, digest_id = _seed_session_owned_digest(
+        tmp_path, languages=("zh-CN",)
+    )
     target = {"digest_id": digest_id, "display_rank": 1}
     cases = (
         (
@@ -2857,6 +2859,8 @@ def test_research_clarification_projects_its_kind_and_choices(tmp_path: Path) ->
         assert clarification is not None
         assert clarification["kind"] == kind
         assert clarification["choices"] == choices
+        # The chrome follows the entry; an entry clarification names no target.
+        assert clarification["language"] == ("zh-CN" if kind != "entry" else None)
 
 
 def test_research_clarification_is_active_only_while_it_is_pending(
@@ -2898,7 +2902,9 @@ def test_research_clarification_is_active_only_while_it_is_pending(
 
 
 def test_research_offer_is_active_only_on_the_newest_reply(tmp_path: Path) -> None:
-    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    client, session_id, digest_id = _seed_session_owned_digest(
+        tmp_path, languages=("zh-CN",)
+    )
     service = client.app.state.application.session_service
     target = {"digest_id": digest_id, "display_rank": 1}
     ask = service.begin_request(
@@ -2927,6 +2933,7 @@ def test_research_offer_is_active_only_on_the_newest_reply(tmp_path: Path) -> No
         "target": target,
         "question": "Can it run?",
         "active": True,
+        "language": "zh-CN",
     }
 
     service.begin_request(session_id, content="Thanks", request_id="later")

@@ -328,6 +328,104 @@ describe('toMessageVm kinds', () => {
     expect(toMessageVm(message({ id: 6, sequence: 6, role: 'assistant', content: 'Hi.' })).unavailable).toBeUndefined()
   })
 
+  it('carries a pending research question and its choices', () => {
+    const vm = toMessageVm(
+      message({
+        id: 9,
+        sequence: 9,
+        role: 'assistant',
+        content: 'Which story should I research? Alpha; Beta',
+        research_clarification: {
+          kind: 'story',
+          choices: ['Alpha', 'Beta'],
+          active: true,
+          language: 'zh-CN',
+        },
+      }),
+    )
+
+    expect(vm.clarification).toEqual({
+      kind: 'story',
+      choices: ['Alpha', 'Beta'],
+      active: true,
+      lang: 'zh-CN',
+    })
+  })
+
+  it('leaves an entry clarification and a user row without choices', () => {
+    const entry = toMessageVm(
+      message({
+        id: 10,
+        sequence: 10,
+        role: 'assistant',
+        content: 'Which saved entry should I research?',
+        research_clarification: {
+          kind: 'entry',
+          choices: [],
+          active: true,
+          language: null,
+        },
+      }),
+    )
+    const user = toMessageVm(
+      message({
+        research_clarification: {
+          kind: 'story',
+          choices: ['Alpha'],
+          active: true,
+          language: null,
+        },
+      }),
+    )
+
+    expect(entry.clarification).toBeUndefined()
+    expect(user.clarification).toBeUndefined()
+  })
+
+  it('carries an Ask reply’s research offer with its entry', () => {
+    const vm = toMessageVm(
+      message({
+        id: 11,
+        sequence: 11,
+        role: 'assistant',
+        content: 'Not enough evidence.',
+        research_offer: {
+          target: { digest_id: 15, display_rank: 3 },
+          question: 'Can it run?',
+          active: true,
+          language: 'zh-CN',
+        },
+      }),
+      { digestTitles: new Map([['15:3', 'NVIDIA/OpenShell']]), previousUserRef: null },
+    )
+
+    expect(vm.offer).toEqual({
+      ref: { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell', lang: 'zh-CN' },
+      question: 'Can it run?',
+      active: true,
+      lang: 'zh-CN',
+    })
+  })
+
+  it('leaves a failed reply without an offer', () => {
+    const vm = toMessageVm(
+      message({
+        id: 12,
+        sequence: 12,
+        role: 'assistant',
+        content: 'Request failed.',
+        research_offer: {
+          target: { digest_id: 15, display_rank: 3 },
+          question: 'Can it run?',
+          active: true,
+          language: null,
+        },
+      }),
+    )
+
+    expect(vm.offer).toBeUndefined()
+  })
+
   it('marks a plain assistant reply as markdown', () => {
     const vm = toMessageVm(
       message({ id: 3, sequence: 3, role: 'assistant', content: '## Answer', run_id: null }),

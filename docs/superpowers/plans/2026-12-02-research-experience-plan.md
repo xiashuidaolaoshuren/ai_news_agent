@@ -49,6 +49,7 @@ Out of scope: per-source progress during a run, new stop reasons or budgets, a s
 | `frontend/src/App.vue` | modify | Wire the research actions and saved-question entry ref from Thread to the composer | `composer.readMore`, `composer.reanswer`, `composer.askRecord(id, ref)` | verified |
 | `frontend/src/vm/research.ts` | create | Pure mapping for views, stop lines, source rows, host and path | exports | provisional |
 | `frontend/src/components/research/ResearchReply.vue`, `ResearchSources.vue`, `ResearchRunCard.vue`, `ResearchClarify.vue`, `ResearchOffer.vue` | create | One research surface each | props and emits | provisional split |
+| `frontend/src/stores/composer.ts`, `App.vue`, `vm/session.ts`, `styles/research.css` | modify | Subject choice and offer sends, their message mapping and styles | `chooseSubject`, `researchOffer`, `MessageVm.clarification`, `MessageVm.offer` | verified |
 | `frontend/src/components/thread/Thread.vue` | modify | Choose the research component; drop the old footer block | emits | verified |
 | `frontend/src/i18n/labels.ts` | modify | English and Simplified Chinese research chrome | `t(lang, key)` | verified |
 | `frontend/src/api/lifecycle.ts`, `components/thread/ReconnectBanner.vue` | modify | Research runs poll while active; banner without an attempt cap | `RequestLifecycle.resume` | verified |
@@ -107,8 +108,8 @@ IDs continue after the research plan's R9.
 - **Consumes:** `request.interpretation`; R10's view builder only for record lookups.
 - **Produces:** optional `MessageOut` fields:
   - `research_request` on the user and assistant message: `kind: "research" | "read_more" | "reanswer" | "continuation" | "saved_question"`, `target {digest_id, display_rank}`, `question` (the human question, never the record command), `retrieves: bool`, `language | None`, `continues_message_id | None`, `record_request_id | None`
-  - `research_clarification` on the assistant message: `kind: "entry" | "variant" | "story"`, `choices[]`, `active: bool`
-  - `research_offer` on the assistant message: `target`, `question`, `active: bool`
+  - `research_clarification` on the assistant message: `kind: "entry" | "variant" | "story"`, `choices[]`, `active: bool`, `language | None` (the target entry's, so R16's chrome follows it; None for an entry clarification)
+  - `research_offer` on the assistant message: `target`, `question`, `active: bool`, `language | None`
   - `research_unavailable` on the assistant message: `"no_model" | "tokenizer" | "no_handoff"`
   - Regenerated frontend API types.
 - **Acceptance:**
@@ -206,8 +207,8 @@ IDs continue after the research plan's R9.
 
 #### R16 — Clarification and offer buttons
 
-- [ ] **Do:** Let the reader choose a subject or start offered research with one action.
-- **Consumes:** R11 `research_clarification` and `research_offer`; R12 composer store.
+- [x] **Do:** Let the reader choose a subject or start offered research with one action.
+- **Consumes:** R11 `research_clarification` and `research_offer`, including the `language` each one now carries; R12 composer store.
 - **Produces:** `ResearchClarify.vue`, `ResearchOffer.vue`; `chooseSubject(text)`, `researchOffer(offer)`.
 - **Acceptance:**
   - Variant and story choices are buttons, usable with 12 or more long titles and at 390 width. Choosing one sends that exact text. Variant ids are in mono.
@@ -219,7 +220,7 @@ IDs continue after the research plan's R9.
 - **Plan mode:** skip
 - **TDD suitable:** partial
 - **TDD suitable reason:** sends and enablement are test-first; choice layout is visual
-- **Verification:** `cd frontend && npx vitest run src/stores/composer.test.ts src/components`
+- **Verification:** `uv run pytest tests/test_api_sessions.py tests/test_chat.py -q` and `cd frontend && npx vitest run src/stores/composer.test.ts src/vm src/components && npm run typecheck`
 
 ## Order
 
@@ -242,3 +243,5 @@ R10 → R11 → R12 → then R13, R14, R15, R16 in any order → Slice 1 exit ch
 | 2026-12-03 | R14 ticked: live check passed for the live card, reload mid-run (card past 31 s, elapsed from the request row), cancelled research, digest headline, and 390 px dark; the saved-evidence card copy is covered by component tests only | equivalent |
 | 2026-12-03 | R15: adds styles/research.css and the chev icon; sources start open on a reply with no answer; only a saved-question reply is labelled "Ask another question about this research", as in the prototype (a re-answer keeps "Ask about saved evidence") | equivalent |
 | 2026-12-03 | R15 ticked: live check passed for documented and estimate answers (zh and en), citation open, Escape and focus return, no answer with and without a source, Read more, Re-answer, a saved question, jump links, reload, 390 px and dark, keyboard only; not run live: Limitations content, unread and unsupported source rows, a jump target that is not loaded (component tests only) | equivalent |
+| 2026-12-04 | R16: `research_clarification` and `research_offer` gain an optional `language` (the target entry's) so their chrome follows the entry; also touches `services/session_service.py`, `api/schemas/sessions.py`, the generated API types, `vm/session.ts`, `stores/composer.ts`, `App.vue` and `styles/research.css` | material (agreed) |
+| 2026-12-04 | R16 ticked: live check passed for a twelve-choice story question (long titles, scroll list, 390 and dark), a three-id variant question (mono), choosing by mouse and keyboard, the retired and marked list, reload, an Ask reply's offer starting its research, and the offer retiring after a later message and after reload; not run live: a busy thread refusing a click, an entry clarification, and an older offer still showing its stored sentence (tests only) | equivalent |

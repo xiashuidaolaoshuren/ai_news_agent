@@ -118,6 +118,26 @@ export interface MessageVm {
   researchRequest?: ResearchRequestVm
   /** Why research did not start, on a reply that reports it. */
   unavailable?: ResearchUnavailableVm
+  /** A pending research question with the subjects it offers. */
+  clarification?: ResearchClarificationVm
+  /** An Ask reply's offer to research the same question for its entry. */
+  offer?: ResearchOfferVm
+}
+
+/** An Ask reply's offer: the entry, the question, and whether it is still live. */
+export interface ResearchOfferVm {
+  ref: RefVm
+  question: string
+  active: boolean
+  lang: UiLang
+}
+
+/** One pending research question: a variant or a story, and its choices. */
+export interface ResearchClarificationVm {
+  kind: 'variant' | 'story'
+  choices: string[]
+  active: boolean
+  lang: UiLang
 }
 
 export type ResearchUnavailableVm = NonNullable<MessageOut['research_unavailable']>
@@ -295,6 +315,11 @@ export function groupSessions(sessions: SessionOut[], now: Date): SessionGroupVm
     groups.push({ label: vm.groupLabel, sessions: [vm] })
   }
   return groups
+}
+
+/** One saved language, defaulting to English when absent or unknown. */
+function uiLang(value: string | null | undefined): UiLang {
+  return value === 'zh-CN' ? 'zh-CN' : 'en'
 }
 
 /** Map `(digest_id, display_rank)` → entry title from digest messages in the transcript. */
@@ -707,6 +732,31 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
     vm.replyRef = vm.researchRequest.ref
   } else if (context?.previousUserRef !== undefined && context?.previousUserRef !== null) {
     vm.replyRef = context.previousUserRef
+  }
+  const clarification = message.research_clarification
+  if (
+    message.role !== 'user' &&
+    clarification !== undefined &&
+    clarification !== null &&
+    clarification.kind !== 'entry' &&
+    (clarification.choices ?? []).length > 0
+  ) {
+    // Only a subject question becomes buttons; an entry clarification keeps its text.
+    vm.clarification = {
+      kind: clarification.kind,
+      choices: [...(clarification.choices ?? [])],
+      active: clarification.active,
+      lang: uiLang(clarification.language),
+    }
+  }
+  const offer = message.research_offer
+  if (message.role !== 'user' && offer !== undefined && offer !== null) {
+    vm.offer = {
+      ref: researchRef(offer.target, offer.language, titles),
+      question: offer.question,
+      active: offer.active,
+      lang: uiLang(offer.language),
+    }
   }
   attachDeepDiveRelated(vm, context, message.followup_related_display_ranks)
   return vm

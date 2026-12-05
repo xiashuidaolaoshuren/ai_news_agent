@@ -977,6 +977,10 @@ export type ResearchClarificationOut = {
      * Active
      */
     active: boolean;
+    /**
+     * Language
+     */
+    language?: string | null;
 };
 
 /**
@@ -1012,6 +1016,10 @@ export type ResearchOfferOut = {
      * Active
      */
     active: boolean;
+    /**
+     * Language
+     */
+    language?: string | null;
 };
 
 /**

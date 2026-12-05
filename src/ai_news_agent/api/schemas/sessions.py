@@ -116,6 +116,8 @@ class ResearchClarificationOut(BaseModel):
     kind: Literal["entry", "variant", "story"]
     choices: list[str] = Field(default_factory=list)
     active: bool
+    #: The target entry's language, so the chrome around the choices follows it.
+    language: str | None = None
 
 
 class ResearchOfferOut(BaseModel):
@@ -126,6 +128,8 @@ class ResearchOfferOut(BaseModel):
     target: ResearchTarget
     question: str
     active: bool
+    #: The target entry's language, so the offer's copy follows it.
+    language: str | None = None
 
 
 ResearchUnavailableOut = Literal["no_model", "tokenizer", "no_handoff"]

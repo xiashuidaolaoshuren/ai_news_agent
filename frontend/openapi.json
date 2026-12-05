@@ -6025,6 +6025,17 @@
           "active": {
             "type": "boolean",
             "title": "Active"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
           }
         },
         "additionalProperties": false,
@@ -6076,6 +6087,17 @@
           "active": {
             "type": "boolean",
             "title": "Active"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
           }
         },
         "additionalProperties": false,

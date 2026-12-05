@@ -137,6 +137,131 @@ describe('Thread research', () => {
   })
 })
 
+describe('Thread research buttons', () => {
+  function plainUser(id: number, content: string): MessageOut {
+    return assistantMessage({
+      id,
+      sequence: id,
+      role: 'user',
+      content,
+      digest: null,
+      digest_id: null,
+      warnings: [],
+    })
+  }
+
+  function clarifyReply(id: number, overrides: Partial<MessageOut> = {}): MessageOut {
+    return assistantMessage({
+      id,
+      sequence: id,
+      content: 'Which story should I research? Alpha launches; Beta launches',
+      digest: null,
+      digest_id: null,
+      warnings: [],
+      research_clarification: {
+        kind: 'story',
+        choices: ['Alpha launches', 'Beta launches'],
+        active: true,
+        language: 'en',
+      },
+      ...overrides,
+    })
+  }
+
+  function offerReply(id: number, overrides: Partial<MessageOut> = {}): MessageOut {
+    return assistantMessage({
+      id,
+      sequence: id,
+      content: 'Not enough evidence.',
+      digest: null,
+      digest_id: null,
+      warnings: [],
+      research_offer: {
+        target: { digest_id: 15, display_rank: 3 },
+        question: 'Can it run?',
+        active: true,
+        language: 'zh-CN',
+      },
+      ...overrides,
+    })
+  }
+
+  it('replaces a subject question with buttons and sends the exact choice', async () => {
+    const [user, reply] = toMessages([plainUser(1, 'Research this issue'), clarifyReply(2)])
+    const wrapper = mount(Thread, { props: { messages: [user!, reply!] } })
+
+    expect(wrapper.find('[data-od-id="research-clarify"]').exists()).toBe(true)
+    expect(wrapper.find('.md').exists()).toBe(false)
+    const buttons = wrapper.findAll('.clarify button')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0]?.attributes('disabled')).toBeUndefined()
+
+    await buttons[1]?.trigger('click')
+
+    expect(wrapper.emitted('chooseSubject')).toEqual([['Beta launches']])
+  })
+
+  it('keeps an entry clarification as its text question', () => {
+    const [reply] = toMessages([
+      clarifyReply(2, {
+        content: 'Which saved entry should I research?',
+        research_clarification: {
+          kind: 'entry',
+          choices: [],
+          active: true,
+          language: null,
+        },
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [reply!] } })
+
+    expect(wrapper.find('[data-od-id="research-clarify"]').exists()).toBe(false)
+    expect(wrapper.get('.md').text()).toContain('Which saved entry should I research?')
+  })
+
+  it('retires a clarification and marks the answer once a message follows', () => {
+    const [user, reply, answer] = toMessages([
+      plainUser(1, 'Research this issue'),
+      clarifyReply(2),
+      plainUser(3, 'beta launches'),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [user!, reply!, answer!] } })
+    const buttons = wrapper.findAll('.clarify button')
+
+    expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(buttons[1]?.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('.clarify-lead').exists()).toBe(true)
+    expect(wrapper.find('.help').exists()).toBe(false)
+  })
+
+  it('shows the offer under its reply and starts research until a message follows', async () => {
+    const [user, reply] = toMessages([plainUser(1, 'Can it run?'), offerReply(2)])
+    const wrapper = mount(Thread, { props: { messages: [user!, reply!] } })
+    const button = wrapper.get('[data-od-id="research-offer-start"]')
+
+    expect(wrapper.find('.md').exists()).toBe(true)
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+
+    expect(wrapper.emitted('researchOffer')).toHaveLength(1)
+    expect(wrapper.emitted('researchOffer')?.[0]?.[0]).toMatchObject({
+      question: 'Can it run?',
+      ref: { digestId: 15, rank: 3 },
+      lang: 'zh-CN',
+    })
+
+    const later = toMessages([
+      plainUser(1, 'Can it run?'),
+      offerReply(2),
+      plainUser(3, 'Thanks'),
+    ])
+    const retired = mount(Thread, { props: { messages: later } })
+
+    expect(retired.get('[data-od-id="research-offer-start"]').attributes('disabled')).toBeDefined()
+  })
+})
+
 describe('Thread', () => {
   it('links an assistant reply to its reference as the prototype does', () => {
     const [user, reply] = toMessages(

@@ -220,8 +220,23 @@ def _saved_question_of(
     }
 
 
+def _resolved_target(target: object) -> dict[str, int] | None:
+    """A stored `(digest_id, display_rank)` pair; None when it is not one."""
+    if not isinstance(target, dict):
+        return None
+    try:
+        return {
+            "digest_id": int(target["digest_id"]),
+            "display_rank": int(target["display_rank"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _clarification_of(
-    interpretation: dict[str, object], active: bool
+    interpretation: dict[str, object],
+    active: bool,
+    language: Callable[[dict[str, int]], str | None],
 ) -> dict[str, object] | None:
     """One stored pending research question; None when the request asked none."""
     pending = interpretation.get("pending")
@@ -229,7 +244,7 @@ def _clarification_of(
         return None
     kind = pending.get("kind")
     if kind == "research_entry":
-        return {"kind": "entry", "choices": [], "active": active}
+        return {"kind": "entry", "choices": [], "active": active, "language": None}
     if kind != "research_subject":
         return None
     subjects = pending.get("subjects")
@@ -238,32 +253,35 @@ def _clarification_of(
         if isinstance(subjects, list)
         else []
     )
+    resolved = _resolved_target(pending.get("target"))
     return {
         "kind": "variant" if pending.get("choice_kind") == "variant" else "story",
         "choices": choices,
         "active": active,
+        "language": None if resolved is None else language(resolved),
     }
 
 
 def _offer_of(
-    interpretation: dict[str, object], *, active: bool
+    interpretation: dict[str, object],
+    *,
+    active: bool,
+    language: Callable[[dict[str, int]], str | None],
 ) -> dict[str, object] | None:
     """One stored research offer; None when the reply made none."""
     offer = interpretation.get("research_offer")
     if not isinstance(offer, dict):
         return None
-    target = offer.get("target")
     question = offer.get("question")
-    if not isinstance(target, dict) or not isinstance(question, str):
+    resolved = _resolved_target(offer.get("target"))
+    if resolved is None or not isinstance(question, str):
         return None
-    try:
-        resolved = {
-            "digest_id": int(target["digest_id"]),
-            "display_rank": int(target["display_rank"]),
-        }
-    except (KeyError, TypeError, ValueError):
-        return None
-    return {"target": resolved, "question": question, "active": active}
+    return {
+        "target": resolved,
+        "question": question,
+        "active": active,
+        "language": language(resolved),
+    }
 
 
 class _CancelRaceLost(Exception):
@@ -475,12 +493,13 @@ class SessionService:
 
         requests = self._store.list_requests(session_id)
         newest_id = requests[0].id if requests else None
+        target_language = _target_language(self, digest_store, session_id, languages)
         for request in requests:
             interpretation = request.interpretation or {}
             research_request = _research_request_of(
                 request,
                 interpretation,
-                language=_target_language(self, digest_store, session_id, languages),
+                language=target_language,
                 submission=submission,
                 assistant_message_of=assistant_message_of,
                 record_of=record_of,
@@ -494,7 +513,7 @@ class SessionService:
                         "research_request"
                     ] = research_request
             clarification = _clarification_of(
-                interpretation, request.id == active_pending_id
+                interpretation, request.id == active_pending_id, target_language
             )
             if clarification is not None and request.assistant_message_id is not None:
                 out.setdefault(request.assistant_message_id, {})[
@@ -503,6 +522,7 @@ class SessionService:
             offer = _offer_of(
                 interpretation,
                 active=request.status == "succeeded" and request.id == newest_id,
+                language=target_language,
             )
             if offer is not None and request.assistant_message_id is not None:
                 out.setdefault(request.assistant_message_id, {})[

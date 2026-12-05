@@ -386,6 +386,100 @@ describe('composer busy and blocked', () => {
   })
 })
 
+describe('composer subject choice', () => {
+  it('sends the chosen subject with no target, keeping the draft and the staged scope', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    draft.value = 'scratch'
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+
+    expect(controller.chooseSubject('Org/Model-7B')).toBe(true)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body).toMatchObject({ content: 'Org/Model-7B' })
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(sends[0]?.body.followup_target).toBeUndefined()
+    expect(marked[0]).toEqual({
+      text: 'Org/Model-7B',
+      sources: { names: [], perSource: null },
+    })
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
+  })
+
+  it('refuses a choice while busy or while a confirmation waits', async () => {
+    const busy = await ready()
+    busy.snapshot.value = { ...idleSnapshot(), state: 'streaming', requestId: 'r1' }
+
+    expect(busy.controller.chooseSubject('Alpha')).toBe(false)
+
+    expect(busy.sends).toEqual([])
+    expect(busy.controller.vm.value.notice).toBe('blocked')
+
+    const waiting = await ready({ confirmPending: () => true })
+
+    expect(waiting.controller.chooseSubject('Alpha')).toBe(false)
+
+    expect(waiting.sends).toEqual([])
+    expect(waiting.controller.vm.value.confirmPending).toBe(true)
+  })
+})
+
+describe('composer research offer', () => {
+  it('starts the offered research with its target, keeping the draft and the staged scope', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    draft.value = 'scratch'
+    controller.research({ digestId: 2, rank: 1, title: 'Other' })
+
+    expect(
+      controller.researchOffer({ ref, question: 'Can it run?', active: true, lang: 'en' }),
+    ).toBe(true)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body).toMatchObject({
+      content: 'Can it run?',
+      research_target: { digest_id: 15, display_rank: 3 },
+    })
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(marked[0]).toMatchObject({
+      text: 'Can it run?',
+      ref,
+      research: {
+        kind: 'research',
+        ref,
+        question: 'Can it run?',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: null,
+      },
+    })
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
+  })
+
+  it('refuses an offer that is no longer live, and one while busy', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const stale = await ready()
+
+    expect(
+      stale.controller.researchOffer({ ref, question: 'Can it run?', active: false, lang: 'en' }),
+    ).toBe(false)
+
+    expect(stale.sends).toEqual([])
+
+    const busy = await ready()
+    busy.snapshot.value = { ...idleSnapshot(), state: 'streaming', requestId: 'r1' }
+
+    expect(
+      busy.controller.researchOffer({ ref, question: 'Can it run?', active: true, lang: 'en' }),
+    ).toBe(false)
+
+    expect(busy.sends).toEqual([])
+    expect(busy.controller.vm.value.notice).toBe('blocked')
+  })
+})
+
 describe('composer text field', () => {
   it('takes the typed text and clears the text error once it is filled', async () => {
     const { controller, draft } = await ready()

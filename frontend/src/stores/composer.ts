@@ -27,7 +27,7 @@ import {
   type ComposerVm,
   type SourceOption,
 } from '@/vm/composer'
-import type { ResearchRequestVm, SentSourcesInput } from '@/vm/session'
+import type { ResearchOfferVm, ResearchRequestVm, SentSourcesInput } from '@/vm/session'
 import type { DraftScope, RefVm } from '@/vm/types'
 
 /** One `GET /sources` payload: the visible catalog and the names it hides. */
@@ -569,6 +569,44 @@ export function createComposerController(deps: ComposerDeps) {
   }
 
   /**
+   * Start one first research for an entry: shared by an unavailable reply's retry
+   * and an Ask reply's offer. The draft and the staged scope stay as they are.
+   */
+  function startFirstResearch(
+    ref: RefVm,
+    question: string,
+    sources: SentSourcesInput,
+    research: ResearchRequestVm,
+  ): boolean {
+    if (active.value) {
+      sendBlocked.value = true
+      return false
+    }
+    if (deps.loadFailed()) {
+      return false
+    }
+    if (confirmPending.value) {
+      confirmBlocked.value = true
+      return false
+    }
+    const sessionId = deps.session()?.id
+    if (sessionId === undefined) {
+      return false
+    }
+    errors.value = {}
+    sendBlocked.value = false
+    const body: PostMessageBody = {
+      content: question,
+      client_request_id: deps.newId(),
+      juya_item_mode: 'stories',
+      research_target: followupTargetPayload(ref),
+    }
+    deps.markUserSent(question, sources, ref, research)
+    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    return true
+  }
+
+  /**
    * Try again on an unavailable reply: resend the research it reported. The draft
    * and the staged scope stay as they are, and a busy thread refuses it.
    */
@@ -582,6 +620,17 @@ export function createComposerController(deps: ComposerDeps) {
     }
     if (request.kind === 'reanswer' && request.continuationOf !== null) {
       return reanswer(request.continuationOf, request.ref)
+    }
+    if (request.kind === 'research') {
+      return startFirstResearch(
+        request.ref,
+        request.question,
+        { names: [...selected.value], perSource: null },
+        request,
+      )
+    }
+    if (request.kind !== 'continuation' || request.continuationOf === null) {
+      return false
     }
     if (active.value) {
       sendBlocked.value = true
@@ -597,13 +646,7 @@ export function createComposerController(deps: ComposerDeps) {
       content: request.question,
       client_request_id: deps.newId(),
       juya_item_mode: 'stories',
-    }
-    if (request.kind === 'continuation' && request.continuationOf !== null) {
-      body.research_continuation_of = request.continuationOf
-    } else if (request.kind === 'research') {
-      body.research_target = followupTargetPayload(request.ref)
-    } else {
-      return false
+      research_continuation_of: request.continuationOf,
     }
     deps.markUserSent(
       request.question,
@@ -615,6 +658,24 @@ export function createComposerController(deps: ComposerDeps) {
     return true
   }
 
+  /**
+   * Start the research an Ask reply offered. Only the offer the API still reports
+   * as active can start one, so a stale button can never send.
+   */
+  function researchOffer(offer: ResearchOfferVm): boolean {
+    if (!offer.active) {
+      return false
+    }
+    return startFirstResearch(offer.ref, offer.question, { names: [], perSource: null }, {
+      kind: 'research',
+      ref: offer.ref,
+      question: offer.question,
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    })
+  }
+
   /** Read more sources: a new run with up to 6 more reads. */
   function readMore(recordRequestId: string, ref?: RefVm): boolean {
     return continuation(recordRequestId, 'Refresh', ref)
@@ -623,6 +684,39 @@ export function createComposerController(deps: ComposerDeps) {
   /** Re-answer from saved evidence: nothing is fetched. */
   function reanswer(recordRequestId: string, ref?: RefVm): boolean {
     return continuation(recordRequestId, 'Continue', ref)
+  }
+
+  /**
+   * Send the subject the reader picked from a pending research question. The
+   * backend matches the text to that question, so no target is sent, and the
+   * composer's draft and staged scope stay as the reader left them.
+   */
+  function chooseSubject(text: string): boolean {
+    if (active.value) {
+      sendBlocked.value = true
+      return false
+    }
+    if (deps.loadFailed()) {
+      return false
+    }
+    if (confirmPending.value) {
+      confirmBlocked.value = true
+      return false
+    }
+    const sessionId = deps.session()?.id
+    if (sessionId === undefined) {
+      return false
+    }
+    errors.value = {}
+    sendBlocked.value = false
+    const body: PostMessageBody = {
+      content: text,
+      client_request_id: deps.newId(),
+      juya_item_mode: 'stories',
+    }
+    deps.markUserSent(text, { names: [], perSource: null })
+    void deps.lifecycle.send(sessionId, body).catch(handleSendFailure)
+    return true
   }
 
   /** Stage a question about one saved record, replacing any staged entry. */
@@ -714,9 +808,11 @@ export function createComposerController(deps: ComposerDeps) {
     repeat,
     askAbout,
     research,
+    chooseSubject,
     askRecord,
     readMore,
     reanswer,
+    researchOffer,
     retryResearch,
     removeRef,
     cancel,

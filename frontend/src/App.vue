@@ -236,6 +236,8 @@ onUnmounted(() => {
         @read-more="(id, ref) => composer.readMore(id, ref)"
         @reanswer="(id, ref) => composer.reanswer(id, ref)"
         @ask-record="(id, ref) => composer.askRecord(id, ref)"
+        @choose-subject="composer.chooseSubject($event)"
+        @research-offer="composer.researchOffer($event)"
         @suggest="composer.prefill($event)"
         @reveal-done="thread.revealFinished()"
         @confirm-juya="onConfirmJuya($event)"

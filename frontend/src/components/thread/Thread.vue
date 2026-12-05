@@ -13,6 +13,8 @@ import HoverPreview from '@/components/thread/HoverPreview.vue'
 import InterruptedReply from '@/components/thread/InterruptedReply.vue'
 import MarkdownReply from '@/components/thread/MarkdownReply.vue'
 import RefChip from '@/components/thread/RefChip.vue'
+import ResearchClarify from '@/components/research/ResearchClarify.vue'
+import ResearchOffer from '@/components/research/ResearchOffer.vue'
 import ResearchReply from '@/components/research/ResearchReply.vue'
 import ResearchRunCard from '@/components/research/ResearchRunCard.vue'
 import RunCard from '@/components/thread/RunCard.vue'
@@ -25,7 +27,7 @@ import { shouldStickToBottom } from '@/lib/scroll'
 import { t, type LabelKey } from '@/i18n/labels'
 import { PENDING_MESSAGE_ID, type OlderPageResult } from '@/stores/thread'
 import type { MessageVm, RequestStateVm } from '@/vm'
-import type { RepeatVm, ResearchRequestVm } from '@/vm/session'
+import type { RepeatVm, ResearchOfferVm, ResearchRequestVm } from '@/vm/session'
 import type { EntryKind } from '@/vm/types'
 import type { DigestVm } from '@/vm/digest'
 import type { CancelledVm, RunVm } from '@/vm/run'
@@ -68,6 +70,10 @@ const emit = defineEmits<{
   reanswer: [recordRequestId: string, ref?: RefVm]
   /** Stage a question about one saved record, with the entry it is about. */
   askRecord: [recordRequestId: string, ref: RefVm]
+  /** Send one subject from a pending research question. */
+  chooseSubject: [text: string]
+  /** Start the research an Ask reply offered. */
+  researchOffer: [offer: ResearchOfferVm]
   suggest: [text: string]
   /** Run again; a reloaded row names its message so its own request is repeated. */
   runAgain: [messageId?: number]
@@ -348,6 +354,18 @@ function jumpTarget(message: MessageVm): { messageId: number; question: string }
   return used === undefined
     ? null
     : { messageId: used.id, question: used.researchRequest?.question ?? '' }
+}
+
+/**
+ * The first user message after this row. It answers a pending research question
+ * and retires an offer, before the reload updates the API's `active` flags.
+ */
+function nextUserAfter(message: MessageVm): MessageVm | null {
+  const index = props.messages.findIndex((item) => item.id === message.id)
+  if (index < 0) {
+    return null
+  }
+  return props.messages.slice(index + 1).find((item) => item.kind === 'user') ?? null
 }
 
 /** Scroll to a research reply and flash it; the section takes focus so the reader lands in it. */
@@ -678,7 +696,20 @@ defineExpose({ gotoRef })
             @reanswer="(id, ref) => emit('reanswer', id, ref)"
             @ask-record="(id, ref) => emit('askRecord', id, ref)"
           />
+          <ResearchClarify
+            v-else-if="message.clarification"
+            :clarification="message.clarification"
+            :message-id="message.id"
+            :next-user-text="nextUserAfter(message)?.text ?? null"
+            @choose="(text) => emit('chooseSubject', text)"
+          />
           <MarkdownReply v-else :text="message.text" />
+          <ResearchOffer
+            v-if="message.kind === 'markdown' && message.offer"
+            :offer="message.offer"
+            :answered="nextUserAfter(message) !== null"
+            @start="emit('researchOffer', message.offer)"
+          />
           <div
             v-if="message.replyRef && message.relatedRanks?.length"
             class="row-related"
