@@ -11,7 +11,7 @@
 
 A local-first Python research agent that generates **on-demand AI news digests** from **Juya** (default daily bulletin), **Hugging Face** trending models, **GitHub** trending repositories, **Zhihu** practitioner insights, and **Bilibili** sources. It ranks candidates, summarizes them with an LLM (or deterministic offline fakes), persists runs to SQLite, and exposes a **CLI**, a local/remote **HTTP + SSE API**, and a **Vue 3 web UI**.
 
-[Features](#features) · [Quick Start](#quick-start) · [Usage](#usage) · [Configuration](#configuration) · [Web UI & API](#web-ui--api) · [Testing](#testing) · [Documentation](#documentation)
+[Features](#features) · [Screenshots](#screenshots) · [Quick Start](#quick-start) · [Usage](#usage) · [Configuration](#configuration) · [Web UI & API](#web-ui--api) · [Testing](#testing) · [Documentation](#documentation)
 
 ---
 
@@ -23,6 +23,18 @@ A local-first Python research agent that generates **on-demand AI news digests**
 - **Historical search:** Search and reopen persisted digest items (`history-search`, `history-show`, and web chat equivalents) without live network calls.
 - **Offline-first demo mode:** Run everything locally with `--fake` using deterministic connectors and summarizers—no API keys required.
 - **Multiple interfaces:** Console entrypoint (`ai-news-agent`), FastAPI service (`/api/v1` with SSE streaming), and a Vue 3 frontend (`frontend/`).
+
+---
+
+## Screenshots
+
+| Multi-Source Daily Digest | Targeted Model Deep Dive |
+|---|---|
+| ![Multi-source daily digest view](docs/screenshots/1-digest.png) | ![Targeted deep dive on a Hugging Face model](docs/screenshots/2-deep-dive.png) |
+
+| Dark Mode & History Search | Source & Key Settings |
+|---|---|
+| ![Dark theme with historical digest search drawer](docs/screenshots/3-history-dark.png) | ![Settings modal for source profiles and API keys](docs/screenshots/4-settings.png) |
 
 ---
 
