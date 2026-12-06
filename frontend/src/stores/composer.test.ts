@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { ref, shallowRef } from 'vue'
 
@@ -6,7 +7,7 @@ import type { RequestLifecycle, RequestSnapshot } from '@/api/lifecycle'
 import { SseHttpError } from '@/api/sse'
 import { createComposerController, type ComposerDeps } from '@/stores/composer'
 import { PREFS_FAILED, TEXT_REQUIRED, parseSources } from '@/vm/composer'
-import type { SentSourcesInput } from '@/vm/session'
+import type { ResearchRequestVm, SentSourcesInput } from '@/vm/session'
 import type { RefVm } from '@/vm/types'
 
 const CATALOG = parseSources({
@@ -63,7 +64,8 @@ interface Harness {
   applied: SessionOut[]
   cancelCount: { value: number }
   patchError: { value: string | null }
-  marked: { text: string; sources: SentSourcesInput; ref?: RefVm | null }[]
+  marked: { text: string; sources: SentSourcesInput; ref?: RefVm | null; research?: ResearchRequestVm }[]
+  discarded: { count: number }
 }
 
 /** Composer controller wired to spies, so no HTTP layer is involved. */
@@ -77,6 +79,7 @@ function makeComposer(overrides: Partial<ComposerDeps> = {}): Harness {
   const cancelCount = { value: 0 }
   const patchError = { value: null as string | null }
   const marked: Harness['marked'] = []
+  const discarded = { count: 0 }
   let ids = 0
 
   const lifecycle = {
@@ -124,8 +127,17 @@ function makeComposer(overrides: Partial<ComposerDeps> = {}): Harness {
       applied.push(next)
     },
     runAgain: () => {},
-    markUserSent: (text, sources, ref) => {
-      marked.push(ref === undefined ? { text, sources } : { text, sources, ref })
+    recovery: () => null,
+    markUserSent: (text, sources, ref, research) => {
+      marked.push({
+        text,
+        sources,
+        ...(ref === undefined ? {} : { ref }),
+        ...(research === undefined ? {} : { research }),
+      })
+    },
+    discardPending: () => {
+      discarded.count += 1
     },
     newId: () => {
       ids += 1
@@ -145,6 +157,7 @@ function makeComposer(overrides: Partial<ComposerDeps> = {}): Harness {
     cancelCount,
     patchError,
     marked,
+    discarded,
   }
 }
 
@@ -380,6 +393,100 @@ describe('composer busy and blocked', () => {
   })
 })
 
+describe('composer subject choice', () => {
+  it('sends the chosen subject with no target, keeping the draft and the staged scope', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    draft.value = 'scratch'
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+
+    expect(controller.chooseSubject('Org/Model-7B')).toBe(true)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body).toMatchObject({ content: 'Org/Model-7B' })
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(sends[0]?.body.followup_target).toBeUndefined()
+    expect(marked[0]).toEqual({
+      text: 'Org/Model-7B',
+      sources: { names: [], perSource: null },
+    })
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
+  })
+
+  it('refuses a choice while busy or while a confirmation waits', async () => {
+    const busy = await ready()
+    busy.snapshot.value = { ...idleSnapshot(), state: 'streaming', requestId: 'r1' }
+
+    expect(busy.controller.chooseSubject('Alpha')).toBe(false)
+
+    expect(busy.sends).toEqual([])
+    expect(busy.controller.vm.value.notice).toBe('blocked')
+
+    const waiting = await ready({ confirmPending: () => true })
+
+    expect(waiting.controller.chooseSubject('Alpha')).toBe(false)
+
+    expect(waiting.sends).toEqual([])
+    expect(waiting.controller.vm.value.confirmPending).toBe(true)
+  })
+})
+
+describe('composer research offer', () => {
+  it('starts the offered research with its target, keeping the draft and the staged scope', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    draft.value = 'scratch'
+    controller.research({ digestId: 2, rank: 1, title: 'Other' })
+
+    expect(
+      controller.researchOffer({ ref, question: 'Can it run?', active: true, lang: 'en' }),
+    ).toBe(true)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body).toMatchObject({
+      content: 'Can it run?',
+      research_target: { digest_id: 15, display_rank: 3 },
+    })
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(marked[0]).toMatchObject({
+      text: 'Can it run?',
+      ref,
+      research: {
+        kind: 'research',
+        ref,
+        question: 'Can it run?',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: null,
+      },
+    })
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
+  })
+
+  it('refuses an offer that is no longer live, and one while busy', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const stale = await ready()
+
+    expect(
+      stale.controller.researchOffer({ ref, question: 'Can it run?', active: false, lang: 'en' }),
+    ).toBe(false)
+
+    expect(stale.sends).toEqual([])
+
+    const busy = await ready()
+    busy.snapshot.value = { ...idleSnapshot(), state: 'streaming', requestId: 'r1' }
+
+    expect(
+      busy.controller.researchOffer({ ref, question: 'Can it run?', active: true, lang: 'en' }),
+    ).toBe(false)
+
+    expect(busy.sends).toEqual([])
+    expect(busy.controller.vm.value.notice).toBe('blocked')
+  })
+})
+
 describe('composer text field', () => {
   it('takes the typed text and clears the text error once it is filled', async () => {
     const { controller, draft } = await ready()
@@ -470,6 +577,111 @@ describe('composer repeat', () => {
   })
 })
 
+/** A lifecycle whose send is refused before the backend saves anything. */
+function refusingLifecycle(error: unknown): RequestLifecycle {
+  return {
+    get state() {
+      return idleSnapshot()
+    },
+    async send(): Promise<void> {
+      throw error
+    },
+    async cancel(): Promise<void> {},
+    async resume(): Promise<void> {},
+    subscribe(): () => void {
+      return () => {}
+    },
+  } as unknown as RequestLifecycle
+}
+
+/** A send that stays open until the test refuses it. */
+function heldLifecycle(): { lifecycle: RequestLifecycle; refuse: () => void } {
+  let refuse = (): void => {}
+  const held = new Promise<void>((_resolve, reject) => {
+    refuse = () => reject(new Error('network down'))
+  })
+  const lifecycle = Object.assign(refusingLifecycle(null), { send: () => held })
+  return { lifecycle, refuse: () => refuse() }
+}
+
+describe('composer refused send', () => {
+  it('drops the pending message of a send the backend refused', async () => {
+    const { controller, draft, discarded } = await ready({
+      lifecycle: refusingLifecycle(new Error('network down')),
+    })
+    draft.value = 'Still there?'
+
+    controller.send()
+    await flushPromises()
+
+    expect(discarded.count).toBe(1)
+  })
+
+  it('puts the typed question and its chip back', async () => {
+    const { controller, draft } = await ready({
+      lifecycle: refusingLifecycle(new Error('network down')),
+    })
+    const entry: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    controller.askAbout(entry)
+    draft.value = 'Still there?'
+
+    controller.send()
+    await flushPromises()
+
+    expect(draft.value).toBe('Still there?')
+    expect(controller.targetRef.value).toEqual(entry)
+    expect(controller.draftScope.value).toBe('ask')
+  })
+
+  it('leaves what was typed while the send was open', async () => {
+    const held = heldLifecycle()
+    const { controller, draft } = await ready({ lifecycle: held.lifecycle })
+    draft.value = 'Still there?'
+    controller.send()
+    draft.value = 'A newer question'
+
+    held.refuse()
+    await flushPromises()
+
+    expect(draft.value).toBe('A newer question')
+  })
+
+  it('touches nothing once another conversation is open', async () => {
+    const held = heldLifecycle()
+    const { controller, draft, session, discarded } = await ready({ lifecycle: held.lifecycle })
+    draft.value = 'Still there?'
+    controller.send()
+    session.value = sessionOut({ id: 's2' })
+
+    held.refuse()
+    await flushPromises()
+
+    expect(draft.value).toBe('')
+    expect(discarded.count).toBe(0)
+    expect(controller.vm.value.errors).toEqual({})
+  })
+
+  it('undoes a send refused because the conversation is busy', async () => {
+    const harness = makeComposer()
+    const controller = createComposerController({
+      ...harness.deps,
+      lifecycle: Object.assign(refusingLifecycle(null), {
+        async send(): Promise<void> {
+          harness.snapshot.value = { ...idleSnapshot(), blocked: 'session_busy' }
+        },
+      }),
+    })
+    await controller.load()
+    harness.draft.value = 'Still there?'
+
+    controller.send()
+    await flushPromises()
+
+    expect(harness.discarded.count).toBe(1)
+    expect(harness.draft.value).toBe('Still there?')
+  })
+})
+
 describe('composer prefill', () => {
   it('fills the draft, clears the text error, and asks for focus', async () => {
     const { controller, draft } = await ready()
@@ -495,6 +707,292 @@ describe('composer prefill', () => {
     expect(controller.vm.value.ref).toEqual(ref)
     expect(controller.vm.value.placeholder).toBe('Ask about d15 #3…')
     expect(controller.focusToken.value).toBe(1)
+  })
+
+  it('stages a research entry without sending or discarding the draft', async () => {
+    const { controller, draft, sends } = await ready()
+    draft.value = 'scratch'
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+
+    controller.research(ref)
+
+    expect(draft.value).toBe('scratch')
+    expect(sends).toEqual([])
+    expect(controller.vm.value.ref).toEqual(ref)
+    expect(controller.vm.value.scope).toBe('research')
+    expect(controller.vm.value.placeholder).toBe('Ask one question about d15 #3…')
+    expect(controller.focusToken.value).toBe(1)
+
+    controller.askAbout(ref)
+    expect(controller.vm.value.scope).toBe('ask')
+    expect(draft.value).toBe('')
+  })
+
+  it('sends a research question for the staged entry and clears it', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    controller.research(ref)
+    draft.value = '  Can it run on 8 GB?  '
+
+    expect(controller.send()).toBe(true)
+
+    expect(sends[0]?.body).toMatchObject({
+      content: 'Can it run on 8 GB?',
+      research_target: { digest_id: 15, display_rank: 3 },
+    })
+    expect(sends[0]?.body.followup_action).toBeUndefined()
+    expect(sends[0]?.body.followup_target).toBeUndefined()
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(sends[0]?.body.client_request_id).toBeTruthy()
+    expect(marked[0]?.ref).toEqual(ref)
+    expect(draft.value).toBe('')
+    expect(controller.vm.value.ref).toBeNull()
+    expect(controller.vm.value.scope).toBe('none')
+  })
+
+  it('sends a research question with no source selected, since research reads none', async () => {
+    const { controller, draft, sends, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    await controller.toggleSource('juya')
+    expect(controller.selected.value).toEqual([])
+    controller.research(ref)
+    draft.value = 'Can it run on 8 GB?'
+
+    expect(controller.send()).toBe(true)
+    expect(sends[0]?.body.research_target).toEqual({ digest_id: 15, display_rank: 3 })
+    expect(marked[0]?.ref).toEqual(ref)
+  })
+
+  it('asks for a question, not a topic, when a research scope is blank', async () => {
+    const { controller, draft, sends } = await ready()
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+    draft.value = '   '
+
+    expect(controller.send()).toBe(false)
+    expect(controller.vm.value.errors).toEqual({ text: 'Type a question first.' })
+    expect(sends).toEqual([])
+  })
+
+  it('asks about a saved record without fetching, keeping its entry for the chip', async () => {
+    const { controller, draft, sends } = await ready()
+    draft.value = 'scratch'
+    const entry: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+
+    controller.askRecord('req-"research\\note', entry)
+
+    expect(draft.value).toBe('scratch')
+    expect(sends).toEqual([])
+    expect(controller.vm.value.scope).toBe('record')
+    expect(controller.vm.value.ref).toEqual(entry)
+    expect(controller.vm.value.recordId).toBe('req-"research\\note')
+    expect(controller.vm.value.placeholder).toBe('Ask about this saved research…')
+    expect(controller.focusToken.value).toBe(1)
+
+    draft.value = '  Which format?  '
+    expect(controller.send()).toBe(true)
+
+    expect(sends[0]?.body.content).toBe(
+      `Research record ${JSON.stringify('req-"research\\note')}: Which format?`,
+    )
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(sends[0]?.body.followup_action).toBeUndefined()
+    expect(sends[0]?.body.followup_target).toBeUndefined()
+    expect(controller.vm.value.scope).toBe('none')
+  })
+
+  it('drops a staged entry when the question moves to a saved record', async () => {
+    const { controller, sends } = await ready()
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+
+    controller.askRecord('req-research', { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+    controller.setText('Which format?')
+    controller.send()
+
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.content).toBe('Research record "req-research": Which format?')
+  })
+
+  it('reads more sources for a saved record immediately without touching the draft', async () => {
+    const harness = makeComposer()
+    const controller = createComposerController({
+      ...harness.deps,
+      lifecycle: {
+        ...harness.deps.lifecycle,
+        async send(sessionId: string, body: PostMessageBody): Promise<void> {
+          harness.sends.push({ sessionId, body })
+          harness.snapshot.value = { ...idleSnapshot(), state: 'streaming' }
+        },
+      } as RequestLifecycle,
+    })
+    await controller.load()
+    const { draft, sends } = harness
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+    draft.value = 'scratch'
+
+    expect(controller.readMore('req-research')).toBe(true)
+    expect(controller.readMore('req-research')).toBe(false)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body.content).toBe('Refresh')
+    expect(sends[0]?.body.research_continuation_of).toBe('req-research')
+    expect(sends[0]?.body.client_request_id).toBeTruthy()
+    expect(sends[0]?.body.research_target).toBeUndefined()
+    expect(sends[0]?.body.followup_action).toBeUndefined()
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
+    expect(controller.vm.value.ref?.digestId).toBe(15)
+  })
+
+  it('marks a research send with its research identity', async () => {
+    const { controller, draft, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    controller.research(ref)
+    draft.value = 'Can it run on 8 GB?'
+
+    controller.send()
+
+    expect(marked.at(-1)?.research).toEqual({
+      kind: 'research',
+      ref,
+      question: 'Can it run on 8 GB?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    })
+  })
+
+  it('marks a read-more continuation with its label, entry and the record it continues', async () => {
+    const { controller, marked } = await ready()
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+
+    expect(controller.readMore('req-research', ref)).toBe(true)
+
+    expect(marked.at(-1)).toMatchObject({
+      text: 'Read more sources',
+      research: {
+        kind: 'read_more',
+        ref,
+        retrieves: true,
+        continuationOf: 'req-research',
+      },
+    })
+  })
+
+  it('restores a cancelled research request as its question and chip, without sending', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'research',
+        ref,
+        question: 'Can it run on 8 GB?',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: null,
+      }),
+    })
+    draft.value = 'scratch'
+
+    controller.runAgain()
+
+    expect(draft.value).toBe('Can it run on 8 GB?')
+    expect(controller.vm.value.scope).toBe('research')
+    expect(controller.vm.value.ref).toEqual(ref)
+    expect(sends).toEqual([])
+  })
+
+  it('restores a saved question with its saved scope', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'saved_question',
+        ref,
+        question: 'Why?',
+        retrieves: false,
+        recordRequestId: 'req-research',
+        continuationOf: null,
+      }),
+    })
+
+    controller.runAgain()
+
+    expect(draft.value).toBe('Why?')
+    expect(controller.vm.value.scope).toBe('record')
+    expect(sends).toEqual([])
+  })
+
+  it('resends the research an unavailable reply reported, leaving the draft and scope alone', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'research',
+        ref,
+        question: 'Can it run on 8 GB?',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: null,
+      }),
+    })
+    draft.value = 'scratch'
+
+    expect(controller.retryResearch(9)).toBe(true)
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body).toMatchObject({
+      content: 'Can it run on 8 GB?',
+      research_target: { digest_id: 15, display_rank: 3 },
+    })
+    expect(sends[0]?.body.research_continuation_of).toBeUndefined()
+    expect(draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('none')
+  })
+
+  it('repeats a failed read-more once and leaves the draft alone', async () => {
+    const ref: RefVm = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const { controller, draft, sends } = await ready({
+      recovery: () => ({
+        kind: 'read_more',
+        ref,
+        question: 'Read more sources',
+        retrieves: true,
+        recordRequestId: null,
+        continuationOf: 'req-research',
+      }),
+    })
+    draft.value = 'scratch'
+
+    controller.runAgain()
+
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.body.research_continuation_of).toBe('req-research')
+    expect(sends[0]?.body.content).toBe('Refresh')
+    expect(draft.value).toBe('scratch')
+  })
+
+  it('re-answers from saved evidence with Continue, which fetches nothing', async () => {
+    const harness = makeComposer()
+    const controller = createComposerController({
+      ...harness.deps,
+      lifecycle: {
+        ...harness.deps.lifecycle,
+        async send(sessionId: string, body: PostMessageBody): Promise<void> {
+          harness.sends.push({ sessionId, body })
+          harness.snapshot.value = { ...idleSnapshot(), state: 'streaming' }
+        },
+      } as RequestLifecycle,
+    })
+    await controller.load()
+    controller.research({ digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' })
+    harness.draft.value = 'scratch'
+
+    expect(controller.reanswer('req-research')).toBe(true)
+    expect(controller.reanswer('req-research')).toBe(false)
+
+    expect(harness.sends).toHaveLength(1)
+    expect(harness.sends[0]?.body.content).toBe('Continue')
+    expect(harness.sends[0]?.body.research_continuation_of).toBe('req-research')
+    expect(harness.draft.value).toBe('scratch')
+    expect(controller.vm.value.scope).toBe('research')
   })
 
   it('sends the deep-dive bubble in the entry language', async () => {

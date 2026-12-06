@@ -52,6 +52,216 @@ function assistantMessage(over: Partial<MessageOut> = {}): MessageOut {
   } as MessageOut
 }
 
+const RESEARCH_VIEW = {
+  kind: 'research' as const,
+  record_request_id: 'req-research',
+  stop_reason: 'retrieval_limit',
+  continuation_available: true,
+  summary: 'Use `load_in_4bit=True`.',
+  documented: [
+    {
+      claim: 'CLM is an 8.2B reranker.',
+      assumptions: [],
+      citations: [{ source_number: 1, passage_id: 'e1:p1' }],
+    },
+  ],
+  estimates: [],
+  qualifications: [],
+  unresolved_gap: null,
+  limitations: [],
+  sources: [
+    {
+      number: 1,
+      url: 'https://huggingface.co/Contrastive-LM/CLM-v0.1-8B',
+      read: true,
+      outcome: 'retrieved' as const,
+      completeness: 'complete' as const,
+      relationship: 'original_source' as const,
+      publisher: null,
+      retrieved_at: '2026-10-01T20:04:00Z',
+      snapshot_at: null,
+      reused: false,
+      passages: [
+        { passage_id: 'e1:p1', text: 'CLM-v0.1-8B is an 8.2B-parameter reranker.' },
+      ],
+    },
+  ],
+  evidence_at: null,
+}
+
+function researchRequest(overrides: Record<string, unknown> = {}) {
+  return {
+    kind: 'research' as const,
+    target: { digest_id: 15, display_rank: 3 },
+    question: 'Can it run?',
+    retrieves: true,
+    language: 'en',
+    continues_message_id: null,
+    record_request_id: 'req-research',
+    ...overrides,
+  }
+}
+
+function researchMessage(id: number, overrides: Partial<MessageOut> = {}): MessageOut {
+  return assistantMessage({
+    id,
+    sequence: id,
+    content: 'Partial support was found.',
+    digest: null,
+    digest_id: null,
+    warnings: [],
+    research: {
+      record_request_id: 'req-research',
+      stop_reason: 'retrieval_limit',
+      continuation_available: true,
+    },
+    research_request: researchRequest(),
+    research_view: RESEARCH_VIEW,
+    ...overrides,
+  })
+}
+
+describe('Thread research', () => {
+  it('forwards research from a settled digest and a live one', async () => {
+    const [reply] = toMessages([assistantMessage()])
+    const settled = mount(Thread, { props: { messages: [reply!] } })
+    await settled.get('[data-od-id^="research-"]').trigger('click')
+    const expected = { digestId: 15, rank: 1, title: 'NVIDIA/OpenShell', lang: 'en' }
+    expect(settled.emitted('research')).toEqual([[expected]])
+
+    const live = mount(Thread, {
+      props: { messages: [], liveDigest: toDigestVm({ digest: DIGEST, digestId: 15 }) },
+    })
+    await live.get('[data-od-id^="research-"]').trigger('click')
+    expect(live.emitted('research')).toEqual([[expected]])
+  })
+})
+
+describe('Thread research buttons', () => {
+  function plainUser(id: number, content: string): MessageOut {
+    return assistantMessage({
+      id,
+      sequence: id,
+      role: 'user',
+      content,
+      digest: null,
+      digest_id: null,
+      warnings: [],
+    })
+  }
+
+  function clarifyReply(id: number, overrides: Partial<MessageOut> = {}): MessageOut {
+    return assistantMessage({
+      id,
+      sequence: id,
+      content: 'Which story should I research? Alpha launches; Beta launches',
+      digest: null,
+      digest_id: null,
+      warnings: [],
+      research_clarification: {
+        kind: 'story',
+        choices: ['Alpha launches', 'Beta launches'],
+        active: true,
+        language: 'en',
+      },
+      ...overrides,
+    })
+  }
+
+  function offerReply(id: number, overrides: Partial<MessageOut> = {}): MessageOut {
+    return assistantMessage({
+      id,
+      sequence: id,
+      content: 'Not enough evidence.',
+      digest: null,
+      digest_id: null,
+      warnings: [],
+      research_offer: {
+        target: { digest_id: 15, display_rank: 3 },
+        question: 'Can it run?',
+        active: true,
+        language: 'zh-CN',
+      },
+      ...overrides,
+    })
+  }
+
+  it('replaces a subject question with buttons and sends the exact choice', async () => {
+    const [user, reply] = toMessages([plainUser(1, 'Research this issue'), clarifyReply(2)])
+    const wrapper = mount(Thread, { props: { messages: [user!, reply!] } })
+
+    expect(wrapper.find('[data-od-id="research-clarify"]').exists()).toBe(true)
+    expect(wrapper.find('.md').exists()).toBe(false)
+    const buttons = wrapper.findAll('.clarify button')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0]?.attributes('disabled')).toBeUndefined()
+
+    await buttons[1]?.trigger('click')
+
+    expect(wrapper.emitted('chooseSubject')).toEqual([['Beta launches']])
+  })
+
+  it('keeps an entry clarification as its text question', () => {
+    const [reply] = toMessages([
+      clarifyReply(2, {
+        content: 'Which saved entry should I research?',
+        research_clarification: {
+          kind: 'entry',
+          choices: [],
+          active: true,
+          language: null,
+        },
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [reply!] } })
+
+    expect(wrapper.find('[data-od-id="research-clarify"]').exists()).toBe(false)
+    expect(wrapper.get('.md').text()).toContain('Which saved entry should I research?')
+  })
+
+  it('retires a clarification and marks the answer once a message follows', () => {
+    const [user, reply, answer] = toMessages([
+      plainUser(1, 'Research this issue'),
+      clarifyReply(2),
+      plainUser(3, 'beta launches'),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [user!, reply!, answer!] } })
+    const buttons = wrapper.findAll('.clarify button')
+
+    expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(buttons[1]?.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('.clarify-lead').exists()).toBe(true)
+    expect(wrapper.find('.help').exists()).toBe(false)
+  })
+
+  it('shows the offer under its reply and starts research until a message follows', async () => {
+    const [user, reply] = toMessages([plainUser(1, 'Can it run?'), offerReply(2)])
+    const wrapper = mount(Thread, { props: { messages: [user!, reply!] } })
+    const button = wrapper.get('[data-od-id="research-offer-start"]')
+
+    expect(wrapper.find('.md').exists()).toBe(true)
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+
+    expect(wrapper.emitted('researchOffer')).toHaveLength(1)
+    expect(wrapper.emitted('researchOffer')?.[0]?.[0]).toMatchObject({
+      question: 'Can it run?',
+      ref: { digestId: 15, rank: 3 },
+      lang: 'zh-CN',
+    })
+
+    const later = toMessages([
+      plainUser(1, 'Can it run?'),
+      offerReply(2),
+      plainUser(3, 'Thanks'),
+    ])
+    const retired = mount(Thread, { props: { messages: later } })
+
+    expect(retired.get('[data-od-id="research-offer-start"]').attributes('disabled')).toBeDefined()
+  })
+})
+
 describe('Thread', () => {
   it('links an assistant reply to its reference as the prototype does', () => {
     const [user, reply] = toMessages(
@@ -341,6 +551,155 @@ describe('Thread', () => {
     expect(wrapper.find('.ai-label').exists()).toBe(false)
   })
 
+  it('tags a sent research message with its scope, not a plain reference chip', () => {
+    const request = (kind: string, retrieves: boolean) => ({
+      kind,
+      target: { digest_id: 15, display_rank: 3 },
+      question: 'Can it run?',
+      retrieves,
+      language: 'en',
+      continues_message_id: null,
+      record_request_id: 'req-research',
+    })
+    const [more, saved] = toMessages([
+      assistantMessage({
+        id: 1,
+        sequence: 1,
+        role: 'user',
+        content: 'Refresh',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+        research_request: request('read_more', true) as never,
+      }),
+      assistantMessage({
+        id: 2,
+        sequence: 2,
+        role: 'user',
+        content: 'Research record "req-research": Can it run?',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+        research_request: request('saved_question', false) as never,
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [more!, saved!] } })
+
+    const chips = wrapper.findAll('[data-od-id="message-ref-chip"]')
+    expect(chips[0]?.classes()).toContain('scope-more')
+    expect(chips[0]?.text()).toContain('Research continued')
+    expect(chips[1]?.classes()).toContain('scope-saved')
+    expect(chips[1]?.text()).toContain('Saved research · re:')
+    expect(wrapper.findAll('.bubble').map((bubble) => bubble.text())).toEqual([
+      'Read more sources',
+      'Can it run?',
+    ])
+  })
+
+  it('says what a cancelled research message left unchanged, reloaded or live', () => {
+    const cancelledRow = (kind: 'research' | 'reanswer') =>
+      toMessages([
+        assistantMessage({
+          id: 1,
+          sequence: 1,
+          content: 'The request was cancelled.',
+          digest: null,
+          digest_id: null,
+          warnings: [],
+          research_request: {
+            kind,
+            target: { digest_id: 15, display_rank: 3 },
+            question: 'Can it run?',
+            retrieves: kind === 'research',
+            language: 'en',
+            continues_message_id: null,
+            record_request_id: 'req-research',
+          } as never,
+        }),
+      ])
+    const research = mount(Thread, { props: { messages: cancelledRow('research') } })
+    expect(research.get('[data-od-id="cancelled-reply"]').text()).toContain(
+      'No research record was saved.',
+    )
+    const saved = mount(Thread, { props: { messages: cancelledRow('reanswer') } })
+    expect(saved.get('[data-od-id="cancelled-reply"]').text()).toContain(
+      'Nothing was fetched and the saved research is unchanged.',
+    )
+  })
+
+  it('labels Run again in the language of a cancelled Chinese research request', () => {
+    const [row] = toMessages([
+      assistantMessage({
+        id: 5,
+        sequence: 5,
+        content: 'The request was cancelled.',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+        research_request: {
+          kind: 'research',
+          target: { digest_id: 20, display_rank: 3 },
+          question: '价格是多少？',
+          retrieves: true,
+          language: 'zh-CN',
+          continues_message_id: null,
+          record_request_id: 'req-research',
+        },
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [row!] } })
+
+    expect(wrapper.get('[data-od-id="cancelled-reply"] .act').text()).toBe('重新运行')
+  })
+
+  it('names a reloaded cancelled row to Run again, so its request is the one repeated', () => {
+    const [cancelledRow] = toMessages([
+      assistantMessage({
+        id: 7,
+        sequence: 7,
+        content: 'The request was cancelled.',
+        digest: null,
+        digest_id: null,
+        warnings: [],
+      }),
+    ])
+    const wrapper = mount(Thread, { props: { messages: [cancelledRow!] } })
+
+    wrapper.get('[data-od-id="cancelled-reply"] .act').trigger('click')
+
+    expect(wrapper.emitted('runAgain')).toEqual([[7]])
+  })
+
+  it('shows why research did not start as an alert with the action that fixes it', async () => {
+    const unavailable = (reason: 'tokenizer' | 'no_model' | 'no_handoff') =>
+      toMessages([
+        assistantMessage({
+          id: 9,
+          sequence: 9,
+          content: 'Research is not available yet; no investigation was started.',
+          digest: null,
+          digest_id: null,
+          warnings: [],
+          research_unavailable: reason,
+        }),
+      ])
+    const tokenizer = mount(Thread, { props: { messages: unavailable('tokenizer') } })
+    const retry = tokenizer.get('[data-od-id="research-unavailable-tokenizer"]')
+    expect(retry.attributes('role')).toBe('alert')
+    expect(retry.text()).toContain('Try again')
+    await retry.get('button').trigger('click')
+    expect(tokenizer.emitted('retryResearch')).toEqual([[9]])
+
+    const model = mount(Thread, { props: { messages: unavailable('no_model') } })
+    await model.get('[data-od-id="research-unavailable-model"] button').trigger('click')
+    expect(model.emitted('openKeys')).toEqual([[]])
+
+    const handoff = mount(Thread, { props: { messages: unavailable('no_handoff') } })
+    const note = handoff.get('[data-od-id="research-unavailable-handoff"]')
+    expect(note.text()).toContain('Research is not available yet')
+    expect(note.find('button').exists()).toBe(false)
+  })
+
   it('labels an assistant reply with the agent name and clock time', () => {
     const wrapper = mount(Thread, {
       props: {
@@ -354,6 +713,165 @@ describe('Thread', () => {
 
     expect(wrapper.get('.ai-label').text()).toContain('Agent')
     expect(wrapper.get('.ai-label').text()).toContain('20:04')
+  })
+
+  it('shows a research answer its stop reason and actions', async () => {
+    const partial = mount(Thread, { props: { messages: [toMessageVm(researchMessage(2))] } })
+    const status = partial.get('[data-od-id="research-stop-line"]')
+    expect(status.text()).toContain('Stopped at the limit of 6 reads')
+    await partial.get('[data-od-id="research-read-more"]').trigger('click')
+    await partial.get('[data-od-id="research-reanswer"]').trigger('click')
+    await partial.get('[data-od-id="research-ask-saved"]').trigger('click')
+    const entry = { digestId: 15, rank: 3, title: '#3', lang: 'en' }
+    expect(partial.emitted('readMore')).toEqual([['req-research', entry]])
+    expect(partial.emitted('reanswer')).toEqual([['req-research', entry]])
+    expect(partial.emitted('askRecord')).toEqual([['req-research', entry]])
+
+    const finished = mount(Thread, {
+      props: {
+        messages: [
+          toMessageVm(
+            researchMessage(4, {
+              research_view: {
+                ...RESEARCH_VIEW,
+                stop_reason: 'model_stop',
+                continuation_available: false,
+              },
+            }),
+          ),
+        ],
+      },
+    })
+    expect(finished.find('[data-od-id="research-stop-line"]').exists()).toBe(false)
+    expect(finished.find('[data-od-id="research-read-more"]').exists()).toBe(false)
+    expect(finished.find('[data-od-id="research-reanswer"]').exists()).toBe(false)
+    expect(finished.find('[data-od-id="research-ask-saved"]').exists()).toBe(true)
+  })
+
+  it('renders a research reply as the structured answer, and any other reply as Markdown', () => {
+    const structured = mount(Thread, { props: { messages: [toMessageVm(researchMessage(2))] } })
+    expect(structured.find('section.ra').exists()).toBe(true)
+    expect(structured.find('.md').exists()).toBe(false)
+
+    const withoutView = mount(Thread, {
+      props: { messages: [toMessageVm(researchMessage(4, { research_view: null }))] },
+    })
+    expect(withoutView.find('section.ra').exists()).toBe(false)
+    expect(withoutView.get('.md').text()).toContain('Partial support was found.')
+    expect(withoutView.find('[data-od-id^="research-"]').exists()).toBe(false)
+
+    const ordinary = mount(Thread, {
+      props: {
+        messages: [
+          toMessageVm(
+            assistantMessage({ content: 'Ordinary.', digest: null, digest_id: null, warnings: [] }),
+          ),
+        ],
+      },
+    })
+    expect(ordinary.find('section.ra').exists()).toBe(false)
+    expect(ordinary.get('.md').text()).toContain('Ordinary.')
+  })
+
+  it('keeps one passage open across two research replies', async () => {
+    const messages = [
+      toMessageVm(researchMessage(2)),
+      toMessageVm(
+        researchMessage(4, {
+          research_request: researchRequest({ record_request_id: 'req-2' }),
+          research_view: { ...RESEARCH_VIEW, record_request_id: 'req-2' },
+        }),
+      ),
+    ]
+    const wrapper = mount(Thread, { props: { messages } })
+    const citations = () => wrapper.findAll('[data-od-id="citation-doc0-1"]')
+
+    await citations()[0]?.trigger('click')
+    expect(wrapper.findAll('[data-od-id="citation-passage"]')).toHaveLength(1)
+    expect(citations()[0]?.attributes('aria-expanded')).toBe('true')
+
+    await citations()[1]?.trigger('click')
+    const panels = wrapper.findAll('[data-od-id="citation-passage"]')
+    expect(panels).toHaveLength(1)
+    expect(panels[0]?.element.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe(
+      '4',
+    )
+    expect(citations()[0]?.attributes('aria-expanded')).toBe('false')
+    expect(citations()[1]?.attributes('aria-expanded')).toBe('true')
+  })
+
+  it('jumps from a continuation to the reply it continues, and highlights it', async () => {
+    const scrolled = observeScroll()
+    const messages = [
+      toMessageVm(researchMessage(2)),
+      toMessageVm(
+        researchMessage(4, {
+          research_request: researchRequest({
+            kind: 'read_more',
+            record_request_id: 'req-2',
+            continues_message_id: 2,
+          }),
+          research_view: { ...RESEARCH_VIEW, record_request_id: 'req-2' },
+        }),
+      ),
+    ]
+    const wrapper = mount(Thread, { props: { messages }, attachTo: document.body })
+    const link = wrapper.get('[data-od-id="research-jump"]')
+    expect(link.text()).toBe('Continues the research above')
+
+    await link.trigger('click')
+
+    const target = wrapper.get('[data-message-id="2"]')
+    expect(scrolled).toEqual([target.element])
+    expect(target.classes()).toContain('hl')
+    expect(document.activeElement).toBe(target.get('section.ra').element)
+
+    const unloaded = mount(Thread, {
+      props: {
+        messages: [
+          toMessageVm(
+            researchMessage(6, {
+              research_request: researchRequest({
+                kind: 'read_more',
+                record_request_id: 'req-2',
+                continues_message_id: 5,
+              }),
+            }),
+          ),
+        ],
+      },
+    })
+    expect(unloaded.find('[data-od-id="research-jump"]').exists()).toBe(false)
+    expect(unloaded.get('.ra-top').text()).toContain('Continues the research above')
+  })
+
+  it('a saved question links to the loaded research it uses, or says so plainly', async () => {
+    const scrolled = observeScroll()
+    const asked = toMessageVm(
+      researchMessage(6, {
+        research_request: researchRequest({
+          kind: 'saved_question',
+          retrieves: false,
+          question: 'Why?',
+        }),
+        research_view: { ...RESEARCH_VIEW, kind: 'saved', continuation_available: false },
+      }),
+    )
+    const loaded = mount(Thread, {
+      props: { messages: [toMessageVm(researchMessage(2)), asked] },
+      attachTo: document.body,
+    })
+
+    const link = loaded.get('[data-od-id="research-jump"]')
+    expect(link.text()).toBe('Uses the research “Can it run?”')
+    await link.trigger('click')
+    const target = loaded.get('[data-message-id="2"]')
+    expect(scrolled).toEqual([target.element])
+    expect(target.classes()).toContain('hl')
+
+    const alone = mount(Thread, { props: { messages: [asked] } })
+    expect(alone.find('[data-od-id="research-jump"]').exists()).toBe(false)
+    expect(alone.get('[data-od-id="saved-evidence-line"]').text()).toContain('Uses earlier research')
   })
 
   it('sanitizes the markdown of a plain assistant reply', () => {

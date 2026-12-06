@@ -46,6 +46,9 @@ export interface JuyaVm {
 }
 
 /** Stable ref for Deep dive / Ask about this and transcript chips. */
+/** What a staged composer reference will send as. */
+export type DraftScope = 'none' | 'ask' | 'research' | 'record'
+
 export interface RefVm {
   digestId: number
   rank: number

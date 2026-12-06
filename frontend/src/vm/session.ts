@@ -8,6 +8,7 @@ import { t, timeframeLabel, type UiLang } from '@/i18n/labels'
 import { sourceKindOf, sourceLabel, toDigestVm, toWarningVm } from '@/vm/digest'
 import type { DigestVm, WarningVm } from '@/vm/digest'
 import { textOrNull } from '@/vm/entries'
+import { toResearchViewVm, type ResearchViewVm } from '@/vm/research'
 import type { EntryKind, FollowupActionVm, RefVm } from '@/vm/types'
 
 /** Exact assistant content the backend writes when a request is cancelled. */
@@ -109,6 +110,57 @@ export interface MessageVm {
   repeat?: RepeatVm
   /** A Juya request waiting for confirmation before the digest is written. */
   juyaConfirm?: JuyaConfirmVm
+  /** A saved research reply: the record its controls act on, and why it stopped. */
+  research?: ResearchReplyVm
+  /** Assistant message: the structured research reply, when the API sends one. */
+  researchView?: ResearchViewVm
+  /** What this message asked research to do, on the user row and on its reply. */
+  researchRequest?: ResearchRequestVm
+  /** Why research did not start, on a reply that reports it. */
+  unavailable?: ResearchUnavailableVm
+  /** A pending research question with the subjects it offers. */
+  clarification?: ResearchClarificationVm
+  /** An Ask reply's offer to research the same question for its entry. */
+  offer?: ResearchOfferVm
+}
+
+/** An Ask reply's offer: the entry, the question, and whether it is still live. */
+export interface ResearchOfferVm {
+  ref: RefVm
+  question: string
+  active: boolean
+  lang: UiLang
+}
+
+/** One pending research question: a variant or a story, and its choices. */
+export interface ResearchClarificationVm {
+  kind: 'variant' | 'story'
+  choices: string[]
+  active: boolean
+  lang: UiLang
+}
+
+export type ResearchUnavailableVm = NonNullable<MessageOut['research_unavailable']>
+
+/** A research message's request, as the thread shows and recovers it. */
+export interface ResearchRequestVm {
+  kind: 'research' | 'read_more' | 'reanswer' | 'continuation' | 'saved_question'
+  /** The entry the request asked about; its title falls back to `#rank`. */
+  ref: RefVm
+  question: string
+  retrieves: boolean
+  recordRequestId: string | null
+  /** The record request this one continues; null for a first research. */
+  continuationOf: string | null
+}
+
+/** The controls a saved research reply keeps after the live answer stands down. */
+export interface ResearchReplyVm {
+  recordRequestId: string
+  stopReason: string
+  continuationAvailable: boolean
+  /** The entry the research asked about; its title falls back to `#rank` as follow-up targets do. */
+  ref?: RefVm
 }
 
 /** The pending Juya confirmation shown in the thread. */
@@ -263,6 +315,11 @@ export function groupSessions(sessions: SessionOut[], now: Date): SessionGroupVm
     groups.push({ label: vm.groupLabel, sessions: [vm] })
   }
   return groups
+}
+
+/** One saved language, defaulting to English when absent or unknown. */
+function uiLang(value: string | null | undefined): UiLang {
+  return value === 'zh-CN' ? 'zh-CN' : 'en'
 }
 
 /** Map `(digest_id, display_rank)` → entry title from digest messages in the transcript. */
@@ -577,6 +634,27 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
     text: message.content,
     createdAt: message.created_at,
     warnings: warnings.map((warning) => toWarningVm(warning)),
+    research: researchReply(message, titles),
+  }
+  if (message.research_request) {
+    vm.researchRequest = researchRequestVm(message.research_request, titles)
+    if (message.role === 'user') {
+      vm.text = researchUserText(vm.researchRequest, message.content)
+      vm.ref = vm.researchRequest.ref
+    }
+  }
+  if (message.research_unavailable) {
+    vm.unavailable = message.research_unavailable
+  }
+  if (message.role !== 'user' && message.research_view) {
+    const request = vm.researchRequest
+    vm.researchView = toResearchViewVm(message.research_view, {
+      lang: request?.ref.lang ?? 'en',
+      ref: request?.ref ?? null,
+      retrieves: request?.retrieves ?? true,
+      requestKind: request?.kind ?? null,
+      continuesMessageId: message.research_request?.continues_message_id ?? null,
+    })
   }
   if (message.role === 'user') {
     vm.kind = 'user'
@@ -649,8 +727,36 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
     vm.alert = { kind: 'failed', message: vm.text, canRunAgain: true }
     return vm
   }
-  if (context?.previousUserRef !== undefined && context?.previousUserRef !== null) {
+  if (vm.researchRequest !== undefined) {
+    // A research reply names its own entry, so the link survives a question on an older page.
+    vm.replyRef = vm.researchRequest.ref
+  } else if (context?.previousUserRef !== undefined && context?.previousUserRef !== null) {
     vm.replyRef = context.previousUserRef
+  }
+  const clarification = message.research_clarification
+  if (
+    message.role !== 'user' &&
+    clarification !== undefined &&
+    clarification !== null &&
+    clarification.kind !== 'entry' &&
+    (clarification.choices ?? []).length > 0
+  ) {
+    // Only a subject question becomes buttons; an entry clarification keeps its text.
+    vm.clarification = {
+      kind: clarification.kind,
+      choices: [...(clarification.choices ?? [])],
+      active: clarification.active,
+      lang: uiLang(clarification.language),
+    }
+  }
+  const offer = message.research_offer
+  if (message.role !== 'user' && offer !== undefined && offer !== null) {
+    vm.offer = {
+      ref: researchRef(offer.target, offer.language, titles),
+      question: offer.question,
+      active: offer.active,
+      lang: uiLang(offer.language),
+    }
   }
   attachDeepDiveRelated(vm, context, message.followup_related_display_ranks)
   return vm
@@ -662,6 +768,69 @@ export function toMessageVm(message: MessageOut, context?: MessageMapContext): M
  * carries them on the message, so they survive the digest being on an older page;
  * the loaded digest rows stay as the fallback.
  */
+function researchReply(
+  message: MessageOut,
+  titles: Map<string, string>,
+): ResearchReplyVm | undefined {
+  const research = message.research
+  if (message.role !== 'assistant' || research == null) {
+    return undefined
+  }
+  const reply: ResearchReplyVm = {
+    recordRequestId: research.record_request_id,
+    stopReason: research.stop_reason,
+    continuationAvailable: research.continuation_available,
+  }
+  const target = message.research_request?.target
+  if (target !== undefined && target !== null) {
+    reply.ref = researchRef(target, message.research_request?.language, titles)
+  }
+  return reply
+}
+
+/**
+ * What a research user row says: the saved question alone, the action's label for
+ * a read-more or re-answer, and what was typed otherwise.
+ */
+function researchUserText(request: ResearchRequestVm, content: string): string {
+  const lang = request.ref.lang ?? 'en'
+  if (request.kind === 'saved_question') {
+    return request.question
+  }
+  if (request.kind === 'read_more') {
+    return t(lang, 'readMoreAction')
+  }
+  if (request.kind === 'reanswer') {
+    return t(lang, 'reanswerAction')
+  }
+  return content
+}
+
+function researchRef(
+  target: FollowupTarget,
+  language: string | null | undefined,
+  titles: Map<string, string>,
+): RefVm {
+  return {
+    ...followupTargetToRef(target, titles),
+    ...(language === 'en' || language === 'zh-CN' ? { lang: language as UiLang } : {}),
+  }
+}
+
+function researchRequestVm(
+  request: NonNullable<MessageOut['research_request']>,
+  titles: Map<string, string>,
+): ResearchRequestVm {
+  return {
+    kind: request.kind,
+    ref: researchRef(request.target, request.language, titles),
+    question: request.question,
+    retrieves: request.retrieves,
+    recordRequestId: request.record_request_id ?? null,
+    continuationOf: request.continuation_of ?? null,
+  }
+}
+
 function attachDeepDiveRelated(
   vm: MessageVm,
   context: MessageMapContext | undefined,

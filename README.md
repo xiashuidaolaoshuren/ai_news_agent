@@ -60,6 +60,9 @@ Copy [`.env.example`](.env.example) to `.env` and fill values as needed (never c
 | `AI_NEWS_AGENT_REMOTE` | Optional | `1`/`true`/`yes`/`on` enables remote mode without the `--remote` flag |
 | `AI_NEWS_AGENT_CORS_ORIGINS` | Deployed frontend | Comma-separated browser origins for CORS. Wildcards are rejected; unset keeps the loopback dev origins. |
 | `AI_NEWS_AGENT_ALLOW_LOCAL_LLM` | Optional | `1`/`true`/`yes`/`on` lets remote mode use a local/private/plain-HTTP LLM base URL |
+| `AI_NEWS_AGENT_RESEARCH_SCOPES_FILE` | Optional | Path to a JSON list of application-verified `ApprovedResearchScope` grants for entry-bound research. A grant applies only to its exact source and subject, and its documentation entry point must be linked from the saved original page. Malformed configuration grants nothing. Research also needs a model whose tokenizer is known to `tiktoken`, or `deepseek-flash` (counted with DeepSeek's official tokenizer, pinned to one Hugging Face revision and checksum, downloaded on first use). Other models are reported as unavailable and send no request. Research requests for `deepseek-flash` turn thinking off and ask for JSON. |
+
+Chat commands for stored research: after a research turn, its reply names `Research record "<request-id>"`. Send `Research record "<request-id>": <question>` to ask about that saved evidence without a new fetch, `Continue` (with the continuation request field) to investigate the remaining gap from saved evidence, or `Refresh: <question>` to authorize new bounded retrieval.
 
 SQLite defaults to `./digest.sqlite` in the current working directory unless you pass `--db-path`. Database files matching `*.db` are gitignored.
 

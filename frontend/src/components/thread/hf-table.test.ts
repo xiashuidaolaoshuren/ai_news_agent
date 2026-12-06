@@ -89,6 +89,32 @@ describe('HfTable', () => {
   })
 })
 
+describe('HfTable research', () => {
+  it('offers research only when the digest opts in', async () => {
+    const entry = hfEntry()
+    const plain = mount(HfTable, { props: { entries: [entry], digestId: DIGEST_ID } })
+    expect(plain.find('[data-od-id="research-hf-2"]').exists()).toBe(false)
+
+    const wrapper = mount(HfTable, {
+      props: { entries: [entry], digestId: DIGEST_ID, research: true },
+    })
+    const research = wrapper.get('[data-od-id="research-hf-2"]')
+    expect(research.attributes('aria-label')).toBe('Research: Edge0/Audio8-ASR-Infinite')
+    await research.trigger('click')
+
+    expect(wrapper.emitted('research')).toEqual([
+      [
+        {
+          digestId: DIGEST_ID,
+          rank: entry.rank,
+          title: 'Edge0/Audio8-ASR-Infinite',
+          lang: 'en',
+        },
+      ],
+    ])
+  })
+})
+
 describe('HfTable language', () => {
   it('uses Chinese headers and actions for zh-CN entries and keeps pipeline tags raw', () => {
     const wrapper = mount(HfTable, {

@@ -170,3 +170,18 @@
     display: none;
   }
 }
+
+/* Research run card: the target may wrap, and the elapsed time keeps its place. */
+.run .run-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.run .run-title .ref {
+  margin: 0 4px;
+  font-size: 11.5px;
+}
+
+.run-head .elapsed {
+  flex: none;
+}

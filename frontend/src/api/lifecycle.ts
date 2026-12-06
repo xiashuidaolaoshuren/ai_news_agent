@@ -73,7 +73,7 @@ export interface RequestLifecycle {
   send(sessionId: string, body: PostMessageBody): Promise<void>
   continueJuya(sessionId: string, requestId: string): Promise<void>
   cancel(): Promise<void>
-  resume(sessionId: string, requestId: string): Promise<void>
+  resume(sessionId: string, requestId: string, intent?: string | null): Promise<void>
   subscribe(listener: (snapshot: RequestSnapshot) => void): () => void
 }
 
@@ -222,7 +222,12 @@ export function createRequestLifecycle(deps: LifecycleDeps): RequestLifecycle {
       emit({ state: 'failed' })
       return
     }
-    for (let attempt = startAttempt; attempt <= backoffMs.length; attempt += 1) {
+    // A research run can take about 90 seconds on the server. While it keeps
+    // answering `active`, keep polling it for about three minutes in all.
+    const patient =
+      snapshot.intent === 'research' || snapshot.intent === 'research_followup'
+    const maxAttempts = patient ? backoffMs.length + 10 : backoffMs.length
+    for (let attempt = startAttempt; attempt <= maxAttempts; attempt += 1) {
       if (isSuperseded(token)) {
         return
       }
@@ -246,6 +251,10 @@ export function createRequestLifecycle(deps: LifecycleDeps): RequestLifecycle {
       if (record !== null && record.status !== 'active') {
         await settleFromStatus(sessionId, record)
         return
+      }
+      if (patient && record === null && attempt > backoffMs.length) {
+        // A research poll that fails once the normal attempts are spent ends it.
+        break
       }
     }
     emit({ state: 'failed', nextDelayMs: null })
@@ -360,10 +369,14 @@ export function createRequestLifecycle(deps: LifecycleDeps): RequestLifecycle {
     await settleFromStatus(sessionId, record)
   }
 
-  async function resume(sessionId: string, requestId: string): Promise<void> {
+  async function resume(
+    sessionId: string,
+    requestId: string,
+    intent: string | null = null,
+  ): Promise<void> {
     currentSessionId = sessionId
     const token = beginRun()
-    emit({ ...idleRequestSnapshot(), sessionId, requestId, state: 'reconnecting' })
+    emit({ ...idleRequestSnapshot(), sessionId, requestId, intent, state: 'reconnecting' })
     await reconnect(sessionId, 1, token)
   }
 

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MessageOut, RequestOut, SessionOut } from '@/api/generated/types.gen'
 import { createRequestLifecycle, type LifecycleDeps } from '@/api/lifecycle'
 import type { SseEvent } from '@/api/sse'
-import { createThreadController, PENDING_MESSAGE_ID, type MessagePage, type ThreadDeps } from '@/stores/thread'
+import { clockLabel, createThreadController, PENDING_MESSAGE_ID, type MessagePage, type ThreadDeps } from '@/stores/thread'
 import { toMessageVm } from '@/vm/session'
 
 function deferred<T = void>() {
@@ -237,6 +237,33 @@ describe('thread store session loading', () => {
     expect(store.controller.snapshot.value.state).not.toBe('streaming')
   })
 
+  it('forgets what this page sent once a Juya confirmation is answered', async () => {
+    const store = makeStore({
+      post: async () =>
+        events([
+          started,
+          { event: 'done', data: { request_id: 'r1', message_id: 1, run_id: null, path: 'juya_confirmation' } },
+        ]),
+      confirmJuya: async () => {},
+      loadMessages: async () => [message({ id: 2, sequence: 2, role: 'user', content: 'Hi' })],
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, {
+      kind: 'research',
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    })
+    await store.lifecycle.send('s1', { content: 'Can it run?', client_request_id: 'c1' })
+
+    await store.controller.confirmJuya(1, 'cancel')
+
+    expect(store.controller.recovery()).toBeNull()
+  })
+
   it('marks the conversation opening only for the load that opens it', async () => {
     const gate = deferred<MessageOut[]>()
     let opened = false
@@ -318,6 +345,59 @@ describe('thread store session loading', () => {
     expect(store.controller.run.value?.reconnect?.ok).toBe(true)
   })
 
+  it('shows the research card when reopening a session with an active research request', async () => {
+    const poll = deferred<RequestOut>()
+    const startedAt = '2026-10-01T20:10:00Z'
+    const store = makeStore({
+      loadMessages: async () => [
+        message({
+          id: 1,
+          sequence: 1,
+          content: 'Research item 3: can it run?',
+          created_at: startedAt,
+          research_request: {
+            kind: 'research',
+            target: { digest_id: 15, display_rank: 3 },
+            question: 'Can it run?',
+            retrieves: true,
+            language: 'en',
+            continues_message_id: null,
+            record_request_id: 'req-1',
+          },
+        }),
+      ],
+      getRequest: async () => poll.promise,
+    })
+    void store.controller.openSession(sessionOut({ active_request_id: 'r1' }))
+    await waitFor(() => store.controller.snapshot.value.state === 'reconnecting')
+
+    expect(store.controller.run.value?.mode).toBe('research')
+    expect(store.controller.run.value?.research?.ref).toEqual({
+      digestId: 15,
+      rank: 3,
+      title: '#3',
+      lang: 'en',
+    })
+    // The request row's creation time is the start when this page did not send it.
+    expect(store.controller.run.value?.research?.startedAtMs).toBe(Date.parse(startedAt))
+    expect(store.controller.run.value?.startedAt).toBe(
+      clockLabel(new Date(Date.parse(startedAt))),
+    )
+
+    // Leaving and coming back resumes the same request and shows the same card.
+    await store.controller.openSession(sessionOut({ id: 's2' }))
+    void store.controller.openSession(sessionOut({ id: 's1', active_request_id: 'r1' }))
+    await waitFor(
+      () =>
+        store.controller.session.value?.id === 's1' &&
+        store.controller.snapshot.value.state === 'reconnecting',
+    )
+    expect(store.controller.run.value?.mode).toBe('research')
+
+    poll.resolve(requestOut({ status: 'succeeded' }))
+    await waitFor(() => store.controller.snapshot.value.state === 'succeeded')
+  })
+
   it('makes no request for a conversation that is not open', async () => {
     let loads = 0
     const store = makeStore({
@@ -363,6 +443,208 @@ describe('thread store pending user message', () => {
     expect(store.controller.visibleMessages.value).toEqual([])
   })
 
+  it('drops the pending message of a send the backend refused', async () => {
+    const store = makeStore({ loadMessages: async () => [] })
+    await store.controller.openSession(sessionOut())
+    store.controller.markUserSent('Still there?', SENT_SOURCES)
+
+    store.controller.discardPending()
+
+    expect(store.controller.visibleMessages.value).toEqual([])
+  })
+
+  it('gives a research send its request and no source chips on the pending row', async () => {
+    const hold = deferred()
+    const store = makeStore({
+      loadMessages: async () => [],
+      post: async () =>
+        (async function* generate() {
+          yield started
+          await hold.promise
+        })(),
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    const research = {
+      kind: 'research' as const,
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    }
+
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, research)
+
+    const pending = store.controller.visibleMessages.value[0]
+    expect(pending?.researchRequest).toEqual(research)
+    expect(pending?.chips).toBeUndefined()
+    hold.resolve()
+  })
+
+  it('shows the research card with its entry and client start time while it runs', async () => {
+    const hold = deferred()
+    const store = makeStore({
+      loadMessages: async () => [],
+      post: async () =>
+        (async function* generate() {
+          yield {
+            event: 'started',
+            data: { request_id: 'r1', user_message_id: 1, intent: 'research' },
+          } satisfies SseEvent
+          await hold.promise
+        })(),
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    const research = {
+      kind: 'research' as const,
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    }
+
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, research)
+    const sending = store.lifecycle.send('s1', { content: 'Can it run?' })
+    await waitFor(() => store.controller.run.value !== null)
+
+    const run = store.controller.run.value
+    expect(run?.mode).toBe('research')
+    expect(run?.research).toEqual({
+      ref,
+      retrieves: true,
+      lang: 'en',
+      startedAtMs: at(20, 14, 1).getTime(),
+    })
+    expect(run?.startedAt).toBe('20:14:01')
+
+    hold.resolve()
+    await sending
+  })
+
+  it('takes the target of a typed research message from the row the backend saves', async () => {
+    const hold = deferred()
+    const rows: MessageOut[] = [
+      message({
+        id: 1,
+        sequence: 1,
+        content: 'Earlier question',
+        research_request: {
+          kind: 'research',
+          target: { digest_id: 9, display_rank: 2 },
+          question: 'Earlier question',
+          retrieves: true,
+          language: 'en',
+          continues_message_id: null,
+          record_request_id: 'req-old',
+        },
+      }),
+    ]
+    const store = makeStore({
+      loadMessages: async () => [...rows],
+      post: async () =>
+        (async function* generate() {
+          yield {
+            event: 'started',
+            data: { request_id: 'r1', user_message_id: 42, intent: 'research' },
+          } satisfies SseEvent
+          await hold.promise
+        })(),
+    })
+    await store.controller.openSession(sessionOut())
+    // The server persisted the question before it reported `started`.
+    rows.push(
+      message({
+        id: 42,
+        sequence: 42,
+        content: 'Research item 3: can it run?',
+        research_request: {
+          kind: 'research',
+          target: { digest_id: 15, display_rank: 3 },
+          question: 'Can it run?',
+          retrieves: true,
+          language: 'en',
+          continues_message_id: null,
+          record_request_id: 'req-new',
+        },
+      }),
+    )
+
+    store.controller.markUserSent('Research item 3: can it run?', SENT_SOURCES)
+    const sending = store.lifecycle.send('s1', { content: 'Research item 3: can it run?' })
+    await waitFor(() => store.controller.run.value?.research?.ref != null)
+
+    expect(store.controller.run.value?.research?.ref).toEqual({
+      digestId: 15,
+      rank: 3,
+      title: '#3',
+      lang: 'en',
+    })
+    const pending = store.controller.visibleMessages.value.at(-1)
+    expect(pending?.researchRequest?.ref.digestId).toBe(15)
+    expect(pending?.researchRequest?.question).toBe('Can it run?')
+    // The loaded row from an earlier request is left as it was.
+    expect(store.controller.messages.value[0]?.text).toBe('Earlier question')
+
+    hold.resolve()
+    await sending
+  })
+
+  it('keeps the research card until the reloaded transcript holds the reply', async () => {
+    const gate = deferred()
+    let loads = 0
+    const store = makeStore({
+      loadMessages: async () => {
+        loads += 1
+        if (loads >= 2) {
+          await gate.promise
+        }
+        return []
+      },
+      post: async () =>
+        (async function* generate() {
+          yield {
+            event: 'started',
+            data: { request_id: 'r1', user_message_id: 1, intent: 'research' },
+          } satisfies SseEvent
+          yield {
+            event: 'done',
+            data: { request_id: 'r1', message_id: 2, run_id: null, path: 'research' },
+          } satisfies SseEvent
+        })(),
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    const research = {
+      kind: 'research' as const,
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: 'req-1',
+      continuationOf: null,
+    }
+
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, research)
+    const sending = store.lifecycle.send('s1', { content: 'Can it run?' })
+    await waitFor(() => store.controller.snapshot.value.state === 'succeeded')
+
+    // The reply row has not loaded, so the card stands in for it.
+    expect(store.controller.run.value?.mode).toBe('research')
+
+    gate.resolve()
+    await sending
+    await waitFor(() => store.controller.run.value === null)
+
+    // The question is not shown twice once the transcript holds it.
+    expect(
+      store.controller.visibleMessages.value.some(
+        (item) => item.id === PENDING_MESSAGE_ID,
+      ),
+    ).toBe(false)
+  })
+
   it('drops the pending message when another conversation is opened', async () => {
     const store = makeStore({ loadMessages: async () => [] })
     await store.controller.openSession(sessionOut())
@@ -373,6 +655,63 @@ describe('thread store pending user message', () => {
     await store.controller.openSession(sessionOut({ id: 's2' }))
 
     expect(store.controller.visibleMessages.value).toEqual([])
+  })
+})
+
+describe('thread store saved research', () => {
+  it('keeps a reloaded summary and drops a stale load from another conversation', async () => {
+    let release: (page: MessageOut[]) => void = () => undefined
+    const store = makeStore({
+      loadMessages: (sessionId) =>
+        sessionId === 's1'
+          ? Promise.resolve([
+              message({
+                id: 8,
+                sequence: 8,
+                role: 'assistant',
+                session_id: 's1',
+                content: 'Saved research answer.',
+                research: {
+                  record_request_id: 'req-research',
+                  stop_reason: 'retrieval_limit',
+                  continuation_available: true,
+                },
+              }),
+            ])
+          : new Promise<MessageOut[]>((resolve) => {
+              release = resolve
+            }),
+    })
+
+    const opening = store.controller.openSession(sessionOut({ id: 's2' }))
+    await store.controller.openSession(sessionOut())
+    await vi.waitFor(() =>
+      expect(store.controller.messages.value[0]?.research).toEqual({
+        recordRequestId: 'req-research',
+        stopReason: 'retrieval_limit',
+        continuationAvailable: true,
+      }),
+    )
+
+    release([
+      message({
+        id: 3,
+        sequence: 3,
+        role: 'assistant',
+        session_id: 's2',
+        content: 'Other conversation.',
+        research: {
+          record_request_id: 'other',
+          stop_reason: 'model_stop',
+          continuation_available: false,
+        },
+      }),
+    ])
+    await opening
+
+    expect(store.controller.messages.value.map((item) => item.research?.recordRequestId)).toEqual([
+      'req-research',
+    ])
   })
 })
 
@@ -761,6 +1100,41 @@ describe('thread store live run clocks', () => {  it('stamps the run start and e
     })
     expect(store.controller.run.value).toBeNull()
     expect(store.controller.alert.value).toBeNull()
+  })
+
+  it('says no research record was saved when a live research run is cancelled', async () => {
+    const store = makeStore({
+      loadMessages: async () => [],
+      post: async () =>
+        (async function* generate() {
+          yield started
+          yield {
+            event: 'error',
+            data: {
+              request_id: 'r1',
+              code: 'cancelled',
+              message: 'The request was cancelled.',
+              correlation_id: 'c1',
+            },
+          } satisfies SseEvent
+        })(),
+    })
+    await store.controller.openSession(sessionOut())
+    const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, {
+      kind: 'research',
+      ref,
+      question: 'Can it run?',
+      retrieves: true,
+      recordRequestId: null,
+      continuationOf: null,
+    })
+
+    await store.lifecycle.send('s1', { content: 'Can it run?' })
+
+    expect(store.controller.cancelled.value).toMatchObject({
+      research: { saved: false, lang: 'en' },
+    })
   })
 
   it('surfaces a failed run as the safe alert with Run again', async () => {
@@ -1313,6 +1687,83 @@ describe('thread store older messages', () => {
     await loading
 
     expect(store.controller.messages.value).toEqual([])
+  })
+})
+
+describe('thread store recovery', () => {
+  const ref = { digestId: 15, rank: 3, title: '#3', lang: 'en' as const }
+  const research = {
+    kind: 'research' as const,
+    ref,
+    question: 'Can it run?',
+    retrieves: true,
+    recordRequestId: 'req-research',
+    continuationOf: null,
+  }
+
+  function researchRow(id: number, kind: 'research' | 'read_more', content: string) {
+    return message({
+      id,
+      sequence: id,
+      role: 'user',
+      content,
+      research_request: {
+        kind,
+        target: { digest_id: 15, display_rank: 3 },
+        question: 'Can it run?',
+        retrieves: true,
+        language: 'en',
+        continues_message_id: null,
+        record_request_id: 'req-research',
+      },
+    })
+  }
+
+  it('recovers the request of a reloaded session from its last user message', async () => {
+    const store = makeStore({
+      loadMessages: async () => [message({ id: 1, sequence: 1, role: 'user', content: 'Hi' }), researchRow(2, 'research', 'Can it run?')],
+    })
+    await store.controller.openSession(sessionOut())
+    await waitFor(() => store.controller.messages.value.length > 0)
+
+    expect(store.controller.recovery()).toEqual(research)
+  })
+
+  it('recovers a request just sent in this page before its row is loaded', async () => {
+    const store = makeStore({ loadMessages: async () => [] })
+    await store.controller.openSession(sessionOut())
+
+    store.controller.markUserSent('Can it run?', SENT_SOURCES, ref, research)
+    expect(store.controller.recovery()).toEqual(research)
+
+    store.controller.markUserSent('Hello', SENT_SOURCES)
+    expect(store.controller.recovery()).toBeNull()
+  })
+
+  it('recovers a persisted row by its message id', async () => {
+    const store = makeStore({
+      loadMessages: async () => [researchRow(4, 'research', 'Can it run?')],
+    })
+    await store.controller.openSession(sessionOut())
+    await waitFor(() => store.controller.messages.value.length > 0)
+
+    expect(store.controller.recovery(4)).toEqual(research)
+    expect(store.controller.recovery(99)).toBeNull()
+  })
+
+  it('refills the draft from the last question, never from a read-more label', async () => {
+    const store = makeStore({
+      loadMessages: async () => [
+        message({ id: 1, sequence: 1, role: 'user', content: 'Hello' }),
+        researchRow(2, 'read_more', 'Refresh'),
+      ],
+    })
+    await store.controller.openSession(sessionOut())
+    await waitFor(() => store.controller.messages.value.length > 0)
+
+    store.controller.runAgain()
+
+    expect(store.controller.draft.value).toBe('Hello')
   })
 })
 

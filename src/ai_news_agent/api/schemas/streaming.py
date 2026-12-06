@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from ai_news_agent.api.schemas.digests import DigestView
 from ai_news_agent.models import ConnectorWarning
-from ai_news_agent.api.schemas.sessions import ResolvedRequestOut
+from ai_news_agent.api.schemas.sessions import ResearchSummaryOut, ResolvedRequestOut
 
 
 class StartedPayload(BaseModel):
@@ -61,6 +61,7 @@ class DonePayload(BaseModel):
     message_id: int
     run_id: int | None
     path: str
+    research: ResearchSummaryOut | None = None
 
 
 class ErrorPayload(BaseModel):

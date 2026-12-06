@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response, StreamingResponse
+from pydantic import ValidationError
 
 from ai_news_agent.api.deps import get_application
 from ai_news_agent.api.schemas.digests import build_digest_view
@@ -24,6 +25,11 @@ from ai_news_agent.api.schemas.sessions import (
     MessageOut,
     PostMessageBody,
     RequestOut,
+    ResearchClarificationOut,
+    ResearchOfferOut,
+    ResearchRequestOut,
+    ResearchSummaryOut,
+    ResearchViewOut,
     ResolvedRequestOut,
     SessionListPage,
     SessionOut,
@@ -60,6 +66,11 @@ from ai_news_agent.services.chat import (
 from ai_news_agent.services.composition import Application
 from ai_news_agent.services.conversation import request_from_payload
 from ai_news_agent.services.digest_views import build_digest_view_payload
+from ai_news_agent.services.research_view import (
+    SavedReply,
+    apply_saved_reply,
+    build_research_view,
+)
 from ai_news_agent.services.session_search import SessionSearchHit, search_sessions
 from ai_news_agent.services.session_records import (
     MessageRecord,
@@ -72,6 +83,7 @@ from ai_news_agent.services.session_service import (
     RequestInProgressError,
     SessionBusyError,
     SessionService,
+    resolve_session_entry,
 )
 from ai_news_agent.sources import ALLOWED_SOURCES
 from ai_news_agent.storage import DigestStore
@@ -223,6 +235,15 @@ def _chat_event_payload(event: ChatEvent, digest_store: DigestStore) -> tuple[st
             message_id=event.message_id,
             run_id=event.run_id,
             path=event.path,
+            research=(
+                None
+                if event.research is None
+                else ResearchSummaryOut(
+                    record_request_id=event.research.record_request_id,
+                    stop_reason=event.research.stop_reason,
+                    continuation_available=event.research.continuation_available,
+                )
+            ),
         ).model_dump(mode="json")
     if isinstance(event, ErrorEvent):
         return "error", ErrorPayload(
@@ -279,28 +300,15 @@ def _validate_followup_target(
     session_id: str,
     target: FollowupTarget,
 ) -> None:
-    ctx = application.digest_store.get_followup_context_for_digest(target.digest_id)
-    if ctx is None or ctx.digest is None:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="follow-up target digest not found",
+    try:
+        resolve_session_entry(
+            application.digest_store,
+            application.session_service,
+            session_id,
+            target.model_dump(),
         )
-    entry_count = len(ctx.digest.entries)
-    if target.display_rank < 1 or target.display_rank > entry_count:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="follow-up target rank not found on digest",
-        )
-    session_run_ids = {
-        request.run_id
-        for request in application.session_service.list_requests(session_id)
-        if request.run_id is not None
-    }
-    if ctx.run_id not in session_run_ids:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            detail="follow-up target digest not in session",
-        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"follow-up {exc}") from exc
 
 
 def _validate_repeat(
@@ -354,6 +362,9 @@ def _message_out(
     followup: dict[str, Any] | None = None,
     juya_confirmation: dict[str, Any] | None = None,
     related_cache: dict[int, dict[int, list[int]]] | None = None,
+    research: dict[str, object] | None = None,
+    research_view: dict[str, Any] | None = None,
+    research_meta: dict[str, Any] | None = None,
 ) -> MessageOut:
     digest = None
     digest_id = None
@@ -410,6 +421,20 @@ def _message_out(
         except (KeyError, TypeError, ValueError):
             juya_out = None
 
+    research_request_out = _research_out(
+        ResearchRequestOut, research_meta, "research_request"
+    )
+    clarification_out = _research_out(
+        ResearchClarificationOut, research_meta, "research_clarification"
+    )
+    offer_out = _research_out(ResearchOfferOut, research_meta, "research_offer")
+    unavailable_raw = (research_meta or {}).get("research_unavailable")
+    unavailable_out = (
+        unavailable_raw
+        if unavailable_raw in ("no_model", "tokenizer", "no_handoff")
+        else None
+    )
+
     return MessageOut(
         id=message.id,
         session_id=message.session_id,
@@ -427,7 +452,42 @@ def _message_out(
         followup_related_display_ranks=followup_related,
         juya_confirmation=juya_out,
         collection_outcome=collection_outcome,
+        research=ResearchSummaryOut(**research) if research else None,
+        research_view=ResearchViewOut(**research_view) if research_view else None,
+        research_request=research_request_out,
+        research_clarification=clarification_out,
+        research_offer=offer_out,
+        research_unavailable=unavailable_out,
     )
+
+
+def _research_out(
+    model: type[Any], meta: dict[str, Any] | None, key: str
+) -> Any:
+    """One research identity payload as its output model; None when absent or unusable."""
+    raw = (meta or {}).get(key)
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return model(**raw)
+    except ValidationError:
+        return None
+
+
+def _saved_reply_view(
+    digest_store: DigestStore, session_id: str, payload: object
+) -> dict[str, Any] | None:
+    """The saved-evidence view, rebuilt from the record it reuses; None if unusable."""
+    if not isinstance(payload, dict):
+        return None
+    try:
+        reply = SavedReply.model_validate(payload)
+    except ValidationError:
+        return None
+    record = digest_store.get_research_record(session_id, reply.record_request_id)
+    if record is None:
+        return None
+    return build_research_view(apply_saved_reply(record, reply), kind="saved")
 
 
 def _page_messages(
@@ -439,6 +499,7 @@ def _page_messages(
     requests: dict[int, dict[str, Any]] | None = None,
     followups: dict[int, dict[str, Any]] | None = None,
     juya_confirmations: dict[int, dict[str, Any]] | None = None,
+    research_meta: dict[int, dict[str, Any]] | None = None,
 ) -> MessageListPage:
     ordered = sorted(messages, key=lambda message: message.sequence, reverse=True)
     if cursor is not None:
@@ -452,6 +513,21 @@ def _page_messages(
         else None
     )
     related_cache: dict[int, dict[int, list[int]]] = {}
+    session_id = page[0].session_id if page else ""
+    assistant_ids = [message.id for message in page if message.role == "assistant"]
+    research = digest_store.research_summaries_for_messages(session_id, assistant_ids)
+    research_views = {
+        message_id: build_research_view(record, kind="research")
+        for message_id, record in digest_store.research_records_for_messages(
+            session_id, assistant_ids
+        ).items()
+    }
+    for message_id, projected in (research_meta or {}).items():
+        if message_id not in assistant_ids:
+            continue
+        view = _saved_reply_view(digest_store, session_id, projected.get("saved_reply"))
+        if view is not None:
+            research_views[message_id] = view
     return MessageListPage(
         messages=[
             _message_out(
@@ -461,6 +537,9 @@ def _page_messages(
                 (followups or {}).get(message.id),
                 (juya_confirmations or {}).get(message.id),
                 related_cache,
+                research.get(message.id),
+                research_views.get(message.id),
+                (research_meta or {}).get(message.id),
             )
             for message in page
         ],
@@ -720,6 +799,9 @@ def list_messages(
         juya_confirmations=application.session_service.juya_confirmation_projection(
             session_id
         ),
+        research_meta=application.session_service.research_projection(
+            session_id, digest_store=application.digest_store
+        ),
     )
 
 
@@ -760,6 +842,8 @@ async def post_message(
         juya_item_mode=body.juya_item_mode,
         followup_target=body.followup_target,
         followup_action=body.followup_action,
+        research_target=body.research_target,
+        research_continuation_of=body.research_continuation_of,
         repeat_of_user_message_id=body.repeat_of_user_message_id,
         replace_source=body.replace_source,
     )
@@ -773,6 +857,8 @@ async def post_message(
         ) from exc
     except KeyError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="session not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except SessionBusyError as exc:
         raise HTTPException(
             status.HTTP_409_CONFLICT,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import CancelledReply from '@/components/thread/CancelledReply.vue'
+import ResearchUnavailable from '@/components/research/ResearchUnavailable.vue'
 import CollectionFailed from '@/components/thread/CollectionFailed.vue'
 import ConversationSkeleton from '@/components/thread/ConversationSkeleton.vue'
 import DigestReply from '@/components/thread/DigestReply.vue'
@@ -12,6 +13,10 @@ import HoverPreview from '@/components/thread/HoverPreview.vue'
 import InterruptedReply from '@/components/thread/InterruptedReply.vue'
 import MarkdownReply from '@/components/thread/MarkdownReply.vue'
 import RefChip from '@/components/thread/RefChip.vue'
+import ResearchClarify from '@/components/research/ResearchClarify.vue'
+import ResearchOffer from '@/components/research/ResearchOffer.vue'
+import ResearchReply from '@/components/research/ResearchReply.vue'
+import ResearchRunCard from '@/components/research/ResearchRunCard.vue'
 import RunCard from '@/components/thread/RunCard.vue'
 import SourceLogo from '@/components/thread/SourceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -22,7 +27,7 @@ import { shouldStickToBottom } from '@/lib/scroll'
 import { t, type LabelKey } from '@/i18n/labels'
 import { PENDING_MESSAGE_ID, type OlderPageResult } from '@/stores/thread'
 import type { MessageVm, RequestStateVm } from '@/vm'
-import type { RepeatVm } from '@/vm/session'
+import type { RepeatVm, ResearchOfferVm, ResearchRequestVm } from '@/vm/session'
 import type { EntryKind } from '@/vm/types'
 import type { DigestVm } from '@/vm/digest'
 import type { CancelledVm, RunVm } from '@/vm/run'
@@ -58,8 +63,24 @@ const props = defineProps<{
 const emit = defineEmits<{
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
+  research: [ref: RefVm]
+  /** Read more sources of one saved investigation (a new run that retrieves). */
+  readMore: [recordRequestId: string, ref?: RefVm]
+  /** Re-answer from saved evidence; nothing is fetched. */
+  reanswer: [recordRequestId: string, ref?: RefVm]
+  /** Stage a question about one saved record, with the entry it is about. */
+  askRecord: [recordRequestId: string, ref: RefVm]
+  /** Send one subject from a pending research question. */
+  chooseSubject: [text: string]
+  /** Start the research an Ask reply offered. */
+  researchOffer: [offer: ResearchOfferVm]
   suggest: [text: string]
-  runAgain: []
+  /** Run again; a reloaded row names its message so its own request is repeated. */
+  runAgain: [messageId?: number]
+  /** Try the same research again, from the row that reported it unavailable. */
+  retryResearch: [messageId: number]
+  /** Open the Keys tab on the model row. */
+  openKeys: []
   /** Poll the request again after the reconnect attempts ran out. */
   retryPoll: []
   /** Ask for the page of messages before the oldest row on screen. */
@@ -80,6 +101,40 @@ const emit = defineEmits<{
  * A cancelled reply loaded from the transcript carries no live source counts and
  * no client clock, so only its copy is known.
  */
+/** A reloaded cancelled row, with the research copy when its request was research. */
+function persistedCancelled(message: MessageVm): CancelledVm {
+  const request = message.researchRequest
+  if (request === undefined) {
+    return PERSISTED_CANCELLED
+  }
+  return {
+    ...PERSISTED_CANCELLED,
+    research: { saved: !request.retrieves, lang: request.ref.lang ?? 'en' },
+  }
+}
+
+/**
+ * The scope a sent research message's chip shows: what its request did. A plain
+ * Ask or deep dive has no request, so it keeps the plain reference chip.
+ */
+function sentChipScope(
+  request: ResearchRequestVm | undefined,
+): 'research' | 'more' | 'record' | undefined {
+  if (request === undefined) {
+    return undefined
+  }
+  if (request.kind === 'research') {
+    return 'research'
+  }
+  if (request.kind === 'read_more' || (request.kind === 'continuation' && request.retrieves)) {
+    return 'more'
+  }
+  if (request.kind === 'reanswer' || request.kind === 'saved_question' || request.kind === 'continuation') {
+    return 'record'
+  }
+  return undefined
+}
+
 const PERSISTED_CANCELLED: CancelledVm = {
   mode: 'digest',
   at: null,
@@ -164,9 +219,9 @@ function entryRow(refVm: RefVm): HTMLElement | null {
   )
 }
 
-/** Scroll an element into view and flash it. */
-function reveal(el: HTMLElement): void {
-  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+/** Scroll an element into view and flash it. A tall card starts at its top. */
+function reveal(el: HTMLElement, block: ScrollLogicalPosition = 'center'): void {
+  el.scrollIntoView({ block, behavior: 'smooth' })
   el.classList.add('hl')
   if (hlClearTimer !== null) {
     window.clearTimeout(hlClearTimer)
@@ -261,9 +316,78 @@ async function gotoRelatedEntry(messageId: number, refVm: RefVm): Promise<void> 
   }
 }
 
+/** The one passage open in the whole thread, as the reply it belongs to and its key. */
+const openCite = ref<{ messageId: number; key: string } | null>(null)
+
+function setCite(messageId: number, key: string | null): void {
+  openCite.value = key === null ? null : { messageId, key }
+}
+
+function openCiteKey(messageId: number): string | null {
+  return openCite.value?.messageId === messageId ? openCite.value.key : null
+}
+
+/**
+ * The loaded reply a research reply continues or uses, or null when it is not on
+ * screen. A saved question names no message, so it finds the research that shares
+ * its record; its label quotes that research's question.
+ */
+function jumpTarget(message: MessageVm): { messageId: number; question: string } | null {
+  const view = message.researchView
+  if (view === undefined) {
+    return null
+  }
+  if (view.continuesMessageId !== null) {
+    const continued = props.messages.some((item) => item.id === view.continuesMessageId)
+    return continued ? { messageId: view.continuesMessageId, question: '' } : null
+  }
+  if (!view.ask) {
+    return null
+  }
+  const used = props.messages.find(
+    (item) =>
+      item.id !== message.id &&
+      item.researchView !== undefined &&
+      !item.researchView.ask &&
+      item.researchView.recordRequestId === view.recordRequestId,
+  )
+  return used === undefined
+    ? null
+    : { messageId: used.id, question: used.researchRequest?.question ?? '' }
+}
+
+/**
+ * The first user message after this row. It answers a pending research question
+ * and retires an offer, before the reload updates the API's `active` flags.
+ */
+function nextUserAfter(message: MessageVm): MessageVm | null {
+  const index = props.messages.findIndex((item) => item.id === message.id)
+  if (index < 0) {
+    return null
+  }
+  return props.messages.slice(index + 1).find((item) => item.kind === 'user') ?? null
+}
+
+/** Scroll to a research reply and flash it; the section takes focus so the reader lands in it. */
+function gotoMessage(messageId: number): void {
+  const root = thread.value
+  if (root === null) {
+    return
+  }
+  const el = root.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+  if (el === null) {
+    return
+  }
+  reveal(el, 'start')
+  el.querySelector<HTMLElement>('section.ra')?.focus({ preventScroll: true })
+}
+
 watch(
   () => props.transcriptGeneration,
-  () => { relatedJump.value = null },
+  () => {
+    relatedJump.value = null
+    openCite.value = null
+  },
 )
 
 /**
@@ -422,6 +546,7 @@ defineExpose({ gotoRef })
             v-if="message.ref"
             :ref-vm="message.ref"
             od-id="message-ref-chip"
+            :scope="sentChipScope(message.researchRequest)"
           />
           <div class="bubble">{{ message.text }}</div>
           <div v-if="message.chips" class="req-meta" data-od-id="user-message-meta">
@@ -495,6 +620,7 @@ defineExpose({ gotoRef })
           v-else-if="message.kind !== 'user'"
           class="msg-ai"
           :class="{ 'fade-in': isFresh(message) && message.kind !== 'digest' }"
+          :data-message-id="message.id"
           :data-od-id="message.kind === 'digest' ? 'digest-reply' : undefined"
         >
           <div class="ai-label">
@@ -519,8 +645,10 @@ defineExpose({ gotoRef })
             :digest="message.digest"
             :animate="isFresh(message)"
             :repeat="message.repeat ?? null"
+            research
             @deepdive="emit('deepdive', $event)"
             @ask="emit('ask', $event)"
+            @research="emit('research', $event)"
             @goto-related="gotoRef($event)"
             @repeat="emit('repeat', $event)"
             @open-settings="emit('openSettings', $event)"
@@ -540,15 +668,48 @@ defineExpose({ gotoRef })
           />
           <CancelledReply
             v-else-if="message.kind === 'cancelled'"
-            :cancelled="PERSISTED_CANCELLED"
-            @run-again="emit('runAgain')"
+            :cancelled="persistedCancelled(message)"
+            @run-again="emit('runAgain', message.id)"
           />
           <FailedReply
             v-else-if="message.kind === 'failed' && message.alert"
             :state="message.alert"
-            @run-again="emit('runAgain')"
+            @run-again="emit('runAgain', message.id)"
+          />
+          <ResearchUnavailable
+            v-else-if="message.unavailable"
+            :reason="message.unavailable"
+            :text="message.text"
+            :lang="message.researchRequest?.ref.lang ?? 'en'"
+            @retry="emit('retryResearch', message.id)"
+            @open-keys="emit('openKeys')"
+          />
+          <ResearchReply
+            v-else-if="message.researchView"
+            :view="message.researchView"
+            :message-id="message.id"
+            :open-cite="openCiteKey(message.id)"
+            :jump="jumpTarget(message)"
+            @cite="setCite(message.id, $event)"
+            @jump="gotoMessage"
+            @read-more="(id, ref) => emit('readMore', id, ref)"
+            @reanswer="(id, ref) => emit('reanswer', id, ref)"
+            @ask-record="(id, ref) => emit('askRecord', id, ref)"
+          />
+          <ResearchClarify
+            v-else-if="message.clarification"
+            :clarification="message.clarification"
+            :message-id="message.id"
+            :next-user-text="nextUserAfter(message)?.text ?? null"
+            @choose="(text) => emit('chooseSubject', text)"
           />
           <MarkdownReply v-else :text="message.text" />
+          <ResearchOffer
+            v-if="message.kind === 'markdown' && message.offer"
+            :offer="message.offer"
+            :answered="nextUserAfter(message) !== null"
+            @start="emit('researchOffer', message.offer)"
+          />
           <div
             v-if="message.replyRef && message.relatedRanks?.length"
             class="row-related"
@@ -612,8 +773,10 @@ defineExpose({ gotoRef })
           <DigestReply
             :digest="props.liveDigest"
             animate
+            research
             @deepdive="emit('deepdive', $event)"
             @ask="emit('ask', $event)"
+            @research="emit('research', $event)"
             @goto-related="gotoRef($event)"
             @open-settings="emit('openSettings', $event)"
           />
@@ -632,6 +795,7 @@ defineExpose({ gotoRef })
               :ended="props.run.ended"
               @revealed="emit('revealDone')"
             />
+            <ResearchRunCard v-else-if="props.run.mode === 'research'" :run="props.run" />
             <RunCard v-else :run="props.run" />
           </div>
         </template>

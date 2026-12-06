@@ -50,6 +50,27 @@
   padding: 10px 12px 0;
 }
 
+/* A scoped reference stacks its chip above the one-line helper, as the prototype does. */
+.c-refs.scoped {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 4px;
+}
+
+.c-bar.scoped {
+  align-content: end;
+}
+
+/* The bar outgrew its row when scoped: drop the gear and square the chips. */
+.c-bar.tight .src-gear {
+  display: none;
+}
+
+.c-bar.tight .src-item .src-chk span {
+  border-radius: 6px;
+}
+
 .c-notice {
   display: flex;
   align-items: center;
@@ -343,6 +364,15 @@
   }
 
   .c-hint span:last-child {
+    display: none;
+  }
+
+  /* Scoped, the bottom line carries the reason sources are off. */
+  .c-hint.scoped span:last-child {
+    display: inline;
+  }
+
+  .c-hint.scoped span:first-child {
     display: none;
   }
 }

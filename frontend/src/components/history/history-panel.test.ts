@@ -104,6 +104,7 @@ describe('HistoryPanel opened result', () => {
     expect(block.find('.entries').exists()).toBe(true)
     expect(block.get('a.btn').text()).toContain('Open source page')
     expect(block.text()).toContain('Ask in chat')
+    expect(block.find('[data-od-id^="research-"]').exists()).toBe(false)
   })
 
   it('leaves the source page out when the match has no usable url', () => {

@@ -695,3 +695,20 @@ def test_get_sources_health_stale_after_credential_replace(
     )
     assert github["health"]["stale"] is True
     assert github["health"]["current"] is None
+
+
+def test_composition_wires_research_only_for_live_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.services.composition import build_application
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("AI_NEWS_AGENT_RESEARCH_SCOPES_FILE", raising=False)
+
+    live = build_application(fake=False, db_path=tmp_path / "live-research.db")
+    assert live.chat_service._research_handoff is not None
+    assert live.chat_service._research_evidence_answer is not None
+
+    fake = build_application(fake=True, db_path=tmp_path / "fake-research.db")
+    assert fake.chat_service._research_handoff is None
+    assert fake.chat_service._research_evidence_answer is None

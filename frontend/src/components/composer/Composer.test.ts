@@ -28,6 +28,94 @@ function vm(overrides: Partial<ComposerVmInput> = {}) {
   })
 }
 
+describe('composer scope chip', () => {
+  const entry = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+
+  it('names a research scope, with an icon, and removes it with a specific label', async () => {
+    const wrapper = mount(Composer, { props: { vm: vm({ ref: entry, scope: 'research' }) } })
+    const chip = wrapper.get('[data-od-id="composer-ref-chip"]')
+
+    expect(chip.text()).toContain('Research ·')
+    expect(chip.text()).toContain('d15 #3')
+    expect(chip.text()).toContain('NVIDIA/OpenShell')
+    expect(chip.classes()).toContain('scope-research')
+    expect(chip.get('button').attributes('aria-label')).toBe(
+      'Remove Research scope: d15 #3 NVIDIA/OpenShell',
+    )
+    await chip.get('button').trigger('click')
+    expect(wrapper.emitted('removeRef')).toHaveLength(1)
+  })
+
+  it('names a saved scope with a reference to its entry, and no record id', () => {
+    const wrapper = mount(Composer, {
+      props: { vm: vm({ ref: entry, scope: 'record', recordId: 'req-7' }) },
+    })
+    const chip = wrapper.get('[data-od-id="composer-ref-chip"]')
+
+    expect(chip.text()).toContain('Saved research · re:')
+    expect(chip.text()).toContain('d15 #3')
+    expect(chip.classes()).toContain('scope-saved')
+    expect(chip.text()).not.toContain('req-7')
+  })
+
+  it('names an ask scope as Ask', () => {
+    const wrapper = mount(Composer, { props: { vm: vm({ ref: entry, scope: 'ask' }) } })
+
+    expect(wrapper.get('[data-od-id="composer-ref-chip"]').text()).toContain('Ask ·')
+  })
+})
+
+describe('composer scope actions', () => {
+  const entry = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+
+  it('starts research, says what it reads, and disables sources with a reason', () => {
+    const wrapper = mount(Composer, { props: { vm: vm({ ref: entry, scope: 'research' }) } })
+
+    expect(wrapper.get('[data-od-id="send-button"]').text()).toBe('Start research')
+    expect(wrapper.get('[data-od-id="scope-help"]').text()).toBe(
+      'Reads the original source and approved docs. Up to 6 reads, about 90 seconds.',
+    )
+    expect(wrapper.get('[data-src="juya"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-od-id="sources-off-reason"]').text()).toBe(
+      'Sources aren’t used for research',
+    )
+    expect(wrapper.get('.c-hint').text()).toContain('Enter to start research')
+  })
+
+  it('asks a saved question and says nothing is fetched', () => {
+    const wrapper = mount(Composer, {
+      props: { vm: vm({ ref: entry, scope: 'record', recordId: 'req-7' }) },
+    })
+
+    expect(wrapper.get('[data-od-id="send-button"]').text()).toBe('Ask')
+    expect(wrapper.get('[data-od-id="scope-help"]').text()).toBe(
+      'Answers from saved evidence. Nothing is fetched.',
+    )
+    expect(wrapper.get('[data-od-id="sources-off-reason"]').text()).toBe(
+      'Sources aren’t used for saved evidence',
+    )
+  })
+
+  it('keeps Send and the plain hint for an ask scope', () => {
+    const wrapper = mount(Composer, { props: { vm: vm({ ref: entry, scope: 'ask' }) } })
+
+    expect(wrapper.get('[data-od-id="send-button"]').text()).toBe('Send')
+    expect(wrapper.find('[data-od-id="scope-help"]').exists()).toBe(false)
+    expect(wrapper.find('[data-od-id="sources-off-reason"]').exists()).toBe(false)
+    expect(wrapper.get('[data-src="juya"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('names the research action in the entry language', () => {
+    const wrapper = mount(Composer, {
+      props: {
+        vm: vm({ ref: { ...entry, lang: 'zh-CN' }, scope: 'research' }),
+      },
+    })
+
+    expect(wrapper.get('[data-od-id="send-button"]').text()).toBe('开始研究')
+  })
+})
+
 describe('composer keyboard', () => {
   it('sends on Enter', async () => {
     const wrapper = mount(Composer, { props: { vm: vm() } })

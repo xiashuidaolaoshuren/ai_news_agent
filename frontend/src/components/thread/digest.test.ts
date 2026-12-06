@@ -354,6 +354,19 @@ describe('DigestReply', () => {
     expect(wrapper.emitted('ask')).toEqual([[expected]])
   })
 
+  it('offers research on a session digest and forwards the entry', async () => {
+    const wrapper = mount(DigestReply, { props: { digest: digestVm(), research: true } })
+    const research = wrapper.get('[data-od-id^="research-"]')
+    await research.trigger('click')
+
+    expect(wrapper.emitted('research')).toEqual([
+      [{ digestId: 15, rank: 1, title: 'NVIDIA/OpenShell', lang: 'en' }],
+    ])
+
+    const plain = mount(DigestReply, { props: { digest: digestVm() } })
+    expect(plain.find('[data-od-id^="research-"]').exists()).toBe(false)
+  })
+
   it('offers to run the stored request again and hides it without one', async () => {
     const withRepeat = mount(DigestReply, {
       props: { digest: digestVm(), repeat: REPEAT },

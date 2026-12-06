@@ -10,11 +10,18 @@ import DigestSection from '@/components/thread/DigestSection.vue'
 import { formatDigestWhen } from '@/components/thread/format'
 import { t, type LabelKey } from '@/i18n/labels'
 
-const props = defineProps<{ digest: DigestVm; animate?: boolean; repeat?: RepeatVm | null }>()
+const props = defineProps<{
+  digest: DigestVm
+  animate?: boolean
+  repeat?: RepeatVm | null
+  /** Research on each entry; only a conversation digest opts in. */
+  research?: boolean
+}>()
 
 const emit = defineEmits<{
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
+  research: [ref: RefVm]
   'goto-related': [ref: RefVm]
   repeat: [repeat: RepeatVm]
   openSettings: [name: string]
@@ -111,8 +118,10 @@ function warningStyle(index: number): string | undefined {
       :digest-id="digest.digestId ?? -1"
       :animate="props.animate === true"
       :start-index="sectionStarts[index] ?? 0"
+      :research="props.research === true"
       @deepdive="emit('deepdive', $event)"
       @ask="emit('ask', $event)"
+      @research="emit('research', $event)"
       @goto-related="emit('goto-related', $event)"
     />
 

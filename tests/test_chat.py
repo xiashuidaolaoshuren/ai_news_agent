@@ -452,6 +452,42 @@ def _repeat_streaming_runner(store: DigestStore, db_path: Path, seen: list[Diges
     return runner
 
 
+def test_repeat_turn_is_not_hijacked_by_research_wording(tmp_path: Path) -> None:
+    db_path = tmp_path / "repeat-research-wording.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    session_store = SessionStore(db_path)
+    session_service = SessionService(session_store)
+    created = session_service.create_session()
+    _run_id, user_message_id, _stored = _seed_repeatable_digest_request(
+        store, session_store, session_service, session_id=created.id,
+        topics=["agents"], request_id="req-original",
+    )
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+
+    seen: list[DigestRequest] = []
+    svc = ChatService(
+        store=store,
+        workflow_runner=_repeat_streaming_runner(store, db_path, seen),
+        streaming_workflow_runner=_repeat_streaming_runner(store, db_path, seen),
+        session_service=session_service,
+        research_handoff=handoff,
+    )
+    events = asyncio.run(
+        _collect_stream_events(
+            svc, "Research item 1", session_id=created.id, request_id="req-repeat-research",
+            repeat_of_user_message_id=user_message_id, chunk_size=1000, chunk_delay_s=0,
+        )
+    )
+    assert calls == []
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "digest"
+    assert len(seen) == 1
+
+
 def test_stream_events_repeat_reuses_stored_resolution_and_starts_fresh_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -580,6 +616,870 @@ def test_stream_events_repeat_replaces_only_the_source_list(
         )
     )
     assert started.request == expected
+
+
+def test_explicit_text_research_binds_latest_rank_without_confirmation(tmp_path: Path) -> None:
+    db_path = tmp_path / "research-text.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound research"
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(store=store, workflow_runner=unused_runner, session_service=service, research_handoff=handoff)
+    events = asyncio.run(_collect_stream_events(svc, "Research whether item 1 can run on my 8 GB GPU", session_id=session.id, request_id="text", chunk_size=1000, chunk_delay_s=0))
+    assert len(calls) == 1
+    assert calls[0]["target"] == {"digest_id": digest_id, "display_rank": 1}
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "research"
+
+
+def test_polite_explicit_research_request_routes_to_research(tmp_path: Path) -> None:
+    db_path = tmp_path / "research-polite.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    asyncio.run(_collect_stream_events(svc, "Please research item 1", session_id=session.id, request_id="polite", chunk_size=1000, chunk_delay_s=0))
+    assert len(calls) == 1
+    assert calls[0]["target"] == {"digest_id": digest_id, "display_rank": 1}
+
+
+def test_could_you_research_item_is_explicit_authorization(tmp_path: Path) -> None:
+    db_path = tmp_path / "research-question-form.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    asyncio.run(_collect_stream_events(svc, "Could you research item 1?", session_id=session.id, request_id="question", chunk_size=1000, chunk_delay_s=0))
+    assert len(calls) == 1
+    assert calls[0]["target"] == {"digest_id": digest_id, "display_rank": 1}
+
+
+def test_ambiguous_text_research_asks_for_entry_without_fetch(tmp_path: Path) -> None:
+    db_path = tmp_path / "research-ambiguous.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("ambiguous research must not fetch")
+
+    svc = ChatService(store=store, workflow_runner=forbidden, session_service=service, research_handoff=forbidden, tool_agent_runner=forbidden)
+    events = asyncio.run(_collect_stream_events(svc, "Research this entry", session_id=session.id, request_id="ambiguous", chunk_size=1000, chunk_delay_s=0))
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "clarify"
+    assert "entry" in "".join(e.text for e in events if isinstance(e, DeltaEvent)).lower()
+
+
+def test_unbound_research_clarification_resumes_original_question(tmp_path: Path) -> None:
+    db_path = tmp_path / "research-entry-clarify.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    common = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
+    asyncio.run(_collect_stream_events(svc, "Research this entry", request_id="first", **common))
+    asyncio.run(_collect_stream_events(svc, "item 1", request_id="reply", **common))
+    assert len(calls) == 1
+    assert calls[0]["target"] == {"digest_id": digest_id, "display_rank": 1}
+    assert calls[0]["question"] == "Research this entry"
+
+
+def test_research_clarifies_multi_story_issue_and_resumes_pinned_question(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-subject.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["issue"], request_id="digest", ensure_session=False)
+    item = NewsItem(source=SourceKind.JUYA, source_id="juya-rss-1", url="https://daily.juya.uk/1", title="Issue", raw_snippet="Alpha model launches。Beta model launches。")
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: item)
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound research"
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(store=store, workflow_runner=unused_runner, session_service=service, research_handoff=handoff)
+    kwargs = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
+    first = asyncio.run(_collect_stream_events(svc, "Research this issue", request_id="research-issue", research_target={"digest_id": digest_id, "display_rank": 1}, **kwargs))
+    assert next(e for e in first if isinstance(e, StartedEvent)).intent == "clarify"
+    assert not calls
+    asyncio.run(_collect_stream_events(svc, "Alpha model launches", request_id="clarified", **kwargs))
+    assert len(calls) == 1
+    assert calls[0]["target"] == {"digest_id": digest_id, "display_rank": 1}
+    assert calls[0]["question"] == "Research this issue"
+    assert calls[0]["subject"] == "Alpha model launches"
+
+
+def test_research_issue_without_saved_stories_does_not_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-empty-issue.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["issue"], request_id="digest", ensure_session=False)
+    item = NewsItem(source=SourceKind.JUYA, source_id="juya-rss-1", url="https://daily.juya.uk/1", title="Issue")
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: item)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    events = asyncio.run(_collect_stream_events(svc, "Research this issue", session_id=session.id, request_id="issue", research_target={"digest_id": digest_id, "display_rank": 1}, chunk_size=1000, chunk_delay_s=0))
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "clarify"
+    assert not calls
+
+
+def test_unknown_research_subject_reply_stays_pending_without_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-unknown-subject.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["issue"], request_id="digest", ensure_session=False)
+    item = NewsItem(source=SourceKind.JUYA, source_id="juya-rss-1", url="https://daily.juya.uk/1", title="Issue", raw_snippet="Alpha model launches。Beta model launches。")
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: item)
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("ambiguous subject must not fetch")
+    svc = ChatService(store=store, workflow_runner=forbidden, session_service=service, research_handoff=forbidden)
+    common = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
+    asyncio.run(_collect_stream_events(svc, "Research this issue", request_id="first", research_target={"digest_id": digest_id, "display_rank": 1}, **common))
+    events = asyncio.run(_collect_stream_events(svc, "The other one", request_id="reply", **common))
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "clarify"
+    assert service.pending_clarification(session.id)["target"] == {"digest_id": digest_id, "display_rank": 1}
+
+
+def test_research_does_not_substitute_unsupported_model_variant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-variant.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["model"], request_id="digest", ensure_session=False)
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="Org/Model-7B", url="https://huggingface.co/Org/Model-7B", title="Model-7B", source_evidence={"family_variants": [{"source_id": "Org/Model-14B", "title": "Model-14B"}]})
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: item)
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound research"
+
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    events = asyncio.run(_collect_stream_events(svc, "Research whether Model-8B works", session_id=session.id, request_id="variant", research_target={"digest_id": digest_id, "display_rank": 1}, chunk_size=1000, chunk_delay_s=0))
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "clarify"
+    assert not calls
+
+
+def test_research_rejects_unsaved_variant_with_same_model_size(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-unsaved-sku.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["model"], request_id="digest", ensure_session=False)
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="Org/Model-7B-Base", url="https://huggingface.co/Org/Model-7B-Base", title="Model-7B-Base", source_evidence={"family_variants": [{"source_id": "Org/Model-7B-Instruct", "title": "Model-7B-Instruct"}]})
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: item)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    events = asyncio.run(_collect_stream_events(svc, "Research Model-7B-Chat", session_id=session.id, request_id="variant", research_target={"digest_id": digest_id, "display_rank": 1}, chunk_size=1000, chunk_delay_s=0))
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "clarify"
+    assert calls == []
+
+
+def test_research_variant_clarification_can_resume_with_saved_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-variant-resume.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["model"], request_id="digest", ensure_session=False)
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="Org/Model-7B-Base", url="https://huggingface.co/Org/Model-7B-Base", title="Model-7B-Base", source_evidence={"family_variants": [{"source_id": "Org/Model-7B-Instruct", "title": "Model-7B-Instruct"}]})
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: item)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    common = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
+    asyncio.run(_collect_stream_events(svc, "Research Model-7B-Chat", request_id="variant", research_target={"digest_id": digest_id, "display_rank": 1}, **common))
+    asyncio.run(_collect_stream_events(svc, "Org/Model-7B-Instruct", request_id="choice", **common))
+    assert len(calls) == 1
+    assert calls[0]["subject"] == "Org/Model-7B-Instruct"
+    assert calls[0]["question"] == "Research Model-7B-Chat"
+
+
+def test_research_preserves_named_saved_hf_variant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-named-variant.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["model"], request_id="digest", ensure_session=False)
+    item = NewsItem(source=SourceKind.HUGGINGFACE, source_id="Org/Model-7B-Base", url="https://huggingface.co/Org/Model-7B-Base", title="Model-7B-Base", source_evidence={"family_variants": [{"source_id": "Org/Model-7B-Instruct", "title": "Model-7B-Instruct"}]})
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: item)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    asyncio.run(_collect_stream_events(svc, "Research Model-7B-Instruct", session_id=session.id, request_id="variant", research_target={"digest_id": digest_id, "display_rank": 1}, chunk_size=1000, chunk_delay_s=0))
+    assert len(calls) == 1
+    assert calls[0]["subject"] == "Org/Model-7B-Instruct"
+
+
+def test_targeted_ask_offers_research_without_fetch_when_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-offer.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+
+    async def ask(*args, **kwargs):
+        return "Not enough evidence."
+
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    monkeypatch.setattr(svc, "_handle_targeted_followup_async", ask)
+    events = asyncio.run(_collect_stream_events(svc, "Can it run?", session_id=session.id, request_id="ask", followup_target={"digest_id": digest_id, "display_rank": 1}, followup_action="ask", chunk_size=1000, chunk_delay_s=0))
+    text = "".join(e.text for e in events if isinstance(e, DeltaEvent))
+    assert text == "Not enough evidence."
+    assert calls == []
+    assert service.get_request(session.id, "ask").interpretation["research_offer"]["target"] == {"digest_id": digest_id, "display_rank": 1}
+
+
+def test_accepting_specific_research_offer_reuses_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-accept.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+
+    async def ask(*args, **kwargs):
+        return "Not enough evidence."
+
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    monkeypatch.setattr(svc, "_handle_targeted_followup_async", ask)
+    common = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
+    asyncio.run(_collect_stream_events(svc, "Can it run?", request_id="ask", followup_target={"digest_id": digest_id, "display_rank": 1}, followup_action="ask", **common))
+    events = asyncio.run(_collect_stream_events(svc, "Yes", request_id="accept", **common))
+    assert len(calls) == 1
+    assert calls[0]["question"] == "Can it run?"
+    assert calls[0]["target"] == {"digest_id": digest_id, "display_rank": 1}
+    assert next(e for e in events if isinstance(e, StartedEvent)).intent == "research"
+
+
+def test_research_offer_cannot_be_accepted_after_intervening_failed_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-stale-offer.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound"
+    async def ask(*args, **kwargs):
+        return "Not enough evidence."
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    monkeypatch.setattr(svc, "_handle_targeted_followup_async", ask)
+    common = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
+    asyncio.run(_collect_stream_events(svc, "Can it run?", request_id="ask", followup_target={"digest_id": digest_id, "display_rank": 1}, followup_action="ask", **common))
+    service.begin_request(session.id, content="Another question", request_id="failed")
+    sessions.mark_terminal(session.id, "failed", status="failed")
+    asyncio.run(_collect_stream_events(svc, "Yes", request_id="accept", **common))
+    assert calls == []
+
+
+def test_research_continuation_reuses_session_binding(tmp_path: Path) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+
+    db_path = tmp_path / "research-continuation.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return ResearchTurn(
+            text="Bound",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                continuation_of=kwargs["continuation_of"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service, research_handoff=handoff)
+    common = dict(session_id=session.id, chunk_size=1000, chunk_delay_s=0)
+    asyncio.run(_collect_stream_events(svc, "Research this", request_id="prior", research_target={"digest_id": digest_id, "display_rank": 1}, **common))
+    asyncio.run(_collect_stream_events(svc, "Continue", request_id="next", research_continuation_of="prior", **common))
+    assert len(calls) == 2
+    assert calls[1]["target"] == {"digest_id": digest_id, "display_rank": 1}
+    assert calls[1]["continuation_of"] == "prior"
+    assert calls[1]["question"] == "Research this"
+    assert calls[1]["seed_record"].request_id == "prior"
+    assert calls[1]["refresh"] is False
+    saved = service.get_research_record(session.id, "next")
+    assert saved is not None and saved.continuation_of == "prior"
+
+
+def test_continuation_rejects_a_succeeded_research_turn_without_a_record(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "research-continuation-missing.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["topic"], request_id="digest", ensure_session=False)
+    prior = service.begin_request(session.id, content="Research this", request_id="prior")
+    service.set_request_interpretation(
+        session.id,
+        prior.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": "Research this",
+                "subject": None,
+                "continuation_of": None,
+            },
+        },
+    )
+    service.complete_request(session.id, prior.id, status="succeeded", content="No record.")
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a recordless continuation must not run")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+    )
+    with pytest.raises(ValueError):
+        asyncio.run(
+            _collect_stream_events(
+                svc,
+                "Continue",
+                session_id=session.id,
+                request_id="next",
+                research_continuation_of="prior",
+                chunk_size=1000,
+                chunk_delay_s=0,
+            )
+        )
+
+
+def test_research_target_handoff_uses_older_digest_and_replays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "research-target.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, old_id = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["older"], request_id="old", ensure_session=False)
+    newest, _ = _save_session_digest_ids(store, sessions, session_id=session.id, topics=["newer"], request_id="new", ensure_session=False)
+    calls = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return "Bound research"
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("explicit research must bypass interpretation")
+
+    monkeypatch.setattr("ai_news_agent.services.chat.interpret_message", forbidden)
+    svc = ChatService(store=store, workflow_runner=unused_runner, session_service=service, research_handoff=handoff)
+    kwargs = dict(session_id=session.id, request_id="research", research_target={"digest_id": old_id, "display_rank": 1}, chunk_size=1000, chunk_delay_s=0)
+    first = asyncio.run(_collect_stream_events(svc, "Research this", **kwargs))
+    second = asyncio.run(_collect_stream_events(svc, "Research this", **kwargs))
+    assert len(calls) == 1
+    assert calls[0]["target"] == {"digest_id": old_id, "display_rank": 1}
+    assert next(e for e in first if isinstance(e, StartedEvent)).intent == "research"
+    assert "Bound research" in "".join(e.text for e in second if isinstance(e, DeltaEvent))
+    assert store.get_followup_context_for_session(session.id).run_id == newest
+
+
+def test_research_turn_commits_record_then_exposes_reference_and_replays(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+
+    db_path = tmp_path / "research-atomic.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    newest, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["topic"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    calls: list[dict] = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return ResearchTurn(
+            text="Supported answer.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                stop_reason="model_stop",
+                continuation_available=True,
+            ),
+            continuation_available=True,
+        )
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=unused_runner,
+        session_service=service,
+        research_handoff=handoff,
+    )
+    kwargs = dict(
+        session_id=session.id,
+        request_id="r1",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+        chunk_size=1000,
+        chunk_delay_s=0,
+    )
+    events = asyncio.run(_collect_stream_events(svc, "Research this", **kwargs))
+    text = "".join(e.text for e in events if isinstance(e, DeltaEvent))
+    assert "Supported answer." in text
+    assert 'research record "r1"' in text.lower()
+    assert service.get_research_record(session.id, "r1") is not None
+    done = next(e for e in events if isinstance(e, DoneEvent))
+    assert done.research is not None
+    assert done.research.record_request_id == "r1"
+    assert done.research.continuation_available is True
+
+    replay = asyncio.run(_collect_stream_events(svc, "Research this", **kwargs))
+    assert len(calls) == 1
+    assert "Supported answer." in "".join(
+        e.text for e in replay if isinstance(e, DeltaEvent)
+    )
+    replay_done = next(e for e in replay if isinstance(e, DoneEvent))
+    assert replay_done.research is not None
+    assert replay_done.research.record_request_id == "r1"
+    assert store.get_followup_context_for_session(session.id).run_id == newest
+
+    async def tampered_handoff(**kwargs):
+        calls.append(kwargs)
+        return ResearchTurn(
+            text="Provisional answer.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question="a different question",
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    svc._research_handoff = tampered_handoff
+    failed = asyncio.run(
+        _collect_stream_events(
+            svc, "Research that", **{**kwargs, "request_id": "r2"}
+        )
+    )
+    assert any(isinstance(e, ErrorEvent) for e in failed)
+    assert 'research record "r2"' not in "".join(
+        e.text for e in failed if isinstance(e, DeltaEvent)
+    ).lower()
+    assert service.get_research_record(session.id, "r2") is None
+    assert service.get_request(session.id, "r2").status == "failed"
+
+
+def test_cancelled_research_turn_saves_no_record_and_shows_no_footer(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+
+    db_path = tmp_path / "research-cancel.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["topic"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    commits: list[dict] = []
+    original_complete = service.complete_request
+
+    def spy_complete(*args, **kwargs):
+        commits.append(kwargs)
+        return original_complete(*args, **kwargs)
+
+    service.complete_request = spy_complete  # type: ignore[method-assign]
+
+    async def handoff(**kwargs):
+        assert service.cancel_request(kwargs["session_id"], kwargs["request_id"])
+        return ResearchTurn(
+            text="Provisional answer.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=unused_runner,
+        session_service=service,
+        research_handoff=handoff,
+    )
+    events = asyncio.run(
+        _collect_stream_events(
+            svc,
+            "Research this",
+            session_id=session.id,
+            request_id="cancelled",
+            research_target={"digest_id": digest_id, "display_rank": 1},
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+    cancelled = next(e for e in events if isinstance(e, ErrorEvent))
+    assert cancelled.code == "cancelled"
+    assert 'research record "cancelled"' not in "".join(
+        e.text for e in events if isinstance(e, DeltaEvent)
+    ).lower()
+    assert service.get_research_record(session.id, "cancelled") is None
+    assert service.get_request(session.id, "cancelled").status == "cancelled"
+    assert not any(kwargs.get("research_record") is not None for kwargs in commits)
+
+
+def _seed_saved_research_record(
+    store: DigestStore,
+    sessions: SessionStore,
+    service: SessionService,
+    *,
+    session_id: str,
+    digest_id: int,
+    request_id: str = "req-research",
+):
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    question = "Can it run on my 8 GB GPU?"
+    created = service.begin_request(
+        session_id, content=question, request_id=request_id
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": question,
+                "subject": "community/Model-7B",
+                "continuation_of": None,
+            },
+        },
+    )
+    retrieved_at = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
+    record = ResearchRecord(
+        session_id=session_id,
+        request_id=request_id,
+        question=question,
+        digest_id=digest_id,
+        display_rank=1,
+        subject="community/Model-7B",
+        stop_reason="model_stop",
+        continuation_available=False,
+        evidence=[
+            ResearchObservation(
+                status=ToolObservationStatus.OK,
+                summary="Read the source.",
+                requested_url="https://huggingface.co/community/Model-7B",
+                evidence_id="ev:original",
+                retrieval_outcome="retrieved",
+                extraction_completeness="complete",
+                retrieved_at=retrieved_at,
+                fresh=True,
+                passages=[
+                    ResearchPassage(passage_id="p1", text="Weights are 4-bit.")
+                ],
+            )
+        ],
+    )
+    service.complete_request(
+        session_id,
+        request_id,
+        status="succeeded",
+        content="Saved answer.",
+        research_record=record,
+    )
+    return record
+
+
+def test_saved_record_reference_answers_without_retrieval_or_a_new_record(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "research-record-followup.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["model"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    record = _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+    seen: list[dict] = []
+
+    async def evidence_answer(**kwargs):
+        seen.append(kwargs)
+        return "Answered from saved evidence."
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a saved-record follow-up must not fetch or retrieve")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+        tool_agent_runner=forbidden,
+        research_evidence_answer=evidence_answer,
+    )
+    events = asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-research": Which format are the weights?',
+            session_id=session.id,
+            request_id="followup",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+
+    assert len(seen) == 1
+    assert seen[0]["record"].request_id == "req-research"
+    assert seen[0]["question"] == "Which format are the weights?"
+    text = "".join(e.text for e in events if isinstance(e, DeltaEvent))
+    assert "Answered from saved evidence." in text
+    assert "not freshly checked" in text.lower()
+    assert service.get_research_record(session.id, "followup") is None
+    started = next(e for e in events if isinstance(e, StartedEvent))
+    assert started.intent == "research_followup"
+
+    missing = asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-unknown": What about it?',
+            session_id=session.id,
+            request_id="missing",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+    missing_text = "".join(e.text for e in missing if isinstance(e, DeltaEvent))
+    assert "no saved research record" in missing_text.lower()
+    assert len(seen) == 1
+    assert service.get_research_record(session.id, "missing") is None
+
+    malformed = asyncio.run(
+        _collect_stream_events(
+            svc,
+            "Research record req-research",
+            session_id=session.id,
+            request_id="malformed",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+    malformed_text = "".join(e.text for e in malformed if isinstance(e, DeltaEvent))
+    assert "Research record" in malformed_text
+    assert len(seen) == 1
+
+
+def test_explicit_refresh_is_the_only_continuation_that_may_fetch(tmp_path: Path) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+    from ai_news_agent.services.session_service import RequestConflictError
+
+    db_path = tmp_path / "research-refresh.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store, sessions, session_id=session.id, topics=["model"],
+        request_id="digest", ensure_session=False,
+    )
+    prior = _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+    calls: list[dict] = []
+
+    async def handoff(**kwargs):
+        calls.append(kwargs)
+        return ResearchTurn(
+            text="Refreshed.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                continuation_of=kwargs["continuation_of"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(
+        store=store, workflow_runner=unused_runner,
+        session_service=service, research_handoff=handoff,
+    )
+    kwargs = dict(
+        session_id=session.id, request_id="compare",
+        research_continuation_of="req-research", chunk_size=1000, chunk_delay_s=0,
+    )
+    asyncio.run(
+        _collect_stream_events(
+            svc, "Refresh: Is there a newer deployment note?", **kwargs
+        )
+    )
+
+    assert len(calls) == 1
+    assert calls[0]["refresh"] is True
+    assert calls[0]["question"] == "Is there a newer deployment note?"
+    assert calls[0]["seed_record"].request_id == "req-research"
+    assert service.get_research_record(session.id, "compare").continuation_of == "req-research"
+    stored_prior = service.get_research_record(session.id, "req-research")
+    assert stored_prior == prior
+
+    with pytest.raises(RequestConflictError):
+        asyncio.run(
+            _collect_stream_events(
+                svc, "Refresh: Same id, changed input", **kwargs
+            )
+        )
+    assert len(calls) == 1
 
 
 def test_stream_events_targeted_followup_uses_named_digest_skips_interpreter(
@@ -2909,3 +3809,229 @@ def test_continue_juya_all_duplicate_submission_rejected(
     asyncio.run(race())
     assert runs == 1
 
+
+
+def test_saved_evidence_answer_persists_its_reply_for_reload(tmp_path: Path) -> None:
+    from ai_news_agent.research_loop import ResearchAnswer
+    from ai_news_agent.services.research import ResearchTurn
+    from ai_news_agent.services.research_view import SavedReply
+
+    db_path = tmp_path / "saved-reply-persist.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["model"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+
+    async def evidence_answer(**kwargs):
+        return ResearchTurn(
+            text="Answered from saved evidence.",
+            saved_reply=SavedReply(
+                record_request_id="req-research",
+                answer=ResearchAnswer(summary="Follow-up answer.", findings=[]),
+                stop_reason="model_stop",
+            ),
+        )
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a saved-record follow-up must not fetch or retrieve")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+        tool_agent_runner=forbidden,
+        research_evidence_answer=evidence_answer,
+    )
+    asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-research": Which format are the weights?',
+            session_id=session.id,
+            request_id="followup",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+
+    saved = (service.get_request(session.id, "followup").interpretation or {}).get(
+        "saved_reply"
+    )
+    assert saved is not None
+    assert saved["record_request_id"] == "req-research"
+    assert saved["answer"]["summary"] == "Follow-up answer."
+
+
+def test_saved_evidence_reply_without_a_model_persists_the_saved_fallback(tmp_path: Path) -> None:
+    db_path = tmp_path / "saved-reply-fallback.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["model"],
+        request_id="digest",
+        ensure_session=False,
+    )
+    _seed_saved_research_record(
+        store, sessions, service, session_id=session.id, digest_id=digest_id
+    )
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a saved-record follow-up must not fetch or retrieve")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=forbidden,
+        session_service=service,
+        research_handoff=forbidden,
+        tool_agent_runner=forbidden,
+    )
+    asyncio.run(
+        _collect_stream_events(
+            svc,
+            'Research record "req-research": Which format are the weights?',
+            session_id=session.id,
+            request_id="followup",
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+
+    saved = (service.get_request(session.id, "followup").interpretation or {}).get(
+        "saved_reply"
+    )
+    assert saved is not None
+    assert saved["record_request_id"] == "req-research"
+    assert saved["stop_reason"] == "final_failure"
+
+
+def test_research_subject_clarifications_record_their_choice_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a clarification must not fetch")
+
+    variant_db = tmp_path / "research-choice-variant.db"
+    variant_store = DigestStore(variant_db)
+    variant_store.init_schema()
+    variant_service = SessionService(SessionStore(variant_db))
+    variant_session = variant_service.create_session()
+    _, variant_digest_id = _save_session_digest_ids(
+        variant_store, SessionStore(variant_db), session_id=variant_session.id,
+        topics=["model"], request_id="digest", ensure_session=False,
+    )
+    variant_item = NewsItem(
+        source=SourceKind.HUGGINGFACE, source_id="Org/Model-7B",
+        url="https://huggingface.co/Org/Model-7B", title="Model-7B",
+        source_evidence={"family_variants": [{"source_id": "Org/Model-14B", "title": "Model-14B"}]},
+    )
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: variant_item)
+    variant_svc = ChatService(store=variant_store, workflow_runner=forbidden, session_service=variant_service, research_handoff=forbidden)
+    asyncio.run(_collect_stream_events(
+        variant_svc, "Research whether Model-8B works", session_id=variant_session.id,
+        request_id="variant", research_target={"digest_id": variant_digest_id, "display_rank": 1},
+        chunk_size=1000, chunk_delay_s=0,
+    ))
+    assert variant_service.pending_clarification(variant_session.id)["choice_kind"] == "variant"
+
+    story_db = tmp_path / "research-choice-story.db"
+    story_store = DigestStore(story_db)
+    story_store.init_schema()
+    story_service = SessionService(SessionStore(story_db))
+    story_session = story_service.create_session()
+    _, story_digest_id = _save_session_digest_ids(
+        story_store, SessionStore(story_db), session_id=story_session.id,
+        topics=["issue"], request_id="digest", ensure_session=False,
+    )
+    story_item = NewsItem(
+        source=SourceKind.JUYA, source_id="juya-rss-1",
+        url="https://daily.juya.uk/1", title="Issue",
+        raw_snippet="Alpha model launches。Beta model launches。",
+    )
+    monkeypatch.setattr("ai_news_agent.services.chat.match_news_item_for_digest_entry", lambda entry, items: story_item)
+    story_svc = ChatService(store=story_store, workflow_runner=forbidden, session_service=story_service, research_handoff=forbidden)
+    asyncio.run(_collect_stream_events(
+        story_svc, "Research this issue", session_id=story_session.id,
+        request_id="story", research_target={"digest_id": story_digest_id, "display_rank": 1},
+        chunk_size=1000, chunk_delay_s=0,
+    ))
+    assert story_service.pending_clarification(story_session.id)["choice_kind"] == "story"
+
+
+def test_research_unavailable_cases_store_their_code_without_a_record(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.services.research import ResearchTurn
+
+    cases = (
+        ("no_model", ResearchTurn(text="No model.", unavailable="no_model")),
+        ("tokenizer", ResearchTurn(text="No tokenizer.", unavailable="tokenizer")),
+    )
+    for code, turn in cases:
+        db_path = tmp_path / f"research-unavailable-{code}.db"
+        store = DigestStore(db_path)
+        store.init_schema()
+        sessions = SessionStore(db_path)
+        service = SessionService(sessions)
+        session = service.create_session()
+        _, digest_id = _save_session_digest_ids(
+            store, sessions, session_id=session.id, topics=["topic"],
+            request_id="digest", ensure_session=False,
+        )
+
+        async def handoff(**kwargs):
+            return turn
+
+        svc = ChatService(
+            store=store, workflow_runner=handoff,
+            session_service=service, research_handoff=handoff,
+        )
+        asyncio.run(_collect_stream_events(
+            svc, "Research this entry", session_id=session.id, request_id="unavailable",
+            research_target={"digest_id": digest_id, "display_rank": 1},
+            chunk_size=1000, chunk_delay_s=0,
+        ))
+
+        request = service.get_request(session.id, "unavailable")
+        assert request.interpretation["research_unavailable"] == code
+        assert service.get_research_record(session.id, "unavailable") is None
+
+    db_path = tmp_path / "research-unavailable-no-handoff.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _, digest_id = _save_session_digest_ids(
+        store, sessions, session_id=session.id, topics=["topic"],
+        request_id="digest", ensure_session=False,
+    )
+    svc = ChatService(store=store, workflow_runner=handoff, session_service=service)
+    events = asyncio.run(_collect_stream_events(
+        svc, "Research this entry", session_id=session.id, request_id="no-handoff",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+        chunk_size=1000, chunk_delay_s=0,
+    ))
+    request = service.get_request(session.id, "no-handoff")
+    assert request.interpretation["research_unavailable"] == "no_handoff"
+    assert service.get_research_record(session.id, "no-handoff") is None
+    assert "not available yet" in "".join(
+        e.text for e in events if isinstance(e, DeltaEvent)
+    )

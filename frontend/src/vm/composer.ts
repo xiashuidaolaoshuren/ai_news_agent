@@ -1,6 +1,7 @@
+import { t } from '@/i18n/labels'
 import { sourceLabel } from '@/vm/digest'
 import { sourceKind } from '@/vm/run'
-import type { EntryKind, RefVm } from '@/vm/types'
+import type { DraftScope, EntryKind, RefVm } from '@/vm/types'
 
 /** Credential health for the current credential version, as `GET /sources` reports it. */
 export type SourceHealth =
@@ -148,19 +149,25 @@ export interface ComposerErrors {
   prefs?: string
 }
 
+/** Shown when a research or saved question is blank. */
+export const QUESTION_REQUIRED = 'Type a question first.'
+
 /** The fields the send rules read. */
 export interface ComposerDraft {
   text: string
   selected: string[]
+  /** What the staged reference sends as; research and saved questions read no sources. */
+  scope?: DraftScope
 }
 
 /** Reject a draft the backend would answer with a 400. */
 export function validateComposer(draft: ComposerDraft): ComposerErrors {
   const errors: ComposerErrors = {}
+  const scoped = draft.scope === 'research' || draft.scope === 'record'
   if (draft.text.trim() === '') {
-    errors.text = TEXT_REQUIRED
+    errors.text = scoped ? QUESTION_REQUIRED : TEXT_REQUIRED
   }
-  if (draft.selected.length === 0) {
+  if (!scoped && draft.selected.length === 0) {
     errors.sources = SOURCE_REQUIRED
   }
   return errors
@@ -178,6 +185,10 @@ export interface ComposerVmInput {
   notice: ComposerNotice
   /** Optional follow-up target; drives placeholder and chip. */
   ref: RefVm | null
+  /** What the staged reference sends as. */
+  scope?: DraftScope
+  /** The saved record a staged question asks about. */
+  recordId?: string | null
   countsSeen: boolean
   /** The transcript failed to load, so the prototype refuses a send. */
   loadFailed?: boolean
@@ -195,6 +206,8 @@ export interface ComposerVm {
   notice: ComposerNotice
   errors: ComposerErrors
   ref: RefVm | null
+  scope: DraftScope
+  recordId: string | null
   placeholder: string
   countsSeen: boolean
   loadFailed: boolean
@@ -202,9 +215,19 @@ export interface ComposerVm {
   confirmCancelled: string | null
 }
 
-function placeholderFor(ref: RefVm | null): string {
+function placeholderFor(
+  ref: RefVm | null,
+  scope: DraftScope,
+  recordId: string | null,
+): string {
+  if (recordId !== null && scope === 'record') {
+    return t(ref?.lang ?? 'en', 'savedPlaceholder')
+  }
   if (ref === null) {
     return 'Ask for a digest or a follow-up…'
+  }
+  if (scope === 'research') {
+    return t(ref.lang ?? 'en', 'researchPlaceholder', { ref: `d${ref.digestId} #${ref.rank}` })
   }
   return `Ask about d${ref.digestId} #${ref.rank}…`
 }
@@ -222,7 +245,13 @@ export function toComposerVm(input: ComposerVmInput): ComposerVm {
     notice: input.notice,
     errors: input.errors,
     ref: input.ref,
-    placeholder: placeholderFor(input.ref),
+    scope: input.scope ?? 'none',
+    recordId: input.recordId ?? null,
+    placeholder: placeholderFor(
+      input.ref,
+      input.scope ?? 'none',
+      input.recordId ?? null,
+    ),
     countsSeen: input.countsSeen,
     loadFailed: input.loadFailed === true,
     confirmPending: input.confirmPending === true,

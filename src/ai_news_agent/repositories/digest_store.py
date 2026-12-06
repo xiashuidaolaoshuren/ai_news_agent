@@ -10,8 +10,12 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from ai_news_agent.connectors.base import ConnectorResult
 from ai_news_agent.repositories.session_store import SessionStore
+from ai_news_agent.research_evidence import ResearchObservation
+from ai_news_agent.research_loop import ResearchAnswer, SourceOutcome
 from ai_news_agent.history import HISTORY_CANDIDATE_CAP
 from ai_news_agent.models import (
     ConnectorWarning,
@@ -25,7 +29,55 @@ from ai_news_agent.models import (
 )
 
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
+
+
+class ResearchRecord(BaseModel):
+    """One immutable investigation bound to one session request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    request_id: str
+    question: str
+    digest_id: int
+    display_rank: int
+    subject: str | None = None
+    continuation_of: str | None = None
+    evidence: list[ResearchObservation] = Field(default_factory=list)
+    answer: ResearchAnswer | None = None
+    outcomes: list[SourceOutcome] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    unresolved_gap: str | None = None
+    stop_reason: str
+    continuation_available: bool
+
+
+def _research_record_from_row(row: sqlite3.Row) -> ResearchRecord:
+    return ResearchRecord(
+        session_id=row["session_id"],
+        request_id=row["request_id"],
+        question=row["question"],
+        digest_id=row["digest_id"],
+        display_rank=row["display_rank"],
+        subject=row["subject"],
+        continuation_of=row["continuation_of"],
+        evidence=[
+            ResearchObservation.model_validate(item)
+            for item in json.loads(row["evidence_json"])
+        ],
+        answer=None
+        if row["answer_json"] is None
+        else ResearchAnswer.model_validate_json(row["answer_json"]),
+        outcomes=[
+            SourceOutcome.model_validate(item)
+            for item in json.loads(row["outcomes_json"])
+        ],
+        limitations=json.loads(row["limitations_json"]),
+        unresolved_gap=row["unresolved_gap"],
+        stop_reason=row["stop_reason"],
+        continuation_available=bool(row["continuation_available"]),
+    )
 
 
 @dataclass
@@ -205,6 +257,31 @@ class DigestStore:
             if "language" not in entry_columns:
                 conn.execute("ALTER TABLE digest_entries ADD COLUMN language TEXT")
 
+    def _apply_v5_ddl(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS research_records (
+              session_id TEXT NOT NULL,
+              request_id TEXT NOT NULL,
+              question TEXT NOT NULL,
+              digest_id INTEGER NOT NULL,
+              display_rank INTEGER NOT NULL,
+              subject TEXT,
+              continuation_of TEXT,
+              evidence_json TEXT NOT NULL,
+              answer_json TEXT,
+              outcomes_json TEXT NOT NULL,
+              limitations_json TEXT NOT NULL,
+              unresolved_gap TEXT,
+              stop_reason TEXT NOT NULL,
+              continuation_available INTEGER NOT NULL,
+              PRIMARY KEY (session_id, request_id),
+              FOREIGN KEY (session_id, request_id)
+                REFERENCES session_requests(session_id, id) ON DELETE CASCADE
+            )
+            """
+        )
+
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
         if self._bound_conn is not None:
@@ -240,21 +317,24 @@ class DigestStore:
         if stored_version == SCHEMA_VERSION:
             return
 
-        if stored_version is not None and stored_version not in ("1", "2", "3"):
+        if stored_version is not None and stored_version not in ("1", "2", "3", "4"):
             raise RuntimeError(
                 f"Unsupported DB schema version {stored_version!r}; expected {SCHEMA_VERSION!r}"
             )
 
-        if stored_version in ("1", "2", "3"):
+        if stored_version in ("1", "2", "3", "4"):
             if stored_version in ("1", "3"):
                 self._ensure_backup(stored_version)
             try:
                 with self._conn() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
                     if stored_version == "1":
                         self._apply_v2_ddl(conn)
                     if stored_version in ("1", "2"):
                         self._apply_v3_ddl(conn)
-                    self._apply_v4_ddl(conn)
+                    if stored_version in ("1", "2", "3"):
+                        self._apply_v4_ddl(conn)
+                    self._apply_v5_ddl(conn)
                     conn.execute(
                         "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
                         (SCHEMA_VERSION,),
@@ -391,10 +471,143 @@ class DigestStore:
                 """
             )
             self._apply_v4_ddl(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            self._apply_v5_ddl(conn)
             conn.execute(
                 "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
                 (SCHEMA_VERSION,),
             )
+
+    def save_research_record(self, record: ResearchRecord) -> None:
+        """Insert one record during the transaction that completes its request."""
+        if self._bound_conn is None:
+            raise RuntimeError("a research record requires the completion transaction")
+        request = self._bound_conn.execute(
+            """
+            SELECT status, run_id FROM session_requests
+            WHERE session_id = ? AND id = ?
+            """,
+            (record.session_id, record.request_id),
+        ).fetchone()
+        if request is None or request["status"] != "active" or request["run_id"] is not None:
+            raise RuntimeError("research record requires its active request")
+        retained = [
+            observation.model_copy(
+                update={
+                    "candidate_links": [],
+                    "data": {
+                        "formatted_text": observation.data["formatted_text"]
+                    }
+                    if isinstance(observation.data.get("formatted_text"), str)
+                    else {},
+                }
+            )
+            for observation in record.evidence
+        ]
+        self._bound_conn.execute(
+            """
+            INSERT INTO research_records (
+              session_id, request_id, question, digest_id, display_rank, subject,
+              continuation_of, evidence_json, answer_json, outcomes_json,
+              limitations_json, unresolved_gap, stop_reason, continuation_available
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record.session_id,
+                record.request_id,
+                record.question,
+                record.digest_id,
+                record.display_rank,
+                record.subject,
+                record.continuation_of,
+                json.dumps([item.model_dump(mode="json") for item in retained]),
+                None
+                if record.answer is None
+                else record.answer.model_dump_json(),
+                json.dumps([item.model_dump(mode="json") for item in record.outcomes]),
+                json.dumps(record.limitations),
+                record.unresolved_gap,
+                record.stop_reason,
+                int(record.continuation_available),
+            ),
+        )
+
+    def research_summaries_for_messages(
+        self, session_id: str, message_ids: list[int]
+    ) -> dict[int, dict[str, object]]:
+        """Saved-record controls for the assistant replies on one message page.
+
+        Only a succeeded request that actually saved a record qualifies, and only
+        the three control fields come back, never the evidence or the answer.
+        """
+        if not message_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in message_ids)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT request.assistant_message_id AS message_id,
+                       record.request_id AS record_request_id,
+                       record.stop_reason AS stop_reason,
+                       record.continuation_available AS continuation_available
+                FROM session_requests AS request
+                JOIN research_records AS record
+                  ON record.session_id = request.session_id
+                 AND record.request_id = request.id
+                WHERE request.session_id = ?
+                  AND request.status = 'succeeded'
+                  AND request.assistant_message_id IN ({placeholders})
+                """,
+                (session_id, *message_ids),
+            ).fetchall()
+        return {
+            int(row["message_id"]): {
+                "record_request_id": row["record_request_id"],
+                "stop_reason": row["stop_reason"],
+                "continuation_available": bool(row["continuation_available"]),
+            }
+            for row in rows
+        }
+
+    def get_research_record(self, session_id: str, request_id: str) -> ResearchRecord | None:
+        """Load one session-owned record, or none when that request has no record."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM research_records
+                WHERE session_id = ? AND request_id = ?
+                """,
+                (session_id, request_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return _research_record_from_row(row)
+
+    def research_records_for_messages(
+        self, session_id: str, message_ids: list[int]
+    ) -> dict[int, ResearchRecord]:
+        """Full saved records behind the given assistant replies of one session.
+
+        Only a succeeded request whose record was saved in this session qualifies.
+        """
+        if not message_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in message_ids)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT request.assistant_message_id AS message_id, record.*
+                FROM session_requests AS request
+                JOIN research_records AS record
+                  ON record.session_id = request.session_id
+                 AND record.request_id = request.id
+                WHERE request.session_id = ?
+                  AND request.status = 'succeeded'
+                  AND request.assistant_message_id IN ({placeholders})
+                """,
+                (session_id, *message_ids),
+            ).fetchall()
+        return {int(row["message_id"]): _research_record_from_row(row) for row in rows}
 
     def save_run(
         self,

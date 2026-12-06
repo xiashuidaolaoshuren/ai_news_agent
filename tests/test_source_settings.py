@@ -246,24 +246,24 @@ def _seed_v3_database(db_path: Path) -> tuple[str, str]:
     return entry_title, session_id
 
 
-def test_fresh_schema_is_v4_with_settings_tables(tmp_path: Path) -> None:
+def test_fresh_schema_is_v5_with_settings_and_research_tables(tmp_path: Path) -> None:
     db_path = tmp_path / "fresh.db"
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "4"
-    assert _stored_schema_version(db_path) == "4"
+    assert SCHEMA_VERSION == "5"
+    assert _stored_schema_version(db_path) == "5"
 
     names = _table_names(db_path)
     assert "source_settings" in names
     assert "secrets" in names
     assert "app_settings" in names
     assert "credential_health" in names
+    assert "research_records" in names
     assert "language" in _column_names(db_path, "digest_entries")
-    assert not any(name.startswith("research") for name in names)
 
     store.init_schema()
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
     assert not _backup_path(db_path, "3").exists()
 
 
@@ -274,7 +274,8 @@ def test_v3_schema_migrates_to_v4_keeps_rows(tmp_path: Path) -> None:
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
+    assert "research_records" in _table_names(db_path)
     _assert_v4_settings_tables(db_path)
 
     ctx = store.get_latest_followup_context()
@@ -329,7 +330,7 @@ def test_v3_schema_migration_creates_backup_once(tmp_path: Path) -> None:
     assert backup.exists()
     assert _stored_schema_version(backup) == "3"
     assert "source_settings" not in _table_names(backup)
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
 
     store.init_schema()
     assert backup.exists()

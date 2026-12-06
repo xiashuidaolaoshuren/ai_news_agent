@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,11 +22,21 @@ from ai_news_agent.graph.workflow import (
     run_digest,
     run_digest_streaming,
 )
-from ai_news_agent.llm import build_chat_model, build_tool_chat_model
+from ai_news_agent.llm import (
+    build_async_research_model,
+    build_chat_model,
+    build_tool_chat_model,
+)
 from ai_news_agent.logging_setup import get_logger
 from ai_news_agent.repositories.session_store import SessionStore
 from ai_news_agent.request import DigestRequest
 from ai_news_agent.services.chat import ChatService
+from ai_news_agent.services.research import (
+    RESEARCH_SCOPES_ENV,
+    build_evidence_answer,
+    build_research_handoff,
+    load_approved_scopes,
+)
 from ai_news_agent.services.session_service import SessionService
 from ai_news_agent.sources import (
     DEFAULT_SOURCE_NAMES,
@@ -431,6 +442,37 @@ def _build_chat_service(
     )
     juya_factory = build_connector_factory(fake=fake, name="juya", credentials=creds)
 
+    research_handoff = None
+    research_evidence_answer = None
+    if not fake:
+
+        def research_model_factory() -> Any | None:
+            """One credential snapshot per turn; fail closed on accounting."""
+            llm = credentials_service.resolve_llm()
+            if llm.status not in ("ui", "env") or not llm.api_key:
+                return None
+            try:
+                return build_async_research_model(
+                    api_key=llm.api_key,
+                    base_url=llm.base_url,
+                    model=llm.model,
+                    guard=guard,
+                )
+            except ValueError as exc:
+                logger.warning("research model unavailable: %s", exc)
+                return None
+
+        approved_scopes = load_approved_scopes(
+            os.environ.get(RESEARCH_SCOPES_ENV)
+        )
+        research_handoff = build_research_handoff(
+            model_supplier=research_model_factory,
+            approved_scopes=approved_scopes,
+        )
+        research_evidence_answer = build_evidence_answer(
+            model_supplier=research_model_factory
+        )
+
     return ChatService(
         store=store,
         workflow_runner=workflow_runner,
@@ -443,4 +485,6 @@ def _build_chat_service(
         conversation_model=None if fake else model,
         huggingface_connector_factory=hf_factory,
         juya_connector_factory=juya_factory,
+        research_handoff=research_handoff,
+        research_evidence_answer=research_evidence_answer,
     )

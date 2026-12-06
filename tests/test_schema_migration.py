@@ -229,9 +229,10 @@ def test_fresh_init_schema_is_v4_with_request_interpretation(tmp_path: Path) -> 
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "4"
-    assert _stored_schema_version(db_path) == "4"
+    assert SCHEMA_VERSION == "5"
+    assert _stored_schema_version(db_path) == "5"
     assert "interpretation_json" in _column_names(db_path, "session_requests")
+    assert "research_records" in _table_names(db_path)
 
 
 def test_v2_database_gains_interpretation_column_and_keeps_rows(tmp_path: Path) -> None:
@@ -241,8 +242,9 @@ def test_v2_database_gains_interpretation_column_and_keeps_rows(tmp_path: Path) 
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
     assert "interpretation_json" in _column_names(db_path, "session_requests")
+    assert "research_records" in _table_names(db_path)
     _assert_v4_settings_tables(db_path)
 
     con = sqlite3.connect(db_path)
@@ -257,7 +259,7 @@ def test_v2_database_gains_interpretation_column_and_keeps_rows(tmp_path: Path) 
         con.close()
 
     store.init_schema()
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
 
 
 def test_fresh_init_schema_is_v4_with_session_tables_and_no_backup(tmp_path: Path) -> None:
@@ -265,10 +267,11 @@ def test_fresh_init_schema_is_v4_with_session_tables_and_no_backup(tmp_path: Pat
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "4"
-    assert _stored_schema_version(db_path) == "4"
+    assert SCHEMA_VERSION == "5"
+    assert _stored_schema_version(db_path) == "5"
 
     names = _table_names(db_path)
+    assert "research_records" in names
     assert "sessions" in names
     assert "session_messages" in names
     assert "session_requests" in names
@@ -283,8 +286,9 @@ def test_v1_database_migrates_in_place_preserving_rows(tmp_path: Path) -> None:
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
     names = _table_names(db_path)
+    assert "research_records" in names
     assert "sessions" in names
     assert "session_messages" in names
     assert "session_requests" in names
@@ -303,7 +307,7 @@ def test_v1_database_migrates_in_place_preserving_rows(tmp_path: Path) -> None:
         con.close()
 
     store.init_schema()
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
 
 
 def test_v1_upgrade_creates_sibling_backup_once(tmp_path: Path) -> None:
@@ -317,7 +321,7 @@ def test_v1_upgrade_creates_sibling_backup_once(tmp_path: Path) -> None:
     assert backup.exists()
     assert _stored_schema_version(backup) == "1"
     assert "sessions" not in _table_names(backup)
-    assert _stored_schema_version(db_path) == "4"
+    assert _stored_schema_version(db_path) == "5"
 
     store.init_schema()
     assert backup.exists()

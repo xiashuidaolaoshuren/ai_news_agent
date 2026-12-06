@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 
 import AppIcon from '@/components/ui/AppIcon.vue'
 import RefChip from '@/components/thread/RefChip.vue'
 import SourceLogo from '@/components/thread/SourceLogo.vue'
+import { t } from '@/i18n/labels'
 import type { ComposerVm } from '@/vm/composer'
 
 const props = defineProps<{ vm: ComposerVm }>()
@@ -20,8 +21,83 @@ const emit = defineEmits<{
 
 const dock = useTemplateRef<HTMLElement>('dock')
 const input = useTemplateRef<HTMLTextAreaElement>('input')
+const bar = useTemplateRef<HTMLElement>('bar')
 
 const hasErrors = computed(() => Object.keys(props.vm.errors).length > 0)
+
+/** Research and saved scopes read no connector, so their sources are off. */
+const scoped = computed(() => props.vm.scope === 'research' || props.vm.scope === 'record')
+
+/**
+ * Entering a scope adds the scoped chip and helper, which can push the bar's
+ * sources onto a taller row. The bar keeps its pre-scope height while it is
+ * measured; if the scoped content still overflows that height, `tight` hides
+ * the gear and squares the chips so the bar stays put.
+ */
+const tight = ref(false)
+const holdHeight = ref<number | null>(null)
+const barStyle = computed(() =>
+  holdHeight.value === null ? undefined : { minHeight: `${holdHeight.value}px` },
+)
+
+watch(scoped, async (isScoped) => {
+  const element = bar.value
+  if (element === null) {
+    return
+  }
+  if (!isScoped) {
+    tight.value = false
+    holdHeight.value = null
+    return
+  }
+  // `flush: 'pre'` runs before the DOM patch, so this is the pre-scope height.
+  const before = element.offsetHeight
+  holdHeight.value = before
+  tight.value = false
+  await nextTick()
+  tight.value = element.offsetHeight > before
+})
+
+/** A resize can reflow the sources, so the held height is released to be measured again. */
+function onResize(): void {
+  holdHeight.value = null
+}
+
+/** The chrome follows the staged entry's language; a plain Ask stays English. */
+const scopeLang = computed(() => props.vm.ref?.lang ?? 'en')
+
+const scopeHelp = computed<string | null>(() => {
+  if (props.vm.scope === 'research') {
+    return t(scopeLang.value, 'scopeHelpResearch')
+  }
+  if (props.vm.scope === 'record') {
+    return t(scopeLang.value, 'scopeHelpSaved')
+  }
+  return null
+})
+
+const sendLabel = computed(() => {
+  if (props.vm.scope === 'research') {
+    return t(scopeLang.value, 'startResearch')
+  }
+  if (props.vm.scope === 'record') {
+    return t(scopeLang.value, 'askButton')
+  }
+  return 'Send'
+})
+
+const sourcesOffReason = computed(() =>
+  props.vm.scope === 'research'
+    ? 'Sources aren’t used for research'
+    : 'Sources aren’t used for saved evidence',
+)
+
+const enterVerb = computed(() => {
+  if (props.vm.scope === 'research') {
+    return 'start research'
+  }
+  return props.vm.scope === 'record' ? 'ask' : 'send'
+})
 
 /** Copy for the notice strip; a blocked send outranks the running notice. */
 const NOTICE_COPY: Record<'running' | 'reconnecting', string> = {
@@ -74,6 +150,7 @@ function syncDock(): void {
 
 onMounted(() => {
   syncDock()
+  window.addEventListener('resize', onResize)
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(syncDock)
     if (dock.value !== null) {
@@ -87,6 +164,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', onResize)
   observer?.disconnect()
   observer = null
 })
@@ -164,13 +242,22 @@ defineExpose({
         <AppIcon name="info" />{{ props.vm.confirmCancelled }}
       </div>
 
-      <div v-if="props.vm.ref !== null" class="c-refs">
+      <div v-if="props.vm.ref !== null" class="c-refs" :class="{ scoped }">
         <RefChip
           :ref-vm="props.vm.ref"
           od-id="composer-ref-chip"
+          :scope="props.vm.scope === 'none' ? undefined : props.vm.scope"
           removable
           @remove="emit('removeRef')"
         />
+        <p
+          v-if="scopeHelp !== null"
+          id="scope-help"
+          class="help"
+          data-od-id="scope-help"
+        >
+          {{ scopeHelp }}
+        </p>
       </div>
 
       <label class="sr-only" for="msg">Message</label>
@@ -187,7 +274,7 @@ defineExpose({
         @keydown="onKeydown"
       />
 
-      <div class="c-bar">
+      <div ref="bar" class="c-bar" :class="{ scoped, tight }" :style="barStyle">
         <fieldset
           class="sources"
           :aria-invalid="props.vm.errors.sources !== undefined"
@@ -201,8 +288,8 @@ defineExpose({
                 type="checkbox"
                 :data-src="source.name"
                 :checked="source.checked"
-                :disabled="props.vm.busy"
-                :aria-describedby="source.healthHint ? `src-tip-${source.name}` : undefined"
+                :disabled="props.vm.busy || scoped"
+                :aria-describedby="scoped ? 'src-off' : source.healthHint ? `src-tip-${source.name}` : undefined"
                 @change="emit('toggleSource', source.name)"
               />
               <span>
@@ -249,7 +336,7 @@ defineExpose({
             :aria-disabled="props.vm.busy || props.vm.loadFailed ? 'true' : undefined"
             data-od-id="send-button"
           >
-            <AppIcon name="up" />Send
+            <AppIcon :name="props.vm.scope === 'research' ? 'book' : 'up'" />{{ sendLabel }}
           </button>
         </div>
       </div>
@@ -266,9 +353,10 @@ defineExpose({
       </div>
     </form>
 
-    <div class="c-hint">
-      <span>Enter to send · Shift+Enter for a new line</span>
-      <span>One request at a time per conversation</span>
+    <div class="c-hint" :class="{ scoped }">
+      <span>Enter to {{ enterVerb }} · Shift+Enter for a new line</span>
+      <span v-if="scoped" id="src-off" data-od-id="sources-off-reason">{{ sourcesOffReason }}</span>
+      <span v-else>One request at a time per conversation</span>
     </div>
   </div>
 </template>

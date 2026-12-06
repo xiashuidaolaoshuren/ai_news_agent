@@ -1,0 +1,585 @@
+/*
+ * The structured research reply, ported from the approved prototype
+ * (`research-chat-prototype.html`): the answer card, its citations, the source
+ * list and the footer. Colour, space and type come from tokens.css; the flash
+ * and fade keyframes come from motion.css.
+ *
+ * The prototype's offer row and clarification list are not here: they are R16.
+ */
+
+/* ---------- the card ---------- */
+
+.ra:focus {
+  outline: none;
+}
+
+.ra:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+
+.ra code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: var(--active);
+  padding: 1px 5px;
+  border-radius: 4px;
+  word-break: break-word;
+}
+
+.ra-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sunken);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.ra-top b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.ra-top .ic {
+  width: 14px;
+  height: 14px;
+}
+
+.ra-body {
+  padding: 14px 18px 16px;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.6;
+}
+
+.ra-body p {
+  margin: 0;
+  max-width: 75ch;
+  overflow-wrap: anywhere;
+}
+
+.ra-body h3 {
+  margin: 0 0 6px;
+  font: 600 12.5px/1.4 var(--font-display);
+  color: var(--muted);
+}
+
+.ra-sum {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ra-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13.5px;
+}
+
+.ra-list > li {
+  position: relative;
+  padding-left: 14px;
+}
+
+.ra-list > li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.72em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.ra-est {
+  padding: 12px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: var(--sunken);
+}
+
+.ra-est .ra-list {
+  gap: 12px;
+}
+
+.ra-est .ra-list > li {
+  padding-left: 0;
+}
+
+.ra-est .ra-list > li::before {
+  content: none;
+}
+
+.ra-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  margin-right: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.ra-ass {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 10px;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.ra-ass b {
+  font-weight: 500;
+}
+
+/* The app's reset removes list markers; the prototype's assumptions are a circle list. */
+.ra-ass ul {
+  list-style: circle;
+  margin: 0;
+  padding-left: 16px;
+}
+
+.ra-gap {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sunken);
+  font-size: 13.5px;
+}
+
+.ra-gap .ic {
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.ra-gap h3 {
+  margin: 0;
+  color: var(--fg);
+}
+
+/* ---------- citations ---------- */
+
+.cite {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  margin: -3px 0 -3px 2px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--info);
+  font: 500 12px/1 var(--font-mono);
+  vertical-align: baseline;
+  transition: background-color var(--d1) var(--ease);
+}
+
+.cite:hover,
+.cite[aria-expanded='true'] {
+  background: var(--info-bg);
+  color: var(--info-ink);
+  box-shadow: inset 0 0 0 1px var(--info-bd);
+}
+
+.cite-panel {
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--info-bd);
+  border-radius: 8px;
+  background: var(--surface);
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13px;
+}
+
+.cite-head {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.cite-head b {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.cite-head b .hp {
+  min-width: 0;
+}
+
+.cite-head .cn {
+  flex: none;
+}
+
+.cite-head .icon-btn {
+  margin: -4px -6px 0 0;
+}
+
+.cite-panel blockquote {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--sunken);
+  overflow-wrap: anywhere;
+}
+
+.cite-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---------- disclosures ---------- */
+
+.ra-disc {
+  border-top: 1px solid var(--border);
+}
+
+.ra-tog {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 18px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color var(--d1) var(--ease);
+}
+
+.ra-tog:hover {
+  background: var(--hover);
+}
+
+.ra-tog:focus-visible {
+  outline-offset: -3px;
+}
+
+.ra-tog .ic {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform var(--d2) var(--ease);
+}
+
+.ra-tog[aria-expanded='true'] .ic {
+  transform: rotate(90deg);
+}
+
+.ra-tog .sum {
+  font-weight: 400;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.ra-panel {
+  padding: 2px 18px 14px;
+}
+
+.ra-panel[hidden] {
+  display: none;
+}
+
+.ra-panel .ra-list {
+  font-size: 13px;
+}
+
+/* ---------- the source list ---------- */
+
+.src-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.src-list li {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 0 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.src-list li:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.src-list .n {
+  line-height: 20px;
+  color: var(--muted);
+}
+
+.src-list .s-t {
+  min-width: 0;
+  line-height: 20px;
+}
+
+/* The host and path keep their tail; the middle gives way first. */
+.hp {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  font: 12.5px/20px var(--font-mono);
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.hp-a {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hp-b {
+  flex: none;
+}
+
+.hp .ic {
+  width: 13px;
+  height: 13px;
+  margin-left: 5px;
+  flex: none;
+}
+
+span.hp {
+  color: var(--fg);
+}
+
+.cite-head .hp {
+  font-weight: 500;
+}
+
+.s-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.s-st .ic {
+  width: 13px;
+  height: 13px;
+}
+
+.s-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.src-list .help {
+  margin-top: 3px;
+}
+
+/* ---------- the footer ---------- */
+
+.ra-foot {
+  border-top: 1px solid var(--border);
+  padding: 12px 18px;
+  display: grid;
+  gap: 10px;
+}
+
+.ra-foot .stop {
+  margin: 0;
+  font-size: 13px;
+}
+
+.ra-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+
+.ra-act {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  align-content: start;
+}
+
+.ra .entry-foot {
+  margin: 0;
+}
+
+/*
+ * thread.css keeps the old footer's research actions on one line at 390 width.
+ * The card's one action carries a longer label, so it wraps like the prototype's.
+ */
+.ra .entry-foot [data-od-id^='research-'] {
+  white-space: normal;
+}
+
+/* ---------- a jump to a research reply ---------- */
+
+/* The thread flashes the whole agent row it jumps to, not only its card. */
+.msg-ai.hl {
+  animation: flash 1.2s var(--ease);
+}
+
+/* ---------- a pending question: one button per subject ---------- */
+
+.clarify-lead {
+  margin: 0;
+  font-weight: 600;
+}
+
+.clarify {
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  max-height: min(320px, 48vh);
+  overflow-y: auto;
+  padding: 4px;
+  margin: 0 -4px;
+  overscroll-behavior: contain;
+}
+
+.clarify button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  text-align: left;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  transition:
+    background-color var(--d1) var(--ease),
+    border-color var(--d1) var(--ease);
+}
+
+.clarify button:hover {
+  background: var(--hover);
+  border-color: var(--input-hover);
+}
+
+.clarify button:disabled {
+  background: var(--sunken);
+  color: var(--muted);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+
+.clarify button[aria-pressed='true'] {
+  color: var(--fg);
+  border-color: var(--chk-bd);
+  background: var(--chk);
+}
+
+.clarify button > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.clarify .mono-c {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.clarify .ic {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted);
+}
+
+/* ---------- an Ask reply's research offer ---------- */
+
+.ra-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sunken);
+  font-size: 13px;
+}
+
+.ra-offer p {
+  margin: 0;
+  flex: 1 1 260px;
+  text-wrap: pretty;
+}
+
+/* ---------- Chinese entries ---------- */
+
+.ra:lang(zh-Hans) .ra-body,
+.ra:lang(zh-Hans) .cite-panel blockquote {
+  line-height: 1.75;
+}
+
+.ra:lang(zh-Hans) .help,
+.clarify:lang(zh-Hans) button {
+  line-height: 1.7;
+}
+
+/* ---------- narrow screens ---------- */
+
+@media (max-width: 560px) {
+  .ra-body,
+  .ra-top,
+  .ra-tog,
+  .ra-panel,
+  .ra-foot {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .ra-ass {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

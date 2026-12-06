@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import {
   AlertTriangle,
+  Archive,
   ArrowDown,
   ArrowUp,
   Ban,
+  BookOpen,
   Check,
+  ChevronRight,
   Dot,
   ExternalLink,
   FlaskConical,
@@ -57,6 +60,9 @@ const props = defineProps<{
     | 'stop'
     | 'gear'
     | 'lock'
+    | 'book'
+    | 'archive'
+    | 'chev'
   }>()
 
 const ICONS = {
@@ -86,6 +92,9 @@ const ICONS = {
   stop: Square,
   gear: Settings,
   lock: Lock,
+  book: BookOpen,
+  archive: Archive,
+  chev: ChevronRight,
 } as const
 
 const icon = computed(() => ICONS[props.name])

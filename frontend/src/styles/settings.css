@@ -212,10 +212,11 @@
   }
 }
 
-/* Sign-in: the prototype's locked screen. Values copied from its stylesheet. */
+/* Sign-in: the prototype's locked screen. Values copied from its stylesheet,
+   except `inset`: the app has no 40px state bar above it. */
 .signin-wrap {
   position: fixed;
-  inset: 40px 0 0;
+  inset: 0;
   z-index: 45;
   display: grid;
   place-items: center;

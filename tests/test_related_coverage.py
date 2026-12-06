@@ -175,6 +175,25 @@ def test_numeric_only_identity_residue_does_not_link() -> None:
     assert result[2] == []
 
 
+def test_unicode_product_names_remain_distinct_and_identical_names_link() -> None:
+    from ai_news_agent.related_coverage import related_display_ranks
+
+    entries = [_entry("通义 8B", source_id="1"), _entry("盘古 8B", source_id="2"),
+               _entry("通义 8B", source_id="3"), _entry("Model 通义 8B", source_id="4"),
+               _entry("Model 盘古 8B", source_id="5")]
+    assert related_display_ranks([_pair(entry) for entry in entries]) == {
+        1: [3], 2: [], 3: [1], 4: [], 5: []
+    }
+
+
+def test_generic_size_and_version_only_titles_do_not_link() -> None:
+    from ai_news_agent.related_coverage import related_display_ranks
+
+    entries = [_entry("8B", source_id="1"), _entry("8B", source_id="2"),
+               _entry("v3.1 8B", source_id="3"), _entry("v3.1 8B", source_id="4")]
+    assert related_display_ranks([_pair(entry) for entry in entries]) == {1: [], 2: [], 3: [], 4: []}
+
+
 def test_marker_only_titles_do_not_link() -> None:
     from ai_news_agent.related_coverage import related_display_ranks
 
