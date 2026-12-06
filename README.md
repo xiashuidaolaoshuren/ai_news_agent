@@ -11,7 +11,7 @@
 
 A local-first Python research agent that generates **on-demand AI news digests** from **Juya** (default daily bulletin), **Hugging Face** trending models, **GitHub** trending repositories, **Zhihu** practitioner insights, and **Bilibili** sources. It ranks candidates, summarizes them with an LLM (or deterministic offline fakes), persists runs to SQLite, and exposes a **CLI**, a local/remote **HTTP + SSE API**, and a **Vue 3 web UI**.
 
-[Features](#features) · [Screenshots](#screenshots) · [Quick Start](#quick-start) · [Usage](#usage) · [Configuration](#configuration) · [Web UI & API](#web-ui--api) · [Testing](#testing) · [Documentation](#documentation)
+[Features](#features) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Usage](#usage) · [Configuration](#configuration) · [Web UI & API](#web-ui--api) · [Testing](#testing) · [Documentation](#documentation)
 
 ---
 
@@ -35,6 +35,14 @@ A local-first Python research agent that generates **on-demand AI news digests**
 | Dark Mode & History Search | Source & Key Settings |
 |---|---|
 | ![Dark theme with historical digest search drawer](docs/screenshots/3-history-dark.png) | ![Settings modal for source profiles and API keys](docs/screenshots/4-settings.png) |
+
+---
+
+## Architecture
+
+![AI News Research Agent — System Architecture](docs/architecture/system-architecture.visual-check.1440x900.light.png)
+
+> Explore the interactive diagram (light/dark themes, pan/zoom, guided views, and SVG/PNG export) in [`docs/architecture/system-architecture.html`](docs/architecture/system-architecture.html) (generated from [`docs/architecture/system-architecture.json`](docs/architecture/system-architecture.json)).
 
 ---
 

@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "AI News Research Agent — System Architecture",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "views": [
+      {
+        "id": "digest-path",
+        "label": "Digest pipeline",
+        "focus": ["web-ui", "api", "chat-svc", "digest-graph", "connectors", "llm", "sqlite"],
+        "note": "Primary on-demand digest flow from browser chat through LangGraph to SQLite."
+      },
+      {
+        "id": "followups-history",
+        "label": "Follow-ups & CLI",
+        "focus": ["cli", "chat-svc", "tool-agent", "sqlite"],
+        "note": "CLI runs, SQLite history lookup, and bounded tool-agent follow-ups."
+      },
+      {
+        "id": "security-boundary",
+        "label": "Access & credentials",
+        "focus": ["web-ui", "auth", "api", "sqlite"],
+        "note": "Loopback/remote bearer auth and Fernet-encrypted credentials in SQLite."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "web-ui",
+      "type": "frontend",
+      "brand": "vue",
+      "label": "Web UI",
+      "sublabel": "Vue 3 + Vite :5173",
+      "pos": [40, 290],
+      "size": [164, 68]
+    },
+    {
+      "id": "auth",
+      "type": "security",
+      "label": "Access & Keys",
+      "sublabel": "Bearer auth + Fernet",
+      "tag": "loopback / remote",
+      "pos": [310, 90],
+      "size": [164, 68]
+    },
+    {
+      "id": "cli",
+      "type": "frontend",
+      "brand": "python",
+      "label": "CLI",
+      "sublabel": "ai-news-agent",
+      "pos": [580, 90],
+      "size": [164, 68]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "brand": "openai",
+      "label": "LLM Provider",
+      "sublabel": "OpenAI-compatible API",
+      "pos": [850, 90],
+      "size": [164, 68]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "brand": "fastapi",
+      "label": "HTTP & SSE API",
+      "sublabel": "FastAPI /api/v1 :8765",
+      "pos": [310, 290],
+      "size": [164, 68]
+    },
+    {
+      "id": "chat-svc",
+      "type": "backend",
+      "label": "Chat & Routing",
+      "sublabel": "Intent, sessions, history",
+      "pos": [580, 290],
+      "size": [164, 68]
+    },
+    {
+      "id": "digest-graph",
+      "type": "backend",
+      "label": "Digest Workflow",
+      "sublabel": "LangGraph pipeline",
+      "pos": [850, 290],
+      "size": [164, 68]
+    },
+    {
+      "id": "connectors",
+      "type": "external",
+      "label": "Source Connectors",
+      "sublabel": "Juya, HF, GitHub, OR, Zhihu",
+      "pos": [1120, 290],
+      "size": [180, 68]
+    },
+    {
+      "id": "tool-agent",
+      "type": "backend",
+      "label": "Follow-up & Research",
+      "sublabel": "Tool agent + ResearchLoop",
+      "pos": [580, 480],
+      "size": [164, 68]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "brand": "sqlite",
+      "label": "SQLite Store",
+      "sublabel": "Digests, sessions, records",
+      "tag": "*.sqlite + .key",
+      "pos": [850, 480],
+      "size": [164, 68]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Local Backend Runtime (Python)",
+      "wraps": ["api", "chat-svc", "digest-graph", "tool-agent", "sqlite"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ui-to-api",
+      "from": "web-ui",
+      "to": "api",
+      "label": "REST + SSE",
+      "variant": "emphasis"
+    },
+    {
+      "id": "auth-to-api",
+      "from": "auth",
+      "to": "api",
+      "label": "verify auth",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 58
+    },
+    {
+      "id": "api-to-chat",
+      "from": "api",
+      "to": "chat-svc",
+      "label": "dispatch",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cli-to-chat",
+      "from": "cli",
+      "to": "chat-svc",
+      "label": "CLI invoke",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 58
+    },
+    {
+      "id": "chat-to-workflow",
+      "from": "chat-svc",
+      "to": "digest-graph",
+      "label": "digest run",
+      "variant": "emphasis"
+    },
+    {
+      "id": "workflow-to-connectors",
+      "from": "digest-graph",
+      "to": "connectors",
+      "label": "collect",
+      "variant": "emphasis"
+    },
+    {
+      "id": "workflow-to-llm",
+      "from": "digest-graph",
+      "to": "llm",
+      "label": "summarize",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "labelDy": -68
+    },
+    {
+      "id": "workflow-to-sqlite",
+      "from": "digest-graph",
+      "to": "sqlite",
+      "label": "persist",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 76
+    },
+    {
+      "id": "chat-to-tools",
+      "from": "chat-svc",
+      "to": "tool-agent",
+      "label": "follow-ups",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 76
+    },
+    {
+      "id": "tools-to-sqlite",
+      "from": "tool-agent",
+      "to": "sqlite",
+      "label": "evidence"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Interfaces & Streaming",
+      "items": [
+        "Vue 3 SPA communicates over /api/v1 REST and fetch SSE streams",
+        "CLI runs one-shot digests, SQLite history search, or starts the service"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Agent & Workflow Core",
+      "items": [
+        "LangGraph executes collect, rank, summarize, and persist deterministically",
+        "Bounded tool agent and ResearchLoop handle open-ended follow-ups",
+        "Offline --fake mode swaps connectors and LLM with deterministic fakes"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Storage & Security",
+      "items": [
+        "SQLite stores digests, session transcripts, and research records",
+        "Saved API credentials are Fernet-encrypted using a local .key sidecar",
+        "Local mode is loopback-only; remote mode enforces owner bearer auth"
+      ]
+    }
+  ]
+}
