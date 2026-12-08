@@ -361,7 +361,7 @@ def _chunked_body(size: int) -> bytes:
     return header + format(size, "x").encode() + b"\r\n" + b"a" * size + b"\r\n0\r\n\r\n"
 
 
-def test_a_body_past_the_cap_is_dropped_and_the_exact_cap_is_kept() -> None:
+def test_a_body_past_the_cap_keeps_its_prefix_and_the_exact_cap_is_kept() -> None:
     from ai_news_agent.research_fetch import (
         _MAX_RESPONSE_BYTES,
         _MAX_TOTAL_TEXT,
@@ -379,11 +379,13 @@ def test_a_body_past_the_cap_is_dropped_and_the_exact_cap_is_kept() -> None:
             resolve=resolver,
             network_backend=_ChunkedBackend(_chunked_body(_MAX_RESPONSE_BYTES + 1)),
         )
+        # Large pages (script-heavy SPAs) often carry their facts near the top:
+        # keep the capped prefix as a truncated read instead of discarding it.
         assert over_cap.retrieval_outcome == "retrieved"
-        assert over_cap.extraction_completeness == "unsuccessful"
-        assert over_cap.status == ToolObservationStatus.ERROR
-        assert over_cap.passages == []
-        assert over_cap.caveats
+        assert over_cap.status == ToolObservationStatus.OK
+        assert over_cap.extraction_completeness == "truncated"
+        assert over_cap.passages
+        assert any("size cap" in caveat for caveat in over_cap.caveats)
 
         at_cap = await fetch_research_source(
             _entry(),
@@ -397,6 +399,35 @@ def test_a_body_past_the_cap_is_dropped_and_the_exact_cap_is_kept() -> None:
         assert at_cap.passages
         assert at_cap.extraction_completeness == "truncated"
         assert sum(len(passage.text) for passage in at_cap.passages) == _MAX_TOTAL_TEXT
+
+    asyncio.run(scenario())
+
+
+def test_a_character_split_by_the_cap_does_not_spoil_the_prefix() -> None:
+    from ai_news_agent.research_fetch import _MAX_RESPONSE_BYTES, fetch_research_source
+
+    async def resolver(host: str, port: int) -> list[str]:
+        return ["8.8.8.8"]
+
+    # "é" is two UTF-8 bytes; the cap falls between them.
+    payload = b"price $0.06 " + b"a" * (_MAX_RESPONSE_BYTES - 13) + "é".encode() + b"tail"
+    header = (
+        b"HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\n"
+        b"transfer-encoding: chunked\r\n\r\n"
+    )
+    framed = header + format(len(payload), "x").encode() + b"\r\n" + payload + b"\r\n0\r\n\r\n"
+
+    async def scenario() -> None:
+        observation = await fetch_research_source(
+            _entry(),
+            "https://github.com/acme/widget",
+            [],
+            resolve=resolver,
+            network_backend=_ChunkedBackend(framed),
+        )
+        assert observation.status == ToolObservationStatus.OK
+        assert observation.extraction_completeness == "truncated"
+        assert observation.passages[0].text.startswith("price $0.06")
 
     asyncio.run(scenario())
 

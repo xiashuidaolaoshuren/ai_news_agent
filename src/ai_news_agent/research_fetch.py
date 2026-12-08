@@ -162,16 +162,10 @@ async def _fetch(
             caveat=f"Unexpected HTTP {response.status_code}.",
         )
     media_type, charset = _content_type(response.headers.get("content-type", ""))
-    body = await _capped_body(response, client)
-    if body is None:
-        return _limited(
-            url,
-            "retrieved",
-            "The source is larger than the response cap.",
-            final_url=authorization.url,
-            caveat="The response exceeded the size cap and was not kept.",
-        )
-    text, completeness, caveat = _decode_supported(response, body, media_type, charset)
+    body, over_cap = await _capped_body(response, client)
+    text, completeness, caveat = _decode_supported(
+        response, body, media_type, charset, cut=over_cap
+    )
     if text is None:
         return _limited(
             url,
@@ -185,6 +179,10 @@ async def _fetch(
         media_type, text, authorization.url or url
     )
     caveats: list[str] = []
+    if over_cap:
+        caveats.append(
+            "The response exceeded the size cap; only its beginning was read."
+        )
     if truncated:
         caveats.append("Text was clipped to the per-document limit.")
     if clipped:
@@ -194,7 +192,7 @@ async def _fetch(
         authorization,
         blocks,
         candidates,
-        "truncated" if truncated else "complete",
+        "truncated" if truncated or over_cap else "complete",
         caveats,
     )
 
@@ -422,8 +420,14 @@ def _decode_supported(
     body: bytes,
     media_type: str,
     charset: str,
+    *,
+    cut: bool = False,
 ) -> tuple[str | None, str, str | None]:
-    """Admit only supported text documents; never sniff binary as text."""
+    """Admit only supported text documents; never sniff binary as text.
+
+    When ``cut`` is set the body is a capped prefix, so only a character left
+    unfinished at its very end is dropped; invalid bytes elsewhere still fail.
+    """
     encoding = response.headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity"):
         return None, "unsupported", "The response used an unsupported content encoding."
@@ -431,9 +435,15 @@ def _decode_supported(
         return None, "unsupported", "The response is not a supported text document."
     if charset not in _SUPPORTED_CHARSETS:
         return None, "unsupported", "The response declared an unsupported charset."
+    codec = charset or "utf-8"
     try:
-        return body.decode(charset or "utf-8"), "complete", None
-    except UnicodeDecodeError:
+        return body.decode(codec), "complete", None
+    except UnicodeDecodeError as exc:
+        if cut and exc.end == len(body) and exc.reason == "unexpected end of data":
+            try:
+                return body[: exc.start].decode(codec), "complete", None
+            except UnicodeDecodeError:
+                pass
         return None, "unsuccessful", "The response body was not valid text."
 
 
@@ -481,19 +491,22 @@ async def _close_hop(response: httpx.Response, client: httpx.AsyncClient) -> Non
 async def _capped_body(
     response: httpx.Response,
     client: httpx.AsyncClient,
-) -> bytes | None:
-    """Read the raw body, keeping it only while it stays within the cap.
+) -> tuple[bytes, bool]:
+    """Read the raw body up to the cap; report whether more was left unread.
 
-    The read stops as soon as one more byte would overflow, and the connection
-    is closed without decoding. A declared content length is never trusted.
+    The read stops as soon as one more byte would overflow, keeping exactly
+    the capped prefix, and the connection is closed. A declared content length
+    is never trusted.
     """
     body = bytearray()
     try:
         async for chunk in response.aiter_raw():
-            if len(body) + len(chunk) > _MAX_RESPONSE_BYTES:
-                return None
+            room = _MAX_RESPONSE_BYTES - len(body)
+            if len(chunk) > room:
+                body.extend(chunk[:room])
+                return bytes(body), True
             body.extend(chunk)
-        return bytes(body)
+        return bytes(body), False
     finally:
         await _close_hop(response, client)
 

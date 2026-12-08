@@ -419,6 +419,22 @@ def test_final_prompt_asks_for_the_language_of_the_question() -> None:
     assert "same language as the QUESTION" in final
 
 
+def test_prompts_bind_the_question_to_the_subject_entry() -> None:
+    """A question asked from an entry is about that entry, even if misnamed."""
+    from ai_news_agent.research_loop import build_research_runner
+
+    model = _FakeModel([{"action": "stop", "reason": "Done."}, _no_evidence_reply()])
+    runner = build_research_runner(
+        model=model, retrieve=_FakeRetrieval({INSTALL_URL: _observation()})
+    )
+
+    asyncio.run(runner.run("What does Acme 5 cost?", subject="Acme 4"))
+
+    final = [p for p in model.prompts if "Write the final research answer" in p][0]
+    for prompt in (_decision_prompts(model)[0], final):
+        assert "The QUESTION is about the SUBJECT" in prompt
+
+
 def test_decision_prompt_names_the_exact_keys_and_the_original_source() -> None:
     from ai_news_agent.research_loop import build_research_runner
 

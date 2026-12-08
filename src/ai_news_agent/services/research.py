@@ -425,9 +425,12 @@ def _saved_entry_evidence(
          if item.source == entry.source_kind and item.source_id == entry.source_id),
         None,
     )
-    if item is None or not item.raw_snippet or not item.raw_snippet.strip():
+    if item is None:
         return []
-    text = item.raw_snippet.strip()
+    text = (item.raw_snippet or "").strip()
+    facts = _saved_listing_facts(item)
+    if not text and not facts:
+        return []
     if is_juya_news_item(item) and not is_juya_story_item(item):
         stories = parse_juya_sub_news(text)
         matches = [story for story in stories if subject and story.title.casefold() == subject.casefold()]
@@ -442,8 +445,12 @@ def _saved_entry_evidence(
         return []
     limit = ResearchLimits().max_passage_chars
     clipped = len(text) > limit
-    text = text[:limit]
-    identity = hashlib.sha256(f"{item.url}\0{text}".encode("utf-8")).hexdigest()[:16]
+    texts = [text[:limit]] if text else []
+    if facts:
+        texts.append(facts[:limit])
+    identity = hashlib.sha256(
+        "\0".join([item.url, *texts]).encode("utf-8")
+    ).hexdigest()[:16]
     evidence_id = f"saved-{identity}"
     snapshot = getattr(getattr(context, "digest", None), "generated_at", None)
     caveats = ["Saved partial collection excerpt; not a fresh source read."]
@@ -453,8 +460,43 @@ def _saved_entry_evidence(
         status=ToolObservationStatus.OK, summary="Saved collection excerpt.",
         requested_url=item.url, evidence_id=evidence_id, retrieval_outcome="retrieved",
         extraction_completeness="truncated", fresh=False, snapshot_at=snapshot,
-        passages=[ResearchPassage(passage_id=f"{evidence_id}:p1", text=text)], caveats=caveats,
+        passages=[
+            ResearchPassage(passage_id=f"{evidence_id}:p{index}", text=passage)
+            for index, passage in enumerate(texts, start=1)
+        ],
+        caveats=caveats,
     )]
+
+
+def _saved_listing_facts(item: Any) -> str | None:
+    """Structured listing data saved at collection, as one citable sentence.
+
+    Only OpenRouter listings carry facts (price, context, release date) that
+    the description text omits; every other source contributes nothing here.
+    """
+    if item.source != SourceKind.OPENROUTER:
+        return None
+    evidence = item.source_evidence or {}
+    facts: list[str] = []
+    prompt = evidence.get("prompt_price_per_million")
+    completion = evidence.get("completion_price_per_million")
+    if isinstance(prompt, str) and prompt:
+        facts.append(f"${prompt} per 1M input tokens")
+    if isinstance(completion, str) and completion:
+        facts.append(f"${completion} per 1M output tokens")
+    context_length = evidence.get("context_length")
+    if isinstance(context_length, int) and not isinstance(context_length, bool):
+        facts.append(f"context length {context_length:,} tokens")
+    created = evidence.get("created")
+    if isinstance(created, str) and created:
+        facts.append(f"listed on {created}")
+    if not facts:
+        return None
+    return (
+        f"OpenRouter listing for {item.source_id}, as saved at collection: "
+        + "; ".join(facts)
+        + "."
+    )
 
 
 async def _run_research_turn(

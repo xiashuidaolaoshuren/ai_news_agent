@@ -624,6 +624,68 @@ def test_saved_excerpt_id_is_short_and_stable() -> None:
     assert len(observation.evidence_id) == len("saved-") + 16
 
 
+def _openrouter_listing(raw_snippet: str | None):
+    from ai_news_agent.models import NewsItem
+
+    return NewsItem(
+        source=SourceKind.OPENROUTER,
+        source_id="qwen/qwen4-35b-a3b",
+        url="https://openrouter.ai/qwen/qwen4-35b-a3b",
+        title="Qwen: Qwen4 35B A3B",
+        raw_snippet=raw_snippet,
+        source_evidence={
+            "created": "2026-12-04",
+            "context_length": 1048576,
+            "prompt_price_per_million": "0.06",
+            "completion_price_per_million": "0.36",
+            "free_token_pricing": False,
+            "input_modalities": ["text", "image"],
+        },
+    )
+
+
+def _openrouter_entry():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        source_kind=SourceKind.OPENROUTER,
+        source_id="qwen/qwen4-35b-a3b",
+        source_url="https://openrouter.ai/qwen/qwen4-35b-a3b",
+        title="Qwen: Qwen4 35B A3B",
+    )
+
+
+def test_openrouter_saved_excerpt_carries_the_saved_listing_facts() -> None:
+    """Research must see the price that a plain follow-up already sees."""
+    from types import SimpleNamespace
+    from ai_news_agent.services.research import _saved_entry_evidence
+
+    item = _openrouter_listing("Qwen4-35B-A3B is an open-weight multimodal model.")
+    [observation] = _saved_entry_evidence(
+        SimpleNamespace(news_items=[item], digest=None), _openrouter_entry(), None
+    )
+    text = "\n".join(passage.text for passage in observation.passages)
+    assert "open-weight multimodal model" in text
+    assert "$0.06 per 1M input tokens" in text
+    assert "$0.36 per 1M output tokens" in text
+    assert "1,048,576" in text
+    assert "2026-12-04" in text
+    assert observation.fresh is False
+
+
+def test_openrouter_listing_without_a_description_still_supplies_its_facts() -> None:
+    from types import SimpleNamespace
+    from ai_news_agent.services.research import _saved_entry_evidence
+
+    item = _openrouter_listing(None)
+    [observation] = _saved_entry_evidence(
+        SimpleNamespace(news_items=[item], digest=None), _openrouter_entry(), None
+    )
+    [passage] = observation.passages
+    assert "$0.06 per 1M input tokens" in passage.text
+    assert passage.passage_id == f"{observation.evidence_id}:p1"
+
+
 def test_handoff_reports_a_tokenizer_outage_distinctly_without_a_fetch() -> None:
     from ai_news_agent.research_tokenizer import TokenizerUnavailable
     from ai_news_agent.services.research import build_research_handoff
