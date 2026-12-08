@@ -703,8 +703,14 @@ def _renderable_candidates(links: list[str]) -> list[str]:
 
 _SUBJECT_BINDING = (
     "The QUESTION is about the SUBJECT, the saved entry it was asked from. If the "
-    "QUESTION names it differently (a typo or another version number), treat it "
-    "as the SUBJECT and note the difference as a qualification."
+    "QUESTION names it differently (a typo or another version number), answer for "
+    "that entry and note the difference as a qualification, referring to the entry "
+    "by its name."
+)
+
+_NO_PROMPT_LABELS = (
+    "Refer to things by name and never write the prompt labels (SUBJECT, QUESTION, "
+    "EVIDENCE, ORIGINAL SOURCE, STOP REASON) in any answer field."
 )
 
 
@@ -806,6 +812,7 @@ def _final_prompt(
                 f"QUESTION ({json.dumps(question, ensure_ascii=False)}), translating "
                 "evidence written in another language. Keep names and quoted titles "
                 "as they appear.",
+                _NO_PROMPT_LABELS,
                 "Reply with JSON only:",
                 '{"summary": "...", "findings": [{"kind": "documented|estimate", '
                 '"claim": "...", "passage_ids": ["..."], "assumptions": ["..."]}], '

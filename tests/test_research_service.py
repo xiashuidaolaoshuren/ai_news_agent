@@ -686,6 +686,89 @@ def test_openrouter_listing_without_a_description_still_supplies_its_facts() -> 
     assert passage.passage_id == f"{observation.evidence_id}:p1"
 
 
+def _saved_text(item, entry) -> str:
+    from types import SimpleNamespace
+    from ai_news_agent.services.research import _saved_entry_evidence
+
+    [observation] = _saved_entry_evidence(
+        SimpleNamespace(news_items=[item], digest=None), entry, None
+    )
+    assert observation.fresh is False
+    return "\n".join(passage.text for passage in observation.passages)
+
+
+def _entry_for(item):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        source_kind=item.source, source_id=item.source_id,
+        source_url=item.url, title=item.title,
+    )
+
+
+def test_huggingface_saved_excerpt_carries_the_saved_model_stats() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.models import NewsItem
+
+    item = NewsItem(
+        source=SourceKind.HUGGINGFACE, source_id="acme/widget-7b",
+        url="https://huggingface.co/acme/widget-7b", title="widget-7b",
+        raw_snippet="A small widget model.",
+        published_at=datetime(2026, 12, 1, tzinfo=UTC),
+        source_evidence={
+            "trending_score": 88, "downloads_30d": 12345,
+            "downloads_all_time": 0, "likes": 321,
+            "pipeline_tag": "text-generation", "library_name": "transformers",
+            "gated": "auto", "discovery_mode": "trending",
+            "base_model": "acme/widget-base",
+        },
+    )
+    text = _saved_text(item, _entry_for(item))
+    assert "A small widget model." in text
+    for fact in (
+        "Hugging Face listing for acme/widget-7b, as saved at collection",
+        "task text-generation", "library transformers",
+        "base model acme/widget-base", "12,345 downloads in the last 30 days",
+        "0 downloads in total", "321 likes", "gated access",
+        "last modified 2026-12-01",
+    ):
+        assert fact in text
+    assert "trending" not in text
+
+    bare = item.model_copy(update={"source_evidence": {}, "published_at": None})
+    assert _saved_text(bare, _entry_for(bare)) == "A small widget model."
+
+
+def test_github_saved_excerpt_carries_the_saved_repository_stats() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.models import NewsItem
+
+    item = NewsItem(
+        source=SourceKind.GITHUB, source_id="123456",
+        url="https://github.com/acme/widget", title="acme/widget",
+        raw_snippet="A widget toolkit.",
+        published_at=datetime(2026, 12, 1, tzinfo=UTC),
+        stars_or_views=12345, language="Python",
+        tags=["github", "repository", "llm", "agents"],
+        source_evidence={
+            "owner_name": "acme", "owner_type": "organisation",
+            "owner_avatar_url": "https://avatars.example/acme.png",
+            "stars_today": 210,
+        },
+    )
+    text = _saved_text(item, _entry_for(item))
+    assert "A widget toolkit." in text
+    for fact in (
+        "GitHub repository acme/widget, as saved at collection",
+        "12,345 stars", "210 stars today", "primary language Python",
+        "owner acme (organisation)", "topics llm, agents",
+        "last pushed 2026-12-01",
+    ):
+        assert fact in text
+    assert "avatars.example" not in text
+    assert "topics github" not in text
+
+
 def test_handoff_reports_a_tokenizer_outage_distinctly_without_a_fetch() -> None:
     from ai_news_agent.research_tokenizer import TokenizerUnavailable
     from ai_news_agent.services.research import build_research_handoff

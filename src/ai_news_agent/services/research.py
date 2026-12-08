@@ -428,7 +428,7 @@ def _saved_entry_evidence(
     if item is None:
         return []
     text = (item.raw_snippet or "").strip()
-    facts = _saved_listing_facts(item)
+    facts = _saved_source_facts(item)
     if not text and not facts:
         return []
     if is_juya_news_item(item) and not is_juya_story_item(item):
@@ -468,14 +468,89 @@ def _saved_entry_evidence(
     )]
 
 
-def _saved_listing_facts(item: Any) -> str | None:
-    """Structured listing data saved at collection, as one citable sentence.
+def _saved_source_facts(item: Any) -> str | None:
+    """Structured data saved at collection, as one citable sentence.
 
-    Only OpenRouter listings carry facts (price, context, release date) that
-    the description text omits; every other source contributes nothing here.
+    These are the stored fields a plain follow-up already sees but the
+    description text omits; sources without such fields contribute nothing.
     """
-    if item.source != SourceKind.OPENROUTER:
+    builder = _FACT_BUILDERS.get(item.source)
+    return builder(item) if builder is not None else None
+
+
+def _count(value: Any) -> int | None:
+    """A stored count; booleans are never counts, and zero is a real value."""
+    if isinstance(value, bool) or not isinstance(value, int):
         return None
+    return value
+
+
+def _text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _facts_sentence(label: str, facts: list[str]) -> str | None:
+    if not facts:
+        return None
+    return f"{label}, as saved at collection: " + "; ".join(facts) + "."
+
+
+def _huggingface_facts(item: Any) -> str | None:
+    evidence = item.source_evidence or {}
+    facts: list[str] = []
+    for key, label in (
+        ("pipeline_tag", "task"),
+        ("library_name", "library"),
+        ("base_model", "base model"),
+    ):
+        value = _text(evidence.get(key))
+        if value:
+            facts.append(f"{label} {value}")
+    for key, label in (
+        ("downloads_30d", "downloads in the last 30 days"),
+        ("downloads_all_time", "downloads in total"),
+        ("likes", "likes"),
+    ):
+        value = _count(evidence.get(key))
+        if value is not None:
+            facts.append(f"{value:,} {label}")
+    if evidence.get("gated"):
+        facts.append("gated access")
+    if item.published_at is not None:
+        facts.append(f"last modified {item.published_at.date().isoformat()}")
+    return _facts_sentence(f"Hugging Face listing for {item.source_id}", facts)
+
+
+_GITHUB_GENERIC_TAGS = frozenset({"github", "repository"})
+
+
+def _github_facts(item: Any) -> str | None:
+    evidence = item.source_evidence or {}
+    facts: list[str] = []
+    stars = _count(item.stars_or_views)
+    if stars is not None:
+        facts.append(f"{stars:,} stars")
+    stars_today = _count(evidence.get("stars_today"))
+    if stars_today is not None:
+        facts.append(f"{stars_today:,} stars today")
+    language = _text(item.language)
+    if language:
+        facts.append(f"primary language {language}")
+    owner = _text(evidence.get("owner_name"))
+    if owner:
+        owner_type = _text(evidence.get("owner_type"))
+        facts.append(f"owner {owner} ({owner_type})" if owner_type else f"owner {owner}")
+    topics = [tag for tag in item.tags or [] if tag not in _GITHUB_GENERIC_TAGS]
+    if topics:
+        facts.append("topics " + ", ".join(topics))
+    if item.published_at is not None:
+        facts.append(f"last pushed {item.published_at.date().isoformat()}")
+    return _facts_sentence(f"GitHub repository {item.title}", facts)
+
+
+def _openrouter_facts(item: Any) -> str | None:
     evidence = item.source_evidence or {}
     facts: list[str] = []
     prompt = evidence.get("prompt_price_per_million")
@@ -490,13 +565,14 @@ def _saved_listing_facts(item: Any) -> str | None:
     created = evidence.get("created")
     if isinstance(created, str) and created:
         facts.append(f"listed on {created}")
-    if not facts:
-        return None
-    return (
-        f"OpenRouter listing for {item.source_id}, as saved at collection: "
-        + "; ".join(facts)
-        + "."
-    )
+    return _facts_sentence(f"OpenRouter listing for {item.source_id}", facts)
+
+
+_FACT_BUILDERS: dict[SourceKind, Callable[[Any], str | None]] = {
+    SourceKind.GITHUB: _github_facts,
+    SourceKind.HUGGINGFACE: _huggingface_facts,
+    SourceKind.OPENROUTER: _openrouter_facts,
+}
 
 
 async def _run_research_turn(

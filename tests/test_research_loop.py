@@ -435,6 +435,24 @@ def test_prompts_bind_the_question_to_the_subject_entry() -> None:
         assert "The QUESTION is about the SUBJECT" in prompt
 
 
+def test_prompt_labels_are_kept_out_of_the_answer() -> None:
+    """The answer names the entry; it never echoes SUBJECT or other prompt labels."""
+    from ai_news_agent.research_loop import build_research_runner
+
+    model = _FakeModel([{"action": "stop", "reason": "Done."}, _no_evidence_reply()])
+    runner = build_research_runner(
+        model=model, retrieve=_FakeRetrieval({INSTALL_URL: _observation()})
+    )
+
+    asyncio.run(runner.run("What does Acme 5 cost?", subject="Acme 4"))
+
+    final = [p for p in model.prompts if "Write the final research answer" in p][0]
+    assert "never write the prompt labels" in final
+    for prompt in (_decision_prompts(model)[0], final):
+        assert "treat it as the SUBJECT" not in prompt
+        assert "by its name" in prompt
+
+
 def test_decision_prompt_names_the_exact_keys_and_the_original_source() -> None:
     from ai_news_agent.research_loop import build_research_runner
 
