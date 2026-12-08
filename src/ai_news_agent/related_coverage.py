@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from ai_news_agent.models import DigestEntry, NewsItem
+from ai_news_agent.models import DigestEntry, NewsItem, SourceKind
 
 _VARIANT_TOKENS: frozenset[str] = frozenset(
     {
@@ -33,6 +33,8 @@ _BARE_VERSION_RE = re.compile(r"(?<![\w.])\d{1,3}(?![\w.])")
 _SIZE_RE = re.compile(r"\d+b", re.IGNORECASE)
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _HEADLINE_CONNECTIVES = frozenset({"推出"})
+# OpenRouter names a listing "Provider: Model"; the provider is not part of the model.
+_OPENROUTER_PROVIDER_RE = re.compile(r"^[^:]{1,40}:\s+")
 
 
 def related_display_ranks(
@@ -41,7 +43,10 @@ def related_display_ranks(
     """Map each 1-based display rank to other ranks with the same identity signature."""
     signatures: dict[int, tuple[str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = {}
     for index, (entry, news_item) in enumerate(entries, start=1):
-        sig = _identity_signature(entry.title, news_item)
+        title = entry.title
+        if entry.source_kind == SourceKind.OPENROUTER:
+            title = _OPENROUTER_PROVIDER_RE.sub("", title or "", count=1)
+        sig = _identity_signature(title, news_item)
         if sig is not None:
             signatures[index] = sig
 

@@ -47,7 +47,7 @@ const LLM_ROWS: RowSpec[] = [
 const SOURCE_ROWS: RowSpec[] = [
   { key: 'github', name: 'GITHUB_TOKEN', label: 'GitHub token', placeholder: 'Enter a new token', password: true, testable: true },
   { key: 'hf', name: 'HUGGINGFACE_TOKEN', label: 'Hugging Face token', placeholder: 'Enter a new token', password: true, testable: true },
-  { key: 'zhihu', name: 'ZHIHU_ACCESS_SECRET', label: 'Zhihu cookie', placeholder: 'Paste a new cookie', password: true, testable: true },
+  { key: 'zhihu', name: 'ZHIHU_ACCESS_SECRET', label: 'Zhihu access secret', placeholder: 'Enter a new access secret', password: true, testable: true },
 ]
 
 /** Bilibili stays editable while the source is hidden; the API has no test for it. */
@@ -86,9 +86,12 @@ function testNote(name: string): string {
   if (result === undefined) {
     return ''
   }
-  return result.result === 'ok'
+  if (result.result !== 'ok') {
+    return `Test failed: ${result.reason || 'the saved credential cannot be used.'}`
+  }
+  return name === 'llm'
     ? 'Connection OK. The model replied.'
-    : `Test failed: ${result.reason || 'the saved credential cannot be used.'}`
+    : 'Connection OK. The source accepted the token.'
 }
 
 /** The prototype swaps its hint for the result rather than showing both. */

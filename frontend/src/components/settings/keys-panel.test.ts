@@ -193,6 +193,26 @@ describe('KeysPanel', () => {
     expect(after.text()).not.toContain('Sends one short request to the model.')
   })
 
+  it('reports a source key success without mentioning a model', () => {
+    const wrapper = mount(KeysPanel, {
+      props: {
+        vm: keysVm({ results: { GITHUB_TOKEN: { result: 'ok', reason: '' } } }),
+      },
+    })
+
+    const row = wrapper.get('[data-od-id="key-row-github"]')
+    expect(row.text()).toContain('Connection OK. The source accepted the token.')
+    expect(row.text()).not.toContain('model')
+  })
+
+  it('labels the Zhihu credential as an access secret', () => {
+    const wrapper = mount(KeysPanel, { props: { vm: keysVm() } })
+
+    const row = wrapper.get('[data-od-id="key-row-zhihu"]')
+    expect(row.text()).toContain('Zhihu access secret')
+    expect(row.get('input').attributes('placeholder')).toBe('Enter a new access secret')
+  })
+
   it('keeps the Bilibili credential group visible while hidden from discovery', () => {
     const wrapper = mount(KeysPanel, { props: { vm: keysVm() } })
 

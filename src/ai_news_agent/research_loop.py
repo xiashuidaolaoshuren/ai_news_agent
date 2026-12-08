@@ -222,6 +222,9 @@ class ResearchRunner:
         seen_passages: set[str] = set(supplied)
         ambiguous: set[str] = set()
         no_progress_streak = 0
+        # One off-contract decision gets a single corrected retry; it still counts
+        # against the decision, token, and time budgets like any other call.
+        retrying_invalid = False
         aggregate_chars = sum(
             len(passage.text)
             for observation in evidence
@@ -237,7 +240,13 @@ class ResearchRunner:
                 break
             try:
                 prompt = _decision_prompt(
-                    question, subject, evidence, outcomes, self._limits, original_source
+                    question,
+                    subject,
+                    evidence,
+                    outcomes,
+                    self._limits,
+                    original_source,
+                    correction=retrying_invalid,
                 )
             except _PayloadOverflow:
                 stop_reason = "payload_limit"
@@ -278,8 +287,12 @@ class ResearchRunner:
             try:
                 decision = _Decision.model_validate(json.loads(reply))
             except (ValueError, ValidationError):
-                stop_reason = "invalid_decision"
-                break
+                if retrying_invalid:
+                    stop_reason = "invalid_decision"
+                    break
+                retrying_invalid = True
+                continue
+            retrying_invalid = False
             if decision.action == "stop":
                 stop_reason = "model_stop"
                 break
@@ -708,6 +721,8 @@ def _decision_prompt(
     outcomes: list[SourceOutcome],
     limits: ResearchLimits,
     original_source: str | None = None,
+    *,
+    correction: bool = False,
 ) -> str:
     def build(include_formatted: bool) -> str:
         return "\n".join(
@@ -723,10 +738,29 @@ def _decision_prompt(
                     include_formatted=include_formatted,
                     max_formatted_text_chars=limits.max_formatted_text_chars,
                 ),
-                "Reply with JSON only.",
+                *(
+                    [
+                        "If the evidence above does not answer the QUESTION and the "
+                        "ORIGINAL SOURCE has not been read yet, read the ORIGINAL "
+                        "SOURCE before you stop."
+                    ]
+                    if original_source
+                    else []
+                ),
+                "Decide the next step. Do not answer the QUESTION here.",
+                'Reply with one JSON object that has exactly the keys "action", '
+                '"reads" and "reason", and nothing else.',
                 'To read permitted sources: {"action": "read", "reads": '
-                '[{"url": "https://..."}]}',
-                'To finish: {"action": "stop", "reason": "..."}',
+                '[{"url": "https://..."}], "reason": "..."}',
+                'To finish: {"action": "stop", "reads": [], "reason": "..."}',
+                *(
+                    [
+                        "Your previous reply was not a valid decision. Reply again "
+                        "using only one of the two shapes above."
+                    ]
+                    if correction
+                    else []
+                ),
             ]
         )
 
@@ -759,6 +793,10 @@ def _final_prompt(
                     include_formatted=include_formatted,
                     max_formatted_text_chars=limits.max_formatted_text_chars,
                 ),
+                "ANSWER LANGUAGE: write every text field in the same language as the "
+                f"QUESTION ({json.dumps(question, ensure_ascii=False)}), translating "
+                "evidence written in another language. Keep names and quoted titles "
+                "as they appear.",
                 "Reply with JSON only:",
                 '{"summary": "...", "findings": [{"kind": "documented|estimate", '
                 '"claim": "...", "passage_ids": ["..."], "assumptions": ["..."]}], '

@@ -358,6 +358,84 @@ def test_source_data_and_out_of_contract_decisions_never_dispatch_reads() -> Non
         assert result.stop_reason == "invalid_decision", decision
 
 
+#: An off-contract reply seen live from deepseek-flash in JSON mode.
+_OFF_CONTRACT_DECISION = {"type": "json_object", "answer": "No pricing is listed."}
+
+
+def _decision_prompts(model: _FakeModel) -> list[str]:
+    return [p for p in model.prompts if "Write the final research answer" not in p]
+
+
+def test_one_invalid_decision_is_retried_with_a_correction() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    retrieval = _FakeRetrieval({INSTALL_URL: _observation()})
+    model = _FakeModel(
+        [
+            _OFF_CONTRACT_DECISION,
+            {"action": "read", "reads": [{"url": INSTALL_URL}]},
+            {"action": "stop", "reason": "Enough evidence."},
+            _final_reply("p1"),
+        ]
+    )
+    runner = build_research_runner(model=model, retrieve=retrieval)
+
+    result = asyncio.run(runner.run("What is documented?", subject="Acme"))
+
+    assert retrieval.calls == [INSTALL_URL]
+    assert result.stop_reason == "model_stop"
+    first, retry = _decision_prompts(model)[:2]
+    assert "previous reply was not a valid decision" not in first
+    assert "previous reply was not a valid decision" in retry
+
+
+def test_two_invalid_decisions_in_a_row_stop_the_run() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    retrieval = _FakeRetrieval({INSTALL_URL: _observation()})
+    model = _FakeModel(
+        [_OFF_CONTRACT_DECISION, _OFF_CONTRACT_DECISION, _no_evidence_reply()]
+    )
+    runner = build_research_runner(model=model, retrieve=retrieval)
+
+    result = asyncio.run(runner.run("What is documented?", subject="Acme"))
+
+    assert retrieval.calls == []
+    assert len(_decision_prompts(model)) == 2
+    assert result.stop_reason == "invalid_decision"
+
+
+def test_final_prompt_asks_for_the_language_of_the_question() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    model = _FakeModel([{"action": "stop", "reason": "Done."}, _no_evidence_reply()])
+    runner = build_research_runner(
+        model=model, retrieve=_FakeRetrieval({INSTALL_URL: _observation()})
+    )
+
+    asyncio.run(runner.run("What is documented?", subject="Acme"))
+
+    final = [p for p in model.prompts if "Write the final research answer" in p][0]
+    assert "same language as the QUESTION" in final
+
+
+def test_decision_prompt_names_the_exact_keys_and_the_original_source() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    model = _FakeModel([{"action": "stop", "reason": "Done."}, _no_evidence_reply()])
+    runner = build_research_runner(
+        model=model, retrieve=_FakeRetrieval({INSTALL_URL: _observation()})
+    )
+
+    asyncio.run(
+        runner.run("What is documented?", subject="Acme", original_source=INSTALL_URL)
+    )
+
+    prompt = _decision_prompts(model)[0]
+    assert 'exactly the keys "action", "reads" and "reason"' in prompt
+    assert "read the ORIGINAL SOURCE" in prompt
+
+
 def test_oversized_auxiliary_text_is_dropped_before_the_prompt_is_sent() -> None:
     from ai_news_agent.research_loop import ResearchLimits, build_research_runner
 
