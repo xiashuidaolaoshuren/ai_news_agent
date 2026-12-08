@@ -81,6 +81,8 @@ _BLOCK_TAGS = frozenset(
 _MAX_CANDIDATES = 16
 _MAX_CANDIDATE_LENGTH = 1024
 _MAX_PASSAGE_CHARS = 1_500
+_TARGET_PASSAGE_CHARS = 600
+_BLOCK_JOINER = " · "
 _MAX_TOTAL_TEXT = 12_000
 _MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\(\s*([^)\s]+)")
 
@@ -281,8 +283,27 @@ def _extract(
         raw_blocks = [block for block in raw_blocks if block]
         links = _MARKDOWN_LINK.findall(text)
     candidates, clipped = _candidates(links, base_url)
-    blocks, truncated = _bounded_blocks(raw_blocks)
+    blocks, truncated = _bounded_blocks(_merge_short_blocks(raw_blocks))
     return blocks, candidates, truncated, clipped
+
+
+def _merge_short_blocks(blocks: list[str]) -> list[str]:
+    """Join runs of short blocks (table cells, labels) into one passage each.
+
+    Every passage carries its own id in the research prompt, so a page of
+    hundreds of tiny cells would spend most of the token budget on ids.
+    Blocks are never cut here; one already past the target stays as it is.
+    """
+    merged: list[str] = []
+    current = ""
+    for block in blocks:
+        if current and len(current) + len(_BLOCK_JOINER) + len(block) > _TARGET_PASSAGE_CHARS:
+            merged.append(current)
+            current = ""
+        current = f"{current}{_BLOCK_JOINER}{block}" if current else block
+    if current:
+        merged.append(current)
+    return merged
 
 
 def _bounded_blocks(blocks: list[str]) -> tuple[list[str], bool]:

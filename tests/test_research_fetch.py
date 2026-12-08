@@ -663,6 +663,17 @@ def test_long_documents_and_link_lists_are_bounded_and_say_so() -> None:
         assert many_blocks.status == ToolObservationStatus.OK
         assert many_blocks.caveats
 
+        # A pricing table is hundreds of tiny cells; one passage (and one id
+        # in the prompt) per cell overflowed the research token budget.
+        cells = [b"<td>$0.%03d</td>" % i for i in range(600)]
+        table = await fetch(b"<table><tr>" + b"".join(cells) + b"</tr></table>")
+        texts = [passage.text for passage in table.passages]
+        assert len(texts) <= 20
+        assert all(len(text) <= _MAX_PASSAGE_CHARS for text in texts)
+        joined = " ".join(texts)
+        assert "$0.000" in joined and "$0.599" in joined
+        assert table.extraction_completeness == "complete"
+
         many_links = await fetch(
             b"".join(b'<a href="/docs/widget/page%d">p</a>' % i for i in range(25))
         )
