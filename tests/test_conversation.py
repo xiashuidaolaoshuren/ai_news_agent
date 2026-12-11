@@ -244,6 +244,62 @@ def test_short_reply_can_choose_a_general_explanation() -> None:
     assert "Qwen" in decision.question
 
 
+class _ClarifyingModel:
+    """Stands in for a model that asks about a bare entity instead of collecting."""
+
+    def __init__(self, topic: str) -> None:
+        self.topic = topic
+        self.calls: list[dict[str, object]] = []
+
+    def interpret_conversation(self, context: dict[str, object]) -> dict[str, object]:
+        self.calls.append(context)
+        message = str(context.get("message") or "")
+        if message.lower() in {"deepseek r2", "kimi k2"}:
+            return {
+                "intent": "clarify",
+                "clarification": "Do you want recent updates or an explanation?",
+                "topic": self.topic,
+            }
+        if context.get("pending_clarification"):
+            return {"intent": "followup"}
+        return {"intent": "general", "question": message}
+
+
+def test_model_clarification_about_a_bare_entity_resolves_to_a_digest() -> None:
+    model = _ClarifyingModel("Kimi K2")
+
+    asked = interpret_message("Kimi K2", model=model)
+
+    assert asked.intent == "clarify"
+    assert asked.pending == {"message": "Kimi K2", "topic": "Kimi K2"}
+
+    resumed = interpret_message(
+        "recent updates",
+        context=ConversationContext(pending=asked.pending),
+    )
+
+    assert resumed.intent == "digest"
+    request = resumed.request
+    assert request is not None
+    assert request.topics == ["Kimi K2"]
+    assert request.topics_are_filters is True
+    assert request.timeframe == "latest"
+
+
+def test_model_clarification_about_a_bare_entity_can_choose_an_explanation() -> None:
+    model = _ClarifyingModel("Kimi K2")
+
+    asked = interpret_message("Kimi K2", model=model)
+    resumed = interpret_message(
+        "A general explanation",
+        context=ConversationContext(pending=asked.pending),
+    )
+
+    assert resumed.intent == "general"
+    assert resumed.question is not None
+    assert "Kimi K2" in resumed.question
+
+
 def test_request_metadata_describes_what_the_run_will_use() -> None:
     request = DigestRequest(
         topics=["AI"],

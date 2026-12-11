@@ -142,6 +142,51 @@ def test_openai_chat_model_returns_a_validated_conversation_decision() -> None:
     assert "JSON object" in prompts[0]
 
 
+def _captured_conversation_prompt(message: str) -> str:
+    prompts: list[str] = []
+
+    def create(**kwargs: object) -> SimpleNamespace:
+        messages = kwargs["messages"]
+        prompts.append(str(messages[0]["content"]))  # type: ignore[index]
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))]
+        )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    model = OpenAIChatModel(client=client, model="test")
+    model.interpret_conversation({"message": message})
+    return prompts[0]
+
+
+def test_conversation_prompt_advertises_catalog_and_openrouter_discovery() -> None:
+    prompt = _captured_conversation_prompt("Which free callable models can I use?")
+    lowered = prompt.lower()
+    from ai_news_agent.sources import ALLOWED_SOURCES
+
+    for source in sorted(ALLOWED_SOURCES):
+        assert source in lowered
+    assert "models you can call" in lowered
+    assert "digest on openrouter" in lowered
+    assert "what openrouter is" in lowered
+
+
+def test_conversation_prompt_keeps_activity_questions_as_digests() -> None:
+    prompt = _captured_conversation_prompt("Any Qwen movement?").lower()
+
+    assert "activity" in prompt
+    assert "momentum" in prompt
+    assert "digest requests, not general" in prompt
+
+
+def test_conversation_prompt_asks_about_a_bare_entity_name() -> None:
+    prompt = _captured_conversation_prompt("DeepSeek R2").lower()
+
+    assert "only names" in prompt
+    assert "topic" in prompt
+    assert "recent updates or" in prompt
+    assert "explicit request" in prompt
+
+
 def test_openai_chat_model_rejects_unusable_conversation_output() -> None:
     def create(**_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
