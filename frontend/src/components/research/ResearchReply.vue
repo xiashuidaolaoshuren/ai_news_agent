@@ -8,6 +8,7 @@ import {
   readTimeKindOf,
   readTimeLabel,
   sourceRelationshipLabel,
+  textParagraphs,
   textSegments,
   type ResearchCitationVm,
   type ResearchFindingVm,
@@ -45,7 +46,11 @@ const TextSegs = (props: { text: string }) =>
   h(
     'span',
     textSegments(props.text).map((segment) =>
-      segment.code ? h('code', segment.text) : segment.text,
+      segment.kind === 'code'
+        ? h('code', segment.text)
+        : segment.kind === 'strong'
+          ? h('strong', segment.text)
+          : segment.text,
     ),
   )
 
@@ -270,7 +275,9 @@ function onKeydown(event: KeyboardEvent): void {
                   </button>
                 </div>
                 <blockquote v-for="(passage, index) in panel.passages" :key="index">
-                  {{ passage }}
+                  <p v-for="(paragraph, pIndex) in textParagraphs(passage)" :key="pIndex">
+                    <TextSegs :text="paragraph" />
+                  </p>
                 </blockquote>
                 <div class="cite-meta">
                   <span v-if="panel.source.relationship">{{

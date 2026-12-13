@@ -6,6 +6,7 @@ import {
   readTimeLabel,
   sourceCountLine,
   stopLine,
+  textParagraphs,
   textSegments,
   toResearchSourceVm,
   toResearchViewVm,
@@ -422,17 +423,43 @@ describe('toResearchViewVm', () => {
 describe('textSegments', () => {
   it('turns backticked spans into code and leaves the rest as text', () => {
     expect(textSegments('Use `load_in_4bit=True` and `device_map="auto"` to load.')).toEqual([
-      { text: 'Use ', code: false },
-      { text: 'load_in_4bit=True', code: true },
-      { text: ' and ', code: false },
-      { text: 'device_map="auto"', code: true },
-      { text: ' to load.', code: false },
+      { text: 'Use ', kind: 'text' },
+      { text: 'load_in_4bit=True', kind: 'code' },
+      { text: ' and ', kind: 'text' },
+      { text: 'device_map="auto"', kind: 'code' },
+      { text: ' to load.', kind: 'text' },
+    ])
+  })
+
+  it('turns **bold** spans into strong and keeps a ** inside code literal', () => {
+    expect(textSegments('阿里 **ATH** 团队，从 **30 秒**升至 `HappyWan`')).toEqual([
+      { text: '阿里 ', kind: 'text' },
+      { text: 'ATH', kind: 'strong' },
+      { text: ' 团队，从 ', kind: 'text' },
+      { text: '30 秒', kind: 'strong' },
+      { text: '升至 ', kind: 'text' },
+      { text: 'HappyWan', kind: 'code' },
+    ])
+    expect(textSegments('`a **b** c`')).toEqual([{ text: 'a **b** c', kind: 'code' }])
+  })
+
+  it('splits text into paragraphs at blank lines, dropping empty ones', () => {
+    expect(textParagraphs('a\n\nb\n \nc')).toEqual(['a', 'b', 'c'])
+    expect(textParagraphs('one line\nstill one')).toEqual(['one line\nstill one'])
+    expect(textParagraphs('')).toEqual([])
+  })
+
+  it('leaves unmatched ** and single * or _ as plain text', () => {
+    expect(textSegments('**')).toEqual([{ text: '**', kind: 'text' }])
+    expect(textSegments('****')).toEqual([{ text: '****', kind: 'text' }])
+    expect(textSegments('5 * 3 * 2 and snake_case_name')).toEqual([
+      { text: '5 * 3 * 2 and snake_case_name', kind: 'text' },
     ])
   })
 
   it('leaves an unmatched or empty backtick pair as text', () => {
-    expect(textSegments('a ` b')).toEqual([{ text: 'a ` b', code: false }])
-    expect(textSegments('``')).toEqual([{ text: '``', code: false }])
+    expect(textSegments('a ` b')).toEqual([{ text: 'a ` b', kind: 'text' }])
+    expect(textSegments('``')).toEqual([{ text: '``', kind: 'text' }])
     expect(textSegments('')).toEqual([])
   })
 })

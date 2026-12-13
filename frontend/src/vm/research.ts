@@ -291,34 +291,48 @@ export interface ResearchViewVm {
   evidenceAt: string | null
 }
 
-/** One run of text: plain, or a backticked span shown as code. */
+/** One run of text: plain, a backticked span shown as code, or a `**bold**` span shown as strong. */
 export interface TextSegment {
   text: string
-  code: boolean
+  kind: 'text' | 'code' | 'strong'
 }
 
-const CODE_SPAN = /`([^`]+)`/g
+/** A backticked span (taken raw) or a `**bold**` span; whichever starts first wins. */
+const EMPHASIS_SPAN = /`([^`]+)`|\*\*([^*\n]+)\*\*/g
 
 /**
- * Split text at backticked spans, so a claim can show `code` without any of it
- * being parsed as HTML. An unmatched or empty pair stays plain text.
+ * Split text at backticked and bold spans, so a claim or passage can show `code`
+ * and **strong** without any of it being parsed as HTML. An unmatched or empty
+ * pair, and single `*` or `_`, stay plain text.
  */
 export function textSegments(text: string): TextSegment[] {
   const segments: TextSegment[] = []
   let last = 0
   let match: RegExpExecArray | null
-  CODE_SPAN.lastIndex = 0
-  while ((match = CODE_SPAN.exec(text)) !== null) {
+  EMPHASIS_SPAN.lastIndex = 0
+  while ((match = EMPHASIS_SPAN.exec(text)) !== null) {
     if (match.index > last) {
-      segments.push({ text: text.slice(last, match.index), code: false })
+      segments.push({ text: text.slice(last, match.index), kind: 'text' })
     }
-    segments.push({ text: match[1] ?? '', code: true })
+    if (match[1] !== undefined) {
+      segments.push({ text: match[1], kind: 'code' })
+    } else {
+      segments.push({ text: match[2] ?? '', kind: 'strong' })
+    }
     last = match.index + match[0].length
   }
   if (last < text.length) {
-    segments.push({ text: text.slice(last), code: false })
+    segments.push({ text: text.slice(last), kind: 'text' })
   }
   return segments
+}
+
+/** Paragraphs of a passage: split at blank lines, trimmed, empty ones dropped. */
+export function textParagraphs(text: string): string[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph !== '')
 }
 
 /** A finding's `[n]` buttons: one per distinct source, each with that source's cited passages. */

@@ -255,6 +255,14 @@
   overflow-wrap: anywhere;
 }
 
+.cite-panel blockquote p {
+  margin: 0;
+}
+
+.cite-panel blockquote p + p {
+  margin-top: 6px;
+}
+
 .cite-meta {
   display: flex;
   flex-wrap: wrap;
