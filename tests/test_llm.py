@@ -279,6 +279,48 @@ def test_async_research_model_bounds_one_uncapped_retry_free_request() -> None:
     assert completions.kwargs["messages"] == [{"role": "user", "content": "prompt"}]
 
 
+def test_async_research_model_reports_an_explicit_length_stop() -> None:
+    import asyncio
+
+    import pytest
+
+    from ai_news_agent.llm import AsyncResearchModel
+    from ai_news_agent.research_loop import ResearchOutputTruncated
+
+    class _Completions:
+        def __init__(self, finish_reason: str | None) -> None:
+            self.finish_reason = finish_reason
+
+        async def create(self, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason=self.finish_reason,
+                        message=SimpleNamespace(content='{"summary": "complete-looking"}'),
+                    )
+                ]
+            )
+
+    class _Encoding:
+        def encode(self, text: str) -> list[str]:
+            return list(text)
+
+    def _model(finish_reason: str | None) -> AsyncResearchModel:
+        completions = _Completions(finish_reason)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        return AsyncResearchModel(client=client, model="research-model", encoding=_Encoding())
+
+    with pytest.raises(ResearchOutputTruncated):
+        asyncio.run(_model("length").complete("prompt", max_output_tokens=321))
+
+    assert asyncio.run(
+        _model("stop").complete("prompt", max_output_tokens=321)
+    ) == '{"summary": "complete-looking"}'
+    assert asyncio.run(
+        _model(None).complete("prompt", max_output_tokens=321)
+    ) == '{"summary": "complete-looking"}'
+
+
 def test_async_research_model_refuses_an_unaccountable_provider_model() -> None:
     import pytest
 

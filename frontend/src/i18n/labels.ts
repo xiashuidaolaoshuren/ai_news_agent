@@ -116,6 +116,8 @@ const EN = {
   researchStopFit: 'Stopped because the evidence did not fit in one answer.',
   researchStopStep: 'Stopped because one model step was not usable.',
   researchStopFinal: 'The final answer could not be produced.',
+  researchStopOutputLimit:
+    'The answer was too long for one reply. Ask about a smaller part using the saved evidence.',
   researchStopRepeat: 'Stopped because repeated reads added nothing new.',
   researchReadTime: 'Read {when}',
   researchSavedTime: 'Saved earlier · read {when} · not freshly checked',
@@ -270,6 +272,7 @@ const ZH: Record<LabelKey, string> = {
   researchStopFit: '证据超出单次回答的容量，研究停止。',
   researchStopStep: '有一个模型步骤的结果不可用，研究停止。',
   researchStopFinal: '未能生成最终答案。',
+  researchStopOutputLimit: '回答过长，无法放在一条回复中。请使用已保存的证据询问其中较小的一部分。',
   researchStopRepeat: '重复读取没有带来新信息，研究停止。',
   researchReadTime: '{when} 读取',
   researchSavedTime: '此前保存 · {when} 读取 · 未重新核对',

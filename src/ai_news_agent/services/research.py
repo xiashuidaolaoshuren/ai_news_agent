@@ -178,10 +178,21 @@ _STOP_REASONS = {
     "token_limit": "the token budget was reached",
     "invalid_decision": "a model decision was not usable",
     "final_failure": "the final answer could not be produced",
+    "final_output_limit": (
+        "the answer was too long for one complete reply; "
+        "ask about a smaller part using the saved evidence"
+    ),
 }
 
+_FOLLOWUP_OUTPUT_LIMIT_GUIDANCE = (
+    "The follow-up answer was too long for one complete reply. "
+    "Ask about a smaller part using the saved evidence."
+)
 
-def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
+
+def format_saved_evidence_answer(
+    record: ResearchRecord, question: str, *, followup_stop_reason: str | None = None
+) -> str:
     """Explain a saved record honestly; this path never retrieves anything."""
     lines = [
         f'Research record "{record.request_id}" for the saved question: '
@@ -213,6 +224,8 @@ def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
     if record.limitations:
         lines.extend(["", "Limitations:"])
         lines.extend(f"- {item}" for item in record.limitations)
+    if followup_stop_reason == "final_output_limit":
+        lines.extend(["", _FOLLOWUP_OUTPUT_LIMIT_GUIDANCE])
     return "\n".join(lines)
 
 
@@ -670,7 +683,9 @@ def build_evidence_answer(
                 limitations=result.limitations,
             )
             return ResearchTurn(
-                text=format_saved_evidence_answer(record, question),
+                text=format_saved_evidence_answer(
+                    record, question, followup_stop_reason=result.stop_reason
+                ),
                 saved_reply=fallback,
             )
         reply = SavedReply(

@@ -10,6 +10,7 @@ import httpx
 from openai import OpenAI
 
 from ai_news_agent.digest_content import extract_digest_fields, extract_json_object
+from ai_news_agent.research_loop import ResearchOutputTruncated
 from ai_news_agent.sources import ALLOWED_SOURCES
 
 
@@ -293,7 +294,10 @@ class AsyncResearchModel:
             max_tokens=max_output_tokens,
             **options,
         )
-        content = response.choices[0].message.content
+        choice = response.choices[0]
+        if getattr(choice, "finish_reason", None) == "length":
+            raise ResearchOutputTruncated()
+        content = choice.message.content
         return content or ""
 
 

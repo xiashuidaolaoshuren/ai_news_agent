@@ -1286,6 +1286,89 @@ def test_saved_answer_turn_carries_saved_reply_and_no_read_in_this_run_wording()
     assert len(model.prompts) == 1
 
 
+def test_plain_text_explains_an_output_cutoff_and_the_next_step() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import format_research_text
+
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Give me the entire price list.",
+        digest_id=1,
+        display_rank=1,
+        stop_reason="final_output_limit",
+        continuation_available=True,
+        limitations=[
+            "The answer was too long for one complete reply, so it was not presented."
+        ],
+    )
+
+    text = format_research_text(record)
+
+    assert "Stopped because the answer was too long for one complete reply" in text
+    assert "smaller part using the saved evidence" in text
+    assert "final answer could not be produced" not in text
+
+
+def test_saved_followup_cutoff_keeps_the_saved_answer_and_explains_recovery() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchOutputTruncated
+    from ai_news_agent.services.research import build_evidence_answer
+
+    class _CutoffFollowupModel(_ScriptedResearchModel):
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            if "Write the final research answer" in prompt:
+                self.prompts.append(prompt)
+                raise ResearchOutputTruncated()
+            return await super().complete(prompt, max_output_tokens=max_output_tokens)
+
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Saved excerpt.",
+        requested_url=ORIGINAL,
+        evidence_id="saved-cccccccccccccccc",
+        retrieval_outcome="retrieved",
+        extraction_completeness="truncated",
+        fresh=False,
+        passages=[
+            ResearchPassage(passage_id="saved-cccccccccccccccc:p1", text="Saved fact.")
+        ],
+    )
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Give me the entire price list.",
+        digest_id=1,
+        display_rank=1,
+        evidence=[excerpt],
+        stop_reason="model_stop",
+        continuation_available=False,
+        answer=ResearchAnswer(summary="Old answer.", findings=[]),
+    )
+    model = _CutoffFollowupModel([])
+
+    turn = asyncio.run(
+        build_evidence_answer(model_supplier=lambda: model)(
+            record=record, question="Give me the entire price list."
+        )
+    )
+
+    assert turn.saved_reply is not None
+    assert turn.saved_reply.stop_reason == "final_output_limit"
+    assert turn.saved_reply.answer is not None
+    assert turn.saved_reply.answer.summary == "Old answer."
+    assert "Saved answer: Old answer." in turn.text
+    assert "The follow-up answer was too long for one complete reply." in turn.text
+    assert "smaller part using the saved evidence" in turn.text
+    assert "The question could not be concluded within the run limits." in " ".join(
+        turn.saved_reply.limitations
+    )
+    assert record.answer is not None and record.answer.summary == "Old answer."
+    assert record.stop_reason == "model_stop"
+    assert record.limitations == []
+    assert model.closed is True
+
+
 def test_saved_answer_without_a_model_falls_back_to_the_saved_answer() -> None:
     from ai_news_agent.repositories.digest_store import ResearchRecord
     from ai_news_agent.research_loop import ResearchAnswer
