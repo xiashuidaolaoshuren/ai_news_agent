@@ -36,6 +36,7 @@ from ai_news_agent.services.research_view import (
     SavedReply,
     apply_saved_reply,
     fallback_saved_reply,
+    replace_saved_evidence_ids,
 )
 from ai_news_agent.tools.schemas import ToolObservationStatus
 
@@ -178,10 +179,21 @@ _STOP_REASONS = {
     "token_limit": "the token budget was reached",
     "invalid_decision": "a model decision was not usable",
     "final_failure": "the final answer could not be produced",
+    "final_output_limit": (
+        "the answer was too long for one complete reply; "
+        "ask about a smaller part using the saved evidence"
+    ),
 }
 
+_FOLLOWUP_OUTPUT_LIMIT_GUIDANCE = (
+    "The follow-up answer was too long for one complete reply. "
+    "Ask about a smaller part using the saved evidence."
+)
 
-def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
+
+def format_saved_evidence_answer(
+    record: ResearchRecord, question: str, *, followup_stop_reason: str | None = None
+) -> str:
     """Explain a saved record honestly; this path never retrieves anything."""
     lines = [
         f'Research record "{record.request_id}" for the saved question: '
@@ -213,7 +225,9 @@ def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
     if record.limitations:
         lines.extend(["", "Limitations:"])
         lines.extend(f"- {item}" for item in record.limitations)
-    return "\n".join(lines)
+    if followup_stop_reason == "final_output_limit":
+        lines.extend(["", _FOLLOWUP_OUTPUT_LIMIT_GUIDANCE])
+    return replace_saved_evidence_ids("\n".join(lines))
 
 
 def _read_outcome_lines(record: ResearchRecord) -> list[str]:
@@ -337,7 +351,7 @@ def format_research_text(record: ResearchRecord) -> str:
             "A separately authorized continuation can investigate the remaining gap "
             "without extending this run."
         )
-    return "\n".join(lines)
+    return replace_saved_evidence_ids("\n".join(lines))
 
 
 RESEARCH_SCOPES_ENV = "AI_NEWS_AGENT_RESEARCH_SCOPES_FILE"
@@ -670,7 +684,9 @@ def build_evidence_answer(
                 limitations=result.limitations,
             )
             return ResearchTurn(
-                text=format_saved_evidence_answer(record, question),
+                text=format_saved_evidence_answer(
+                    record, question, followup_stop_reason=result.stop_reason
+                ),
                 saved_reply=fallback,
             )
         reply = SavedReply(

@@ -4232,12 +4232,16 @@
             },
             "type": "array",
             "title": "Credentials"
+          },
+          "llm_config": {
+            "$ref": "#/components/schemas/LlmConfigSummaryOut"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "secret_key_configured"
+          "secret_key_configured",
+          "llm_config"
         ],
         "title": "CredentialsOut"
       },
@@ -5312,6 +5316,34 @@
         ],
         "title": "LanguageUpdateIn"
       },
+      "LlmConfigSummaryOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "fake",
+              "unconfigured",
+              "unreadable"
+            ],
+            "title": "State"
+          },
+          "model": {
+            "$ref": "#/components/schemas/LlmFieldSummaryOut"
+          },
+          "base_url": {
+            "$ref": "#/components/schemas/LlmFieldSummaryOut"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "model",
+          "base_url"
+        ],
+        "title": "LlmConfigSummaryOut"
+      },
       "LlmCredentialUpdateIn": {
         "properties": {
           "api_key": {
@@ -5347,6 +5379,37 @@
           "api_key"
         ],
         "title": "LlmCredentialUpdateIn"
+      },
+      "LlmFieldSummaryOut": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "saved",
+              "environment",
+              "default",
+              "unavailable"
+            ],
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "title": "LlmFieldSummaryOut"
       },
       "MessageListPage": {
         "properties": {

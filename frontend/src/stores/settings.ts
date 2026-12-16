@@ -73,7 +73,16 @@ export const CREDENTIAL_NAME_BY_KEY: Partial<Record<keyof KeysDraft, string>> = 
   bilibiliBuvid3: 'BILIBILI_BUVID3',
 }
 
-const EMPTY_CREDENTIALS: CredentialsVm = { readOnly: false, rows: {}, llmUnreadable: false }
+const EMPTY_CREDENTIALS: CredentialsVm = {
+  readOnly: false,
+  rows: {},
+  llmUnreadable: false,
+  llmConfig: {
+    state: 'unconfigured',
+    model: { value: null, source: 'unavailable' },
+    baseUrl: { value: null, source: 'unavailable' },
+  },
+}
 
 function asLanguage(value: string): OutputLanguage {
   if (value === 'en' || value === 'zh-CN' || value === 'source_default') {

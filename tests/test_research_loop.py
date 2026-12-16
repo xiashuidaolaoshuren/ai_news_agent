@@ -389,6 +389,39 @@ def test_one_invalid_decision_is_retried_with_a_correction() -> None:
     assert "previous reply was not a valid decision" in retry
 
 
+def test_truncated_decisions_use_the_bounded_invalid_decision_path() -> None:
+    from ai_news_agent.research_loop import ResearchOutputTruncated, build_research_runner
+
+    class _TruncatedDecisionModel(_FakeModel):
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            self.prompts.append(prompt)
+            self.output_limits.append(max_output_tokens)
+            if "Write the final research answer" in prompt:
+                return json.dumps(_final_reply("p1"))
+            raise ResearchOutputTruncated()
+
+    retrieval = _FakeRetrieval({INSTALL_URL: _observation()})
+    model = _TruncatedDecisionModel([])
+    runner = build_research_runner(model=model, retrieve=retrieval)
+
+    result = asyncio.run(
+        runner.run(
+            "What is documented?",
+            subject="Acme",
+            seed_evidence=[_observation()],
+        )
+    )
+
+    assert retrieval.calls == []
+    decisions = _decision_prompts(model)
+    assert len(decisions) == 2
+    assert "previous reply was not a valid decision" not in decisions[0]
+    assert "previous reply was not a valid decision" in decisions[1]
+    assert len([p for p in model.prompts if "Write the final research answer" in p]) == 1
+    assert result.stop_reason == "invalid_decision"
+    assert result.answer is not None
+
+
 def test_two_invalid_decisions_in_a_row_stop_the_run() -> None:
     from ai_news_agent.research_loop import build_research_runner
 
@@ -419,6 +452,27 @@ def test_final_prompt_asks_for_the_language_of_the_question() -> None:
     assert "same language as the QUESTION" in final
 
 
+def test_final_prompt_guides_compact_lists_without_hiding_omissions() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    model = _FakeModel([{"action": "stop", "reason": "Done."}, _no_evidence_reply()])
+    runner = build_research_runner(
+        model=model, retrieve=_FakeRetrieval({INSTALL_URL: _observation()})
+    )
+
+    asyncio.run(runner.run("Give me the entire price list.", subject="Acme"))
+
+    final = [p for p in model.prompts if "Write the final research answer" in p][0]
+    assert "group related rows into a few findings" in final
+    assert "state shared units once" in final
+    assert "distinct tiers" in final
+    assert "replacing the list with highlights" in final
+    assert "say what is missing" in final
+    for decision in _decision_prompts(model):
+        assert "group related rows into a few findings" not in decision
+        assert "distinct tiers" not in decision
+
+
 def test_prompts_bind_the_question_to_the_subject_entry() -> None:
     """A question asked from an entry is about that entry, even if misnamed."""
     from ai_news_agent.research_loop import build_research_runner
@@ -433,6 +487,22 @@ def test_prompts_bind_the_question_to_the_subject_entry() -> None:
     final = [p for p in model.prompts if "Write the final research answer" in p][0]
     for prompt in (_decision_prompts(model)[0], final):
         assert "The QUESTION is about the SUBJECT" in prompt
+
+
+def test_final_prompt_reserves_passage_ids_for_structured_citations() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    model = _FakeModel([{"action": "stop", "reason": "Done."}, _no_evidence_reply()])
+    runner = build_research_runner(
+        model=model, retrieve=_FakeRetrieval({INSTALL_URL: _observation()})
+    )
+
+    asyncio.run(runner.run("What does Acme 5 cost?", subject="Acme 5"))
+
+    final = [p for p in model.prompts if "Write the final research answer" in p][0]
+    assert "only in findings[].passage_ids" in final
+    assert "saved digest excerpt" in final
+    assert "never write passage or evidence ids" in final
 
 
 def test_prompt_labels_are_kept_out_of_the_answer() -> None:
@@ -953,6 +1023,151 @@ def test_seeded_refresh_keeps_saved_evidence_and_reads_new_pages() -> None:
     assert [item.passage_id for item in result.admitted_evidence[0].passages] == ["p1"]
     assert [item.passage_id for item in result.admitted_evidence[1].passages] == ["p2"]
     assert result.answer is not None
+
+
+@pytest.mark.parametrize("saved_only", [False, True])
+def test_a_long_cited_answer_fits_the_final_output_budget(saved_only: bool) -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    long_reply = json.dumps(
+        {
+            "summary": "Complete price list.",
+            "findings": [
+                {
+                    "kind": "documented",
+                    "claim": "Rows: " + "x" * 2_500,
+                    "passage_ids": ["p1"],
+                    "assumptions": [],
+                }
+            ],
+            "qualifications": [],
+            "unresolved_gap": None,
+        }
+    )
+
+    class _LengthBoundedModel(_FakeModel):
+        final_limits: list[int] = []
+
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            self.prompts.append(prompt)
+            self.output_limits.append(max_output_tokens)
+            if "Write the final research answer" in prompt:
+                self.final_limits.append(max_output_tokens)
+                return long_reply[:max_output_tokens]
+            return json.dumps({"action": "read", "reads": [{"url": INSTALL_URL}]})
+
+    model = _LengthBoundedModel([])
+    retrieval = _FakeRetrieval({INSTALL_URL: _observation()})
+    runner = build_research_runner(model=model, retrieve=retrieval)
+
+    result = asyncio.run(
+        runner.run(
+            "Give me the entire price list.",
+            subject="Acme",
+            seed_evidence=[_observation()] if saved_only else None,
+            allow_retrieval=not saved_only,
+        )
+    )
+
+    assert result.stop_reason != "final_output_limit"
+    assert result.answer is not None
+    assert result.answer.summary == "Complete price list."
+    assert model.final_limits == [4_096]
+
+
+def test_default_time_reserve_leaves_thirty_seconds_for_the_final_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_news_agent import research_loop
+    from ai_news_agent.research_loop import build_research_runner
+
+    class _Clock:
+        now = 0.0
+
+        def __call__(self) -> float:
+            return self.now
+
+    class _Timeout:
+        def __init__(self, seconds: float, seen: list[float]) -> None:
+            self._seconds = seconds
+            self._seen = seen
+
+        async def __aenter__(self) -> None:
+            self._seen.append(self._seconds)
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    seconds_seen: list[float] = []
+    monkeypatch.setattr(
+        research_loop.asyncio,
+        "timeout",
+        lambda seconds: _Timeout(seconds, seconds_seen),
+    )
+    clock = _Clock()
+
+    class _SlowAfterRead(_FakeRetrieval):
+        async def __call__(self, url: str) -> ResearchObservation:
+            clock.now += 60.0
+            return await super().__call__(url)
+
+    class _StepModel(_FakeModel):
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            if "Write the final research answer" in prompt:
+                return await super().complete(prompt, max_output_tokens=max_output_tokens)
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                return json.dumps({"action": "read", "reads": [{"url": INSTALL_URL}]})
+            return json.dumps({"action": "stop", "reads": [], "reason": "Done."})
+
+    model = _StepModel([_final_reply("p1")])
+    runner = build_research_runner(
+        model=model,
+        retrieve=_SlowAfterRead({INSTALL_URL: _observation()}),
+        clock=clock,
+    )
+
+    result = asyncio.run(runner.run("What is documented?", subject="Acme"))
+
+    assert _decision_prompts(model) and len(_decision_prompts(model)) == 1
+    assert seconds_seen == [10.0, 5.0, 30.0]
+    assert result.answer is not None
+
+
+def test_final_output_cutoff_retains_evidence_without_a_partial_answer() -> None:
+    from ai_news_agent.research_loop import ResearchOutputTruncated, build_research_runner
+
+    class _TruncatedFinalModel(_FakeModel):
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            self.prompts.append(prompt)
+            self.output_limits.append(max_output_tokens)
+            if "Write the final research answer" in prompt:
+                raise ResearchOutputTruncated()
+            return json.dumps({"action": "stop", "reads": [], "reason": "Done."})
+
+    observation = _observation()
+    model = _TruncatedFinalModel([])
+    runner = build_research_runner(model=model, retrieve=_FakeRetrieval({}))
+
+    result = asyncio.run(
+        runner.run(
+            "Give me the entire price list.",
+            subject="Acme",
+            seed_evidence=[observation],
+        )
+    )
+
+    assert result.answer is None
+    assert result.stop_reason == "final_output_limit"
+    assert [item.evidence_id for item in result.admitted_evidence] == [
+        observation.evidence_id
+    ]
+    assert result.limitations == [
+        "The answer was too long for one complete reply, so it was not presented.",
+        "The question could not be concluded within the run limits.",
+    ]
+    assert result.continuation_available is True
+    assert len([p for p in model.prompts if "Write the final research answer" in p]) == 1
 
 
 def test_final_failure_reports_its_own_reason_not_a_token_limit() -> None:

@@ -108,6 +108,21 @@ def _zhihu_topic_from_message(text: str) -> str | None:
     return topic
 
 
+def parse_explicit_topics(
+    message: str, *, explicit_selectors: bool = False
+) -> list[str] | None:
+    """Topics the user named explicitly, or None when none were requested."""
+    topics_match = _TOPICS_PREFIX.search(message)
+    if topics_match:
+        return [t.strip() for t in topics_match.group(1).split(",") if t.strip()]
+    if explicit_selectors:
+        return []
+    zhihu_topic = _zhihu_topic_from_message(message)
+    if zhihu_topic is not None:
+        return [zhihu_topic]
+    return None
+
+
 def _huggingface_fields_from_message(
     text: str,
     topics: list[str] | None,

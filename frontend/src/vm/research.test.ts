@@ -218,10 +218,16 @@ describe('stopLine', () => {
       'Stopped because one model step was not usable.',
     )
     expect(stopLine('final_failure', 'en')).toBe('The final answer could not be produced.')
+    expect(stopLine('final_output_limit', 'en')).toBe(
+      'The answer was too long for one reply. Ask about a smaller part using the saved evidence.',
+    )
     expect(stopLine('no_progress', 'en')).toBe(
       'Stopped because repeated reads added nothing new.',
     )
     expect(stopLine('retrieval_limit', 'zh-CN')).toBe('已达到 6 次读取的上限，研究停止。')
+    expect(stopLine('final_output_limit', 'zh-CN')).toBe(
+      '回答过长，无法放在一条回复中。请使用已保存的证据询问其中较小的一部分。',
+    )
     expect(stopLine('no_progress', 'zh-CN')).toBe('重复读取没有带来新信息，研究停止。')
   })
 

@@ -70,6 +70,7 @@ from ai_news_agent.services.research_view import (
     SavedReply,
     apply_saved_reply,
     build_research_view,
+    replace_saved_evidence_ids,
 )
 from ai_news_agent.services.session_search import SessionSearchHit, search_sessions
 from ai_news_agent.services.session_records import (
@@ -435,12 +436,15 @@ def _message_out(
         else None
     )
 
+    content = message.content
+    if research_view is not None:
+        content = replace_saved_evidence_ids(content)
     return MessageOut(
         id=message.id,
         session_id=message.session_id,
         sequence=message.sequence,
         role=message.role,
-        content=message.content,
+        content=content,
         run_id=message.run_id,
         created_at=message.created_at,
         digest_id=digest_id,

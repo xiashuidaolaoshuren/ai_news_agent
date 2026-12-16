@@ -2398,6 +2398,92 @@ def test_research_reply_carries_structured_view_on_an_older_page(tmp_path: Path)
             assert message["research_view"] is None
 
 
+def test_research_reload_hides_saved_ids_only_in_visible_content(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_evidence import ResearchObservation, ResearchPassage
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.tools.schemas import ToolObservationStatus
+
+    saved_id = "saved-98516753014dac23"
+    client, session_id, digest_id = _seed_session_owned_digest(tmp_path)
+    service = client.app.state.application.session_service
+    created = service.begin_request(
+        session_id,
+        content="Research this entry",
+        request_id="req-legacy-id-view",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session_id,
+        created.id,
+        {
+            "intent": "research",
+            "research": {
+                "target": {"digest_id": digest_id, "display_rank": 1},
+                "question": "Research this entry",
+                "subject": None,
+                "continuation_of": None,
+            },
+        },
+    )
+    page = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Saved excerpt.",
+        requested_url="https://huggingface.co/acme/widget",
+        evidence_id=saved_id,
+        retrieval_outcome="retrieved",
+        extraction_completeness="truncated",
+        fresh=False,
+        snapshot_at=datetime(2026, 12, 1, 8, 0, tzinfo=UTC),
+        passages=[ResearchPassage(passage_id=f"{saved_id}:p1", text="Needs 16 GB.")],
+    )
+    service.complete_request(
+        session_id,
+        created.id,
+        status="succeeded",
+        content=f"According to {saved_id}:p1, it needs 16 GB.",
+        research_record=ResearchRecord(
+            session_id=session_id,
+            request_id="req-legacy-id-view",
+            question="Research this entry",
+            digest_id=digest_id,
+            display_rank=1,
+            evidence=[page],
+            stop_reason="model_stop",
+            continuation_available=False,
+            limitations=[f"Only {saved_id} was available."],
+            answer=ResearchAnswer(
+                summary=f"Needs 16 GB ({saved_id}:p1).",
+                findings=[
+                    ResearchFinding(
+                        kind="documented",
+                        claim="Needs 16 GB.",
+                        passage_ids=[f"{saved_id}:p1"],
+                    )
+                ],
+                qualifications=[f"{saved_id} is saved evidence."],
+            ),
+        ),
+    )
+
+    messages = client.get(f"/api/v1/sessions/{session_id}/messages?limit=20").json()["messages"]
+    reply = next(message for message in messages if message["research_view"] is not None)
+
+    assert saved_id not in reply["content"]
+    assert "saved digest excerpt" in reply["content"]
+    view = reply["research_view"]
+    assert saved_id not in view["summary"]
+    assert saved_id not in view["qualifications"][0]
+    assert saved_id not in view["limitations"][0]
+    assert view["documented"][0]["citations"] == [
+        {"source_number": 1, "passage_id": f"{saved_id}:p1"}
+    ]
+    assert view["sources"][0]["passages"] == [
+        {"passage_id": f"{saved_id}:p1", "text": "Needs 16 GB."}
+    ]
+
+
 def test_saved_evidence_reply_reloads_as_a_saved_view(tmp_path: Path) -> None:
     from datetime import UTC, datetime
     from ai_news_agent.repositories.digest_store import ResearchRecord

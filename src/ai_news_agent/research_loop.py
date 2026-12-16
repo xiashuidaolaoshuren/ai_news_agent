@@ -41,6 +41,7 @@ StopReason = Literal[
     "token_limit",
     "invalid_decision",
     "final_failure",
+    "final_output_limit",
 ]
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ class ResearchLimits:
     max_retrievals: int = 6
     max_decisions: int = 7
     decision_output_tokens: int = 768
-    final_output_tokens: int = 1_536
+    final_output_tokens: int = 4_096
     max_passage_chars: int = 1_500
     max_document_chars: int = 12_000
     max_aggregate_chars: int = 36_000
@@ -60,15 +61,19 @@ class ResearchLimits:
     max_input_tokens_per_call: int = 16_000
     max_total_tokens: int = 112_000
     deadline_seconds: float = 90.0
-    finalization_reserve_seconds: float = 15.0
+    finalization_reserve_seconds: float = 30.0
     decision_timeout_seconds: float = 10.0
     retrieval_timeout_seconds: float = 5.0
-    final_timeout_seconds: float = 15.0
+    final_timeout_seconds: float = 30.0
 
     @property
     def final_reserve(self) -> int:
         """Tokens kept back so a decision can never spend finalization."""
         return self.max_input_tokens_per_call + self.final_output_tokens
+
+
+class ResearchOutputTruncated(Exception):
+    """The provider stopped because the output token limit was reached."""
 
 
 class ResearchModel(Protocol):
@@ -280,6 +285,13 @@ class ResearchRunner:
             except TimeoutError:
                 stop_reason = "deadline"
                 break
+            except ResearchOutputTruncated:
+                decisions += 1
+                if retrying_invalid:
+                    stop_reason = "invalid_decision"
+                    break
+                retrying_invalid = True
+                continue
             decisions += 1
             if len(reply.encode("utf-8")) > self._limits.max_reply_bytes:
                 stop_reason = "payload_limit"
@@ -419,6 +431,14 @@ class ResearchRunner:
             return _fallback_result(
                 evidence, outcomes, "deadline", limitations, admitted=admitted
             )
+        except ResearchOutputTruncated:
+            return _fallback_result(
+                evidence,
+                outcomes,
+                "final_output_limit",
+                [*limitations, _FINAL_OUTPUT_LIMIT_NOTICE],
+                admitted=admitted,
+            )
         except Exception:  # noqa: BLE001 - a broken final call must not escape
             return _fallback_result(
                 evidence,
@@ -497,6 +517,9 @@ _TOKEN_LIMIT_NOTICE = "The token budget was reached before all work could run."
 _ACCOUNTING_NOTICE = "Token accounting was unavailable, so the model was not called."
 _UNRESOLVED_NOTICE = "The question could not be concluded within the run limits."
 _FINAL_FORMAT_NOTICE = "The final answer was not usable, so it was not presented."
+_FINAL_OUTPUT_LIMIT_NOTICE = (
+    "The answer was too long for one complete reply, so it was not presented."
+)
 _UNCITED_NOTICE = "The final answer cited a passage that was not available; a citation check failed."
 
 
@@ -797,7 +820,12 @@ def _final_prompt(
                 "Write the final research answer from the evidence supplied below. "
                 "Cite only these passage ids. Label estimates as estimates with "
                 "assumptions. A failed read is not evidence that information is absent. "
-                "Do not cite any passage id that is not listed above.",
+                "Do not cite any passage id that is not listed above. "
+                "Use passage ids only in findings[].passage_ids; never write passage or "
+                "evidence ids in summary, finding claims, assumptions, qualifications, or "
+                "unresolved_gap. Refer to a saved excerpt as \"saved digest excerpt\" "
+                "(or the equivalent in the answer language), and to a read source by its "
+                "source name or URL.",
                 f"SUBJECT: {subject}",
                 f"QUESTION: {question}",
                 _SUBJECT_BINDING,
@@ -813,6 +841,13 @@ def _final_prompt(
                 "evidence written in another language. Keep names and quoted titles "
                 "as they appear.",
                 _NO_PROMPT_LABELS,
+                "Keep the answer concise. For long lists or tables, group related "
+                "rows into a few findings, state shared units once, and cite each "
+                "passage that supports the group. Include the requested rows, "
+                "prices, and distinct tiers rather than replacing the list with "
+                "highlights; keep differences between saved and fresh evidence "
+                "clear. If the evidence or space is insufficient, say what is "
+                "missing.",
                 "Reply with JSON only:",
                 '{"summary": "...", "findings": [{"kind": "documented|estimate", '
                 '"claim": "...", "passage_ids": ["..."], "assumptions": ["..."]}], '
@@ -841,6 +876,7 @@ __all__ = [
     "ResearchFinding",
     "ResearchLimits",
     "ResearchModel",
+    "ResearchOutputTruncated",
     "ResearchRunResult",
     "ResearchRunner",
     "SourceOutcome",

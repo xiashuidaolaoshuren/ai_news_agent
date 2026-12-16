@@ -351,6 +351,19 @@ def test_parse_request_node_maps_huggingface_fields() -> None:
     assert cr.huggingface_pipeline_tag == "text-generation"
 
 
+def test_parse_request_node_maps_topic_filters_to_model_sources() -> None:
+    req = DigestRequest(
+        topics=["agents", "RAG"],
+        topics_are_filters=True,
+        connector_names=["huggingface", "openrouter"],
+        huggingface_discovery_mode="filtered",
+    )
+    cr = parse_request_node({"request": req})["connector_request"]
+    assert cr.topics == ["agents", "RAG"]
+    assert cr.topics_are_filters is True
+    assert cr.huggingface_search is None
+
+
 def test_parse_request_node_maps_free_only_and_null_timeframe() -> None:
     req = DigestRequest(topics=["AI"], free_only=True, timeframe=None)
     out = parse_request_node({"request": req})

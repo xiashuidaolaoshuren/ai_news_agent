@@ -213,6 +213,7 @@ const STOP_KEYS: Record<string, LabelKey> = {
   payload_limit: 'researchStopFit',
   invalid_decision: 'researchStopStep',
   final_failure: 'researchStopFinal',
+  final_output_limit: 'researchStopOutputLimit',
   no_progress: 'researchStopRepeat',
 }
 

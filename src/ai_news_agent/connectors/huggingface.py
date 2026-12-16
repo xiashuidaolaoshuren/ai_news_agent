@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ai_news_agent.connectors.base import ConnectorRequest, ConnectorResult
+from ai_news_agent.connectors.topic_match import catalog_text_matches_topic
 from ai_news_agent.huggingface_families import group_huggingface_families, huggingface_collect_limit
+from ai_news_agent.request import huggingface_fields_from_structured_sources
 from ai_news_agent.huggingface_model_card import normalize_model_card_snippet
 from ai_news_agent.huggingface_profiles import (
     HF_PROFILE_BASE,
@@ -24,6 +26,59 @@ if TYPE_CHECKING:
     from huggingface_hub import HfApi
 
 MODEL_CARD_LIVE_SNIPPET_MAX = 4000
+
+
+def _native_trending(model: Any) -> float:
+    value = getattr(model, "trending_score", None)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return float("-inf")
+
+
+def _hf_list_calls(
+    request: ConnectorRequest,
+    *,
+    mode: str,
+    collect_limit: int,
+    filter_topics: list[str],
+) -> list[dict[str, Any]]:
+    base: dict[str, Any] = {
+        "sort": "trending_score",
+        "limit": collect_limit,
+        "cardData": True,
+    }
+    if not filter_topics:
+        if mode == "filtered":
+            if request.huggingface_search:
+                base["search"] = request.huggingface_search
+            if request.huggingface_pipeline_tag:
+                base["pipeline_tag"] = request.huggingface_pipeline_tag
+        return [base]
+
+    constrained = dict(base)
+    if mode == "filtered" and request.huggingface_pipeline_tag:
+        constrained["pipeline_tag"] = request.huggingface_pipeline_tag
+    if len(filter_topics) > 1:
+        if mode == "filtered" and request.huggingface_search:
+            constrained["search"] = request.huggingface_search
+        return [constrained]
+
+    topic = filter_topics[0]
+    search = request.huggingface_search if mode == "filtered" else None
+    hint = huggingface_fields_from_structured_sources(
+        connector_names=["huggingface"],
+        topics=[topic],
+        topics_explicit=True,
+    ).get("huggingface_search")
+    if search and (not hint or search.casefold() != hint.casefold()):
+        constrained["search"] = search
+        return [constrained]
+    search_term = search or hint
+    if not search_term:
+        return [constrained]
+    search_call = dict(constrained)
+    search_call["search"] = search_term
+    return [search_call, constrained]
 
 
 class HuggingFaceConnector:
@@ -73,39 +128,50 @@ class HuggingFaceConnector:
         mode = request.huggingface_discovery_mode or "global"
         display_limit = request.max_items
         collect_limit = huggingface_collect_limit(display_limit)
-        if mode == "filtered":
-            discovery_mode = "filtered"
-            list_kwargs: dict[str, Any] = {
-                "sort": "trending_score",
-                "limit": collect_limit,
-                "cardData": True,
-            }
-            if request.huggingface_search:
-                list_kwargs["search"] = request.huggingface_search
-            if request.huggingface_pipeline_tag:
-                list_kwargs["pipeline_tag"] = request.huggingface_pipeline_tag
-        else:
-            discovery_mode = "global"
-            list_kwargs = {
-                "sort": "trending_score",
-                "limit": collect_limit,
-                "cardData": True,
-            }
+        filter_topics = [
+            str(topic).strip()
+            for topic in (request.topics or [])
+            if str(topic).strip()
+        ] if request.topics_are_filters else []
+        calls = _hf_list_calls(
+            request,
+            mode=mode,
+            collect_limit=collect_limit,
+            filter_topics=filter_topics,
+        )
 
         api = self._get_api()
 
-        def _fetch_models() -> list[Any]:
+        def _fetch_models(list_kwargs: dict[str, Any]) -> list[Any]:
             return list(api.list_models(**list_kwargs))
 
-        try:
-            models = await asyncio.to_thread(_fetch_models)
-        except Exception as exc:
-            warning = _warning_for_request_exception(exc)
-            return ConnectorResult(items=[], warnings=[warning], raw_count=0)
+        warnings: list[ConnectorWarning] = []
+        fetched_models: list[Any] = []
+        failed_calls = 0
+        for list_kwargs in calls:
+            try:
+                fetched_models.extend(await asyncio.to_thread(_fetch_models, list_kwargs))
+            except Exception as exc:
+                failed_calls += 1
+                warnings.append(_warning_for_request_exception(exc))
+        if failed_calls == len(calls):
+            return ConnectorResult(items=[], warnings=warnings, raw_count=0)
+
+        models: list[Any] = []
+        seen_ids: set[str] = set()
+        for model in fetched_models:
+            model_id = getattr(model, "id", None)
+            if model_id is not None:
+                key = str(model_id)
+                if key in seen_ids:
+                    continue
+                seen_ids.add(key)
+            models.append(model)
+        models.sort(key=_native_trending, reverse=True)
 
         collected_at = datetime.now(UTC)
+        discovery_mode = "filtered" if mode == "filtered" else "global"
         items: list[NewsItem] = []
-        warnings: list[ConnectorWarning] = []
         for model in models:
             if _missing_required_model_fields(model):
                 warnings.append(
@@ -129,7 +195,10 @@ class HuggingFaceConnector:
                         detail=str(model.id),
                     )
                 )
-            items.append(_model_to_news_item(model, discovery_mode, collected_at, request.topics))
+            item = _model_to_news_item(model, discovery_mode, collected_at, request.topics)
+            if filter_topics and not item.topic_matches:
+                continue
+            items.append(item)
 
         grouped_items = group_huggingface_families(items, limit=display_limit)
         if self._owner_enrichment:
@@ -315,13 +384,13 @@ def _topic_matches(request_topics: list[str], model: Any) -> list[str]:
         parts.append(str(model.pipeline_tag))
     if model.tags:
         parts.extend(str(t) for t in model.tags if t is not None)
-    haystack = " ".join(parts).lower()
+    summary = _card_summary(model)
+    if summary:
+        parts.append(summary)
+    haystack = " ".join(parts)
     matched: list[str] = []
     for topic in request_topics:
-        tl = topic.strip().lower()
-        if not tl:
-            continue
-        if tl in haystack:
+        if topic.strip() and catalog_text_matches_topic(haystack, topic):
             matched.append(topic)
     return matched
 

@@ -136,5 +136,5 @@ def huggingface_fields_from_structured_sources(
         return {}
     return {
         "huggingface_discovery_mode": "filtered",
-        "huggingface_search": first,
+        "huggingface_search": "agent" if first.casefold() == "agents" else first,
     }

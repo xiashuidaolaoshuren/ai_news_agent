@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 from ai_news_agent.connectors.openrouter import OpenRouterConnector
+from ai_news_agent.connectors.topic_match import catalog_text_matches_topic
 from ai_news_agent.connectors.base import ConnectorRequest
 from ai_news_agent.models import SourceKind
 
@@ -208,6 +209,98 @@ def test_timeframe_filters_created_and_default_is_last_7_days() -> None:
 
         fallback = await _collect({"data": rows}, ConnectorRequest(topics=[]))
         assert [i.source_id for i in fallback.items] == ["a/in"]
+
+    asyncio.run(main())
+
+
+def test_agent_topic_matches_agentic_models_but_not_reagent_or_svg_rows() -> None:
+    recent = int(FIXED_NOW.timestamp()) - 3600
+
+    def row(model_id: str, name: str, description: str) -> dict[str, object]:
+        return {
+            "id": model_id,
+            "name": name,
+            "created": recent,
+            "description": description,
+            "pricing": {"prompt": "0.001", "completion": "0.002"},
+            "architecture": {"input_modalities": ["text"]},
+        }
+
+    rows = [
+        row("lab/agentic-coder", "Agentic Coder", "Tool-using agent for repositories"),
+        row("lab/svg-reagent", "SVG Reagent", "Generates decorative SVG vectors"),
+        row("med/clinical-model", "Clinical Model", "Medical diagnosis summaries"),
+    ]
+
+    async def main() -> None:
+        result = await _collect(
+            {"data": rows},
+            ConnectorRequest(
+                topics=["agents"],
+                topics_are_filters=True,
+                timeframe="last_7_days",
+            ),
+        )
+        assert [item.source_id for item in result.items] == ["lab/agentic-coder"]
+
+    asyncio.run(main())
+
+
+def test_catalog_topic_keeps_english_and_chinese_aliases() -> None:
+    haystack = "lab/qwen3-model 智能體與智能体工具"
+    assert catalog_text_matches_topic(haystack, "agents")
+    assert catalog_text_matches_topic("lab/agent-tools", "agents")
+    assert not catalog_text_matches_topic("lab/reagent-svg", "agents")
+
+
+def test_openrouter_topic_stays_required_with_price_date_and_window_fallback() -> None:
+    now = int(FIXED_NOW.timestamp())
+    yesterday = now - 24 * 3600
+
+    def row(
+        model_id: str, name: str, description: str, created: int, price: str
+    ) -> dict[str, object]:
+        return {
+            "id": model_id,
+            "name": name,
+            "created": created,
+            "description": description,
+            "pricing": {"prompt": price, "completion": price},
+            "architecture": {"input_modalities": ["text"]},
+        }
+
+    rows = [
+        row("lab/agent-free-now", "Agent Free Now", "Tool-using agent", now - 60, "0"),
+        row("lab/agent-paid-now", "Agent Paid Now", "Tool-using agent", now - 120, "0.001"),
+        row("lab/agent-free-yesterday", "Agent Yesterday", "Agent workflow", yesterday, "0"),
+        row("lab/svg-free-now", "SVG Free Now", "Draws SVG art", now - 30, "0"),
+    ]
+
+    async def main() -> None:
+        out = await _collect(
+            {"data": rows},
+            ConnectorRequest(
+                topics=["agents"],
+                topics_are_filters=True,
+                timeframe="today",
+                free_only=True,
+            ),
+            now=FIXED_NOW,
+        )
+        assert [item.source_id for item in out.items] == ["lab/agent-free-now"]
+
+        fallback = await _collect(
+            {"data": [rows[2], rows[3]]},
+            ConnectorRequest(
+                topics=["agents"],
+                topics_are_filters=True,
+                timeframe="today",
+                free_only=True,
+            ),
+            now=FIXED_NOW,
+        )
+        assert [item.source_id for item in fallback.items] == ["lab/agent-free-yesterday"]
+        assert [warning.code for warning in fallback.warnings] == ["window_widened"]
 
     asyncio.run(main())
 
