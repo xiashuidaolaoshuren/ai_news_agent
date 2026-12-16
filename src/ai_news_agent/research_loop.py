@@ -820,7 +820,12 @@ def _final_prompt(
                 "Write the final research answer from the evidence supplied below. "
                 "Cite only these passage ids. Label estimates as estimates with "
                 "assumptions. A failed read is not evidence that information is absent. "
-                "Do not cite any passage id that is not listed above.",
+                "Do not cite any passage id that is not listed above. "
+                "Use passage ids only in findings[].passage_ids; never write passage or "
+                "evidence ids in summary, finding claims, assumptions, qualifications, or "
+                "unresolved_gap. Refer to a saved excerpt as \"saved digest excerpt\" "
+                "(or the equivalent in the answer language), and to a read source by its "
+                "source name or URL.",
                 f"SUBJECT: {subject}",
                 f"QUESTION: {question}",
                 _SUBJECT_BINDING,

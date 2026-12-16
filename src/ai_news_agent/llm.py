@@ -43,6 +43,10 @@ def _guarded_async_client(guard: Any) -> httpx.AsyncClient:
     )
 
 
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OPENAI_BASE_URL_LABEL = "OpenAI SDK default endpoint"
+
+
 def build_chat_model(
     *,
     api_key: str | None = None,
@@ -54,8 +58,10 @@ def build_chat_model(
     key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY")
     if not key:
         raise ValueError("OPENAI_API_KEY is not set and no api_key was provided")
-    url = base_url if base_url is not None else os.environ.get("OPENAI_BASE_URL")
-    model_name = model if model is not None else os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+    url = base_url if base_url is not None else (os.environ.get("OPENAI_BASE_URL") or None)
+    model_name = (
+        model if model is not None else (os.environ.get("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL)
+    )
     http_client = _guarded_sync_client(guard) if guard is not None else None
     client = OpenAI(api_key=key, base_url=url or None, http_client=http_client)
     return OpenAIChatModel(client=client, model=model_name)
@@ -73,8 +79,10 @@ def build_tool_chat_model(
     key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY")
     if not key:
         raise ValueError("OPENAI_API_KEY is not set and no api_key was provided")
-    url = base_url if base_url is not None else os.environ.get("OPENAI_BASE_URL")
-    model_name = model if model is not None else os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+    url = base_url if base_url is not None else (os.environ.get("OPENAI_BASE_URL") or None)
+    model_name = (
+        model if model is not None else (os.environ.get("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL)
+    )
     guard_kwargs: dict[str, Any] = {}
     if guard is not None:
         guard_kwargs["http_client"] = _guarded_sync_client(guard)

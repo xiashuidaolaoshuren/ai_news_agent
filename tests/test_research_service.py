@@ -1046,6 +1046,126 @@ def test_answer_view_links_cited_passages_to_numbered_sources() -> None:
     assert view["continuation_available"] is False
 
 
+def test_research_view_hides_saved_ids_in_prose_but_keeps_structured_citations() -> None:
+    from datetime import UTC, datetime
+
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.services.research_view import build_research_view
+
+    saved_id = "saved-98516753014dac23"
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Saved excerpt.",
+        requested_url=ORIGINAL,
+        evidence_id=saved_id,
+        retrieval_outcome="retrieved",
+        extraction_completeness="truncated",
+        fresh=False,
+        snapshot_at=datetime(2026, 11, 30, 12, 0, tzinfo=UTC),
+        passages=[ResearchPassage(passage_id=f"{saved_id}:p1", text="Saved fact.")],
+    )
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Q",
+        digest_id=1,
+        display_rank=1,
+        evidence=[excerpt],
+        stop_reason="model_stop",
+        continuation_available=False,
+        limitations=[f"Only {saved_id}:p1 was available."],
+        answer=ResearchAnswer(
+            summary=f"According to {saved_id}, it fits.",
+            findings=[
+                ResearchFinding(
+                    kind="documented",
+                    claim=f"{saved_id}:p1 says 4-bit.",
+                    passage_ids=[f"{saved_id}:p1"],
+                    assumptions=[f"From {saved_id}."],
+                )
+            ],
+            qualifications=[f"{saved_id} is a saved excerpt."],
+            unresolved_gap=f"{saved_id}:p2 was not included.",
+        ),
+    )
+
+    view = build_research_view(record, kind="research")
+
+    prose = " ".join(
+        [
+            view["summary"],
+            *view["qualifications"],
+            *view["limitations"],
+            view["unresolved_gap"],
+            *[item["claim"] for item in view["documented"]],
+            *[item["assumptions"][0] for item in view["documented"]],
+        ]
+    )
+    assert saved_id not in prose
+    assert ":p1" not in prose
+    assert "saved digest excerpt" in view["summary"]
+    assert view["documented"][0]["citations"] == [
+        {"source_number": 1, "passage_id": f"{saved_id}:p1"}
+    ]
+    assert view["sources"][0]["passages"][0]["passage_id"] == f"{saved_id}:p1"
+    assert view["sources"][0]["passages"][0]["text"] == "Saved fact."
+    assert view["sources"][0]["url"] == ORIGINAL
+
+
+def test_plain_text_research_output_hides_saved_ids_in_prose_and_citations() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.services.research import (
+        format_research_text,
+        format_saved_evidence_answer,
+    )
+
+    saved_id = "saved-98516753014dac23"
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Saved excerpt.",
+        requested_url=ORIGINAL,
+        evidence_id=saved_id,
+        retrieval_outcome="retrieved",
+        extraction_completeness="truncated",
+        fresh=False,
+        passages=[ResearchPassage(passage_id=f"{saved_id}:p1", text="Saved fact.")],
+    )
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Q",
+        digest_id=1,
+        display_rank=1,
+        evidence=[excerpt],
+        stop_reason="model_stop",
+        continuation_available=False,
+        limitations=[f"Limited to {saved_id}."],
+        answer=ResearchAnswer(
+            summary=f"Summary mentions {saved_id}:p1.",
+            findings=[
+                ResearchFinding(
+                    kind="documented",
+                    claim="Saved fact.",
+                    passage_ids=[f"{saved_id}:p1"],
+                )
+            ],
+            qualifications=[f"Qualification mentions {saved_id}."],
+            unresolved_gap=f"Gap mentions {saved_id}:p2.",
+        ),
+    )
+
+    text = format_research_text(record)
+    saved_text = format_saved_evidence_answer(record, "Follow up?")
+
+    for output in (text, saved_text):
+        assert saved_id not in output
+        assert "saved-98516753014dac23" not in output
+        assert "saved digest excerpt" in output
+    assert f"- {ORIGINAL} (retrieved" in saved_text
+
+
 def test_unread_and_unsupported_sources_keep_outcome_without_provenance() -> None:
     from ai_news_agent.repositories.digest_store import ResearchRecord
     from ai_news_agent.research_loop import SourceOutcome

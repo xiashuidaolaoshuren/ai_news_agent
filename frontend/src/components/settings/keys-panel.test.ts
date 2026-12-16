@@ -34,6 +34,11 @@ function keysVm(overrides: Partial<KeysVm> = {}): KeysVm {
     results: {},
     testing: null,
     githubAuthError: false,
+    llmConfig: {
+      state: 'active',
+      model: { value: 'env-model', source: 'environment' },
+      baseUrl: { value: 'https://env.example/v1', source: 'environment' },
+    },
     ...overrides,
   }
 }
@@ -153,6 +158,55 @@ describe('KeysPanel', () => {
 
     expect(wrapper.text()).toContain('OPENAI_API_KEY')
     expect(wrapper.text()).not.toContain('LLM_API_KEY')
+  })
+
+  it('shows the resolved LLM model and base URL with separate field sources', () => {
+    const wrapper = mount(KeysPanel, {
+      props: {
+        vm: keysVm({
+          llmConfig: {
+            state: 'active',
+            model: { value: 'saved-model', source: 'saved' },
+            baseUrl: { value: 'https://llm.example:8443/v1', source: 'environment' },
+          },
+        }),
+      },
+    })
+
+    const summary = wrapper.get('[data-od-id="keys-llm-effective"]')
+    expect(summary.text()).toContain('Currently resolved LLM')
+    expect(summary.text()).toContain('saved-model')
+    expect(summary.text()).toContain('Saved in app')
+    expect(summary.text()).toContain('https://llm.example:8443/v1')
+    expect(summary.text()).toContain('Environment')
+    expect(wrapper.text()).toContain('Leave Base URL or Model blank to clear that saved override')
+    const inputs = wrapper.findAll('#key-llmKey, #key-llmUrl, #key-llmModel')
+    expect(inputs).toHaveLength(3)
+    expect(inputs.every((input) => (input.element as HTMLInputElement).value === '')).toBe(true)
+  })
+
+  it('does not show real model or endpoint details in fake or unconfigured states', () => {
+    for (const [state, text] of [
+      ['fake', 'Fake mode is active'],
+      ['unconfigured', 'No active LLM is configured'],
+      ['unreadable', 'can’t be read'],
+    ] as const) {
+      const wrapper = mount(KeysPanel, {
+        props: {
+          vm: keysVm({
+            llmConfig: {
+              state,
+              model: { value: null, source: 'unavailable' },
+              baseUrl: { value: null, source: 'unavailable' },
+            },
+          }),
+        },
+      })
+      const summary = wrapper.get('[data-od-id="keys-llm-effective"]')
+      expect(summary.text()).toContain(text)
+      expect(summary.text()).not.toContain('gpt-4o-mini')
+      expect(summary.text()).not.toContain('OpenAI SDK')
+    }
   })
 
   it('shows no status chip on LLM base URL or model rows', () => {

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -91,6 +92,9 @@ class ResolvedCredential:
     version: str | None
 
 
+LlmFieldSource = Literal["saved", "environment"]
+
+
 @dataclass(frozen=True)
 class ResolvedLlmConfig:
     status: CredentialStatus
@@ -99,6 +103,47 @@ class ResolvedLlmConfig:
     model: str | None
     last4: str | None
     version: str | None
+    base_url_source: LlmFieldSource | None = None
+    model_source: LlmFieldSource | None = None
+
+
+def _llm_field_source(status: CredentialStatus) -> LlmFieldSource | None:
+    if status == "ui":
+        return "saved"
+    if status == "env":
+        return "environment"
+    return None
+
+
+def sanitize_llm_base_url(value: str) -> str | None:
+    """Return a public endpoint label without credentials, query, or private paths."""
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if scheme not in ("http", "https") or not hostname:
+        return None
+    host = hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    path = parsed.path.rstrip("/")
+    folded = path.casefold()
+    if folded in ("", "/v1", "/api/v1"):
+        safe_path = path
+    elif folded.startswith("/v1/"):
+        safe_path = "/v1"
+    elif folded.startswith("/api/v1/"):
+        safe_path = "/api/v1"
+    else:
+        safe_path = ""
+    return f"{scheme}://{netloc}{safe_path}"
 
 
 @dataclass(frozen=True)
@@ -338,6 +383,8 @@ class CredentialsProvider:
             model=model_part.value,
             last4=api.last4 if api.status in ("ui", "env") else None,
             version=version,
+            base_url_source=_llm_field_source(base.status),
+            model_source=_llm_field_source(model_part.status),
         )
 
     def statuses(self) -> list[CredentialStatusRow]:

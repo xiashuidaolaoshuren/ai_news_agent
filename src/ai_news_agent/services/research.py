@@ -36,6 +36,7 @@ from ai_news_agent.services.research_view import (
     SavedReply,
     apply_saved_reply,
     fallback_saved_reply,
+    replace_saved_evidence_ids,
 )
 from ai_news_agent.tools.schemas import ToolObservationStatus
 
@@ -226,7 +227,7 @@ def format_saved_evidence_answer(
         lines.extend(f"- {item}" for item in record.limitations)
     if followup_stop_reason == "final_output_limit":
         lines.extend(["", _FOLLOWUP_OUTPUT_LIMIT_GUIDANCE])
-    return "\n".join(lines)
+    return replace_saved_evidence_ids("\n".join(lines))
 
 
 def _read_outcome_lines(record: ResearchRecord) -> list[str]:
@@ -350,7 +351,7 @@ def format_research_text(record: ResearchRecord) -> str:
             "A separately authorized continuation can investigate the remaining gap "
             "without extending this run."
         )
-    return "\n".join(lines)
+    return replace_saved_evidence_ids("\n".join(lines))
 
 
 RESEARCH_SCOPES_ENV = "AI_NEWS_AGENT_RESEARCH_SCOPES_FILE"

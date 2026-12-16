@@ -489,6 +489,22 @@ def test_prompts_bind_the_question_to_the_subject_entry() -> None:
         assert "The QUESTION is about the SUBJECT" in prompt
 
 
+def test_final_prompt_reserves_passage_ids_for_structured_citations() -> None:
+    from ai_news_agent.research_loop import build_research_runner
+
+    model = _FakeModel([{"action": "stop", "reason": "Done."}, _no_evidence_reply()])
+    runner = build_research_runner(
+        model=model, retrieve=_FakeRetrieval({INSTALL_URL: _observation()})
+    )
+
+    asyncio.run(runner.run("What does Acme 5 cost?", subject="Acme 5"))
+
+    final = [p for p in model.prompts if "Write the final research answer" in p][0]
+    assert "only in findings[].passage_ids" in final
+    assert "saved digest excerpt" in final
+    assert "never write passage or evidence ids" in final
+
+
 def test_prompt_labels_are_kept_out_of_the_answer() -> None:
     """The answer names the entry; it never echoes SUBJECT or other prompt labels."""
     from ai_news_agent.research_loop import build_research_runner

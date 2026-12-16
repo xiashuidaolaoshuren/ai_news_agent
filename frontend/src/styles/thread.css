@@ -786,13 +786,15 @@ tr.hl,
 /* ---------- Hugging Face table ---------- */
 
 .table-wrap {
+  position: relative;
   overflow-x: auto;
+  container-type: inline-size;
 }
 
 .table-wrap table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 1040px;
+  min-width: 0;
   font-size: 13px;
 }
 
@@ -814,23 +816,15 @@ tr.hl,
   white-space: nowrap;
 }
 
-.table-wrap th.acts,
 .table-wrap td.acts {
-  position: sticky;
-  right: 0;
-  background: var(--surface);
-  box-shadow: inset 1px 0 0 var(--border);
-  white-space: nowrap;
-}
-
-.table-wrap th.acts {
-  background: var(--sunken);
+  white-space: normal;
 }
 
 .row-acts {
-  display: grid;
-  justify-items: start;
-  margin: -5px 0 -5px -9px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
 }
 
 .row-acts .link-btn {
@@ -859,8 +853,8 @@ tr.hl,
 .table-wrap td.model {
   font-family: var(--font-mono);
   font-size: 12.5px;
-  word-break: break-all;
-  min-width: 220px;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .table-wrap td.model b {
@@ -893,18 +887,132 @@ tr.hl,
 .table-wrap td.var {
   font-size: 12px;
   color: var(--muted);
-  min-width: 130px;
+  min-width: 0;
 }
 
 .table-wrap td.var code {
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--fg);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.variant-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
 }
 
 .var-item {
   display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.var-toggle {
+  margin-top: 4px;
+}
+
+@container (max-width: 1080px) {
+  .table-wrap table,
+  .table-wrap tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .table-wrap thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .table-wrap tr.hf-row {
+    display: grid;
+    grid-template-columns: 3.5rem minmax(0, 1fr) minmax(2.6rem, auto) minmax(4.5rem, auto) minmax(5.5rem, auto) minmax(3.5rem, auto) minmax(6.5rem, 1fr);
+    grid-template-areas:
+      "rank model link trending downloads likes pipeline"
+      "variants variants variants variants variants variants variants"
+      "actions actions actions actions actions actions actions";
+    padding: 8px 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .table-wrap tr.hf-row td {
+    display: block;
+    min-width: 0;
+    padding: 6px 8px;
+    border-top: 0;
+  }
+
+  .table-wrap tr.hf-row td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    font: 500 10px/1.3 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .table-wrap tr.hf-row td.r {
+    text-align: left;
+  }
+
+  .table-wrap .hf-rank {
+    grid-area: rank;
+  }
+
+  .table-wrap td.model {
+    grid-area: model;
+  }
+
+  .table-wrap .hf-link {
+    grid-area: link;
+  }
+
+  .table-wrap .hf-trending {
+    grid-area: trending;
+  }
+
+  .table-wrap .hf-downloads {
+    grid-area: downloads;
+  }
+
+  .table-wrap .hf-likes {
+    grid-area: likes;
+  }
+
+  .table-wrap .hf-pipeline {
+    grid-area: pipeline;
+  }
+
+  .table-wrap td.var {
+    grid-area: variants;
+  }
+
+  .table-wrap td.acts {
+    grid-area: actions;
+  }
+}
+
+@container (max-width: 620px) {
+  .table-wrap tr.hf-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "rank model model"
+      "link pipeline pipeline"
+      "trending downloads likes"
+      "variants variants variants"
+      "actions actions actions";
+  }
 }
 
 .ext {

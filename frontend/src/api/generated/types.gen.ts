@@ -90,6 +90,7 @@ export type CredentialsOut = {
      * Credentials
      */
     credentials?: Array<CredentialStatusOut>;
+    llm_config: LlmConfigSummaryOut;
 };
 
 /**
@@ -660,6 +661,18 @@ export type LanguageUpdateIn = {
 };
 
 /**
+ * LlmConfigSummaryOut
+ */
+export type LlmConfigSummaryOut = {
+    /**
+     * State
+     */
+    state: 'active' | 'fake' | 'unconfigured' | 'unreadable';
+    model: LlmFieldSummaryOut;
+    base_url: LlmFieldSummaryOut;
+};
+
+/**
  * LlmCredentialUpdateIn
  */
 export type LlmCredentialUpdateIn = {
@@ -675,6 +688,20 @@ export type LlmCredentialUpdateIn = {
      * Model
      */
     model?: string | null;
+};
+
+/**
+ * LlmFieldSummaryOut
+ */
+export type LlmFieldSummaryOut = {
+    /**
+     * Value
+     */
+    value?: string | null;
+    /**
+     * Source
+     */
+    source: 'saved' | 'environment' | 'default' | 'unavailable';
 };
 
 /**
