@@ -94,6 +94,27 @@ export interface CredentialRowVm {
   version: string | null
 }
 
+export type LlmSummaryState = 'active' | 'fake' | 'unconfigured' | 'unreadable'
+export type LlmSummarySource = 'saved' | 'environment' | 'default' | 'unavailable'
+
+export interface LlmFieldVm {
+  value: string | null
+  source: LlmSummarySource
+}
+
+/** The resolved runtime LLM configuration, already safe to display. */
+export interface LlmConfigVm {
+  state: LlmSummaryState
+  model: LlmFieldVm
+  baseUrl: LlmFieldVm
+}
+
+const EMPTY_LLM_CONFIG: LlmConfigVm = {
+  state: 'unconfigured',
+  model: { value: null, source: 'unavailable' },
+  baseUrl: { value: null, source: 'unavailable' },
+}
+
 /** Everything the Keys panel renders; no secret ever enters this shape. */
 export interface CredentialsVm {
   /** Without the encryption key the backend refuses writes (409). */
@@ -101,6 +122,7 @@ export interface CredentialsVm {
   rows: Partial<Record<CredentialId, CredentialRowVm>>
   /** A saved LLM key that cannot be decrypted overrides the environment value. */
   llmUnreadable: boolean
+  llmConfig: LlmConfigVm
 }
 
 const CREDENTIAL_IDS: readonly CredentialId[] = [
@@ -125,6 +147,41 @@ function toCredentialState(status: unknown): CredentialState {
       return 'bad'
     default:
       return 'none'
+  }
+}
+
+function asLlmSource(value: unknown): LlmSummarySource {
+  if (value === 'saved' || value === 'environment' || value === 'default' || value === 'unavailable') {
+    return value
+  }
+  return 'unavailable'
+}
+
+function asLlmState(value: unknown): LlmSummaryState {
+  if (value === 'active' || value === 'fake' || value === 'unconfigured' || value === 'unreadable') {
+    return value
+  }
+  return 'unconfigured'
+}
+
+function toLlmFieldVm(raw: unknown): LlmFieldVm {
+  if (!isRecord(raw)) {
+    return { value: null, source: 'unavailable' }
+  }
+  return {
+    value: typeof raw.value === 'string' ? raw.value : null,
+    source: asLlmSource(raw.source),
+  }
+}
+
+function toLlmConfigVm(raw: unknown): LlmConfigVm {
+  if (!isRecord(raw)) {
+    return { ...EMPTY_LLM_CONFIG }
+  }
+  return {
+    state: asLlmState(raw.state),
+    model: toLlmFieldVm(raw.model),
+    baseUrl: toLlmFieldVm(raw.base_url),
   }
 }
 
@@ -153,6 +210,7 @@ export function toCredentialsVm(raw: unknown): CredentialsVm {
     readOnly: raw.secret_key_configured !== true,
     rows,
     llmUnreadable: rows.OPENAI_API_KEY?.status === 'bad',
+    llmConfig: toLlmConfigVm(raw.llm_config),
   }
 }
 
@@ -192,6 +250,7 @@ export interface CredentialTestOutcome {
 export interface KeysVm {
   readOnly: boolean
   llmUnreadable: boolean
+  llmConfig: LlmConfigVm
   draft: KeysDraft
   rows: Partial<Record<CredentialId, CredentialRowVm>>
   /** Inline note per row (saved, refused, or cleared). */

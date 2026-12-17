@@ -547,6 +547,17 @@ function keysVmFor(view: string): KeysVm {
   return {
     readOnly,
     llmUnreadable: bad,
+    llmConfig: bad
+      ? {
+          state: 'unreadable',
+          model: { value: null, source: 'unavailable' },
+          baseUrl: { value: null, source: 'unavailable' },
+        }
+      : {
+          state: 'active',
+          model: { value: 'gpt-4o-mini', source: 'environment' },
+          baseUrl: { value: 'OpenAI SDK default endpoint', source: 'default' },
+        },
     draft: { ...KEYS_DRAFT },
     rows: {
       OPENAI_API_KEY: bad

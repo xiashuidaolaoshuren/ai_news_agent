@@ -15,6 +15,65 @@ from ai_news_agent.services.conversation import (
 from ai_news_agent.request import DigestRequest
 
 
+def test_digest_on_a_topic_keeps_only_the_topic_and_explicit_options() -> None:
+    decision = interpret_message(
+        "Give me a digest on agents from Hugging Face and OpenRouter this week, 3 per source"
+    )
+
+    assert decision.intent == "digest"
+    request = decision.request
+    assert request is not None
+    assert request.topics == ["agents"]
+    assert request.topics_are_filters is True
+    assert request.connector_names == ["huggingface", "openrouter"]
+    assert request.timeframe == "this_week"
+    assert request.items_per_source == 3
+    assert request.huggingface_discovery_mode == "filtered"
+    assert request.huggingface_search == "agent"
+
+
+def test_multiple_topics_do_not_restrict_hf_to_the_first_topic_search() -> None:
+    decision = interpret_message(
+        "Digest today's AI news\ntopics: agents, RAG",
+        context=ConversationContext(connector_names=["huggingface"]),
+    )
+
+    assert decision.intent == "digest"
+    request = decision.request
+    assert request is not None
+    assert request.topics == ["agents", "RAG"]
+    assert request.topics_are_filters is True
+    assert request.huggingface_search is None
+
+
+def test_selected_sources_digest_news_on_topic_uses_only_that_topic() -> None:
+    decision = interpret_message(
+        "Digest this week’s AI news on agents",
+        context=ConversationContext(connector_names=["huggingface", "openrouter"]),
+    )
+
+    assert decision.intent == "digest"
+    request = decision.request
+    assert request is not None
+    assert request.connector_names == ["huggingface", "openrouter"]
+    assert request.topics == ["agents"]
+    assert request.topics_are_filters is True
+    assert request.timeframe == "this_week"
+    assert request.huggingface_search == "agent"
+
+
+def test_topics_prefix_enables_filter_without_changing_a_topicless_digest() -> None:
+    named = interpret_message("Digest today's AI news\ntopics: agents, RAG")
+    unnamed = interpret_message("Digest today's AI news")
+
+    assert named.request is not None
+    assert named.request.topics == ["agents", "RAG"]
+    assert named.request.topics_are_filters is True
+    assert unnamed.request is not None
+    assert unnamed.request.topics_are_filters is False
+    assert len(unnamed.request.topics) > 1
+
+
 def test_weekly_model_news_request_becomes_a_bounded_juya_digest() -> None:
     decision = interpret_message("What shipped in open-weight models this week?")
 
@@ -153,6 +212,25 @@ def test_model_interprets_unmatched_message_and_clamps_invalid_options() -> None
     assert model.contexts[0]["message"] == "Any Qwen movement?"
 
 
+def test_model_digest_topics_enable_hf_discussion_filter() -> None:
+    model = _FakeModel(
+        {
+            "intent": "digest",
+            "topics": ["agents"],
+            "sources": ["huggingface", "openrouter"],
+        }
+    )
+    decision = interpret_message("Any new models worth calling this week?", model=model)
+
+    assert decision.intent == "digest"
+    request = decision.request
+    assert request is not None
+    assert request.topics == ["agents"]
+    assert request.topics_are_filters is True
+    assert request.huggingface_discovery_mode == "filtered"
+    assert request.huggingface_search == "agent"
+
+
 def test_unusable_model_result_never_collects() -> None:
     decision = interpret_message(
         "Any Qwen movement?",
@@ -215,6 +293,26 @@ def test_self_contained_message_replaces_pending_clarification() -> None:
     assert rag.question == "What is RAG?"
 
 
+def test_clarification_resume_maps_the_topic_to_hf_and_openrouter_filters() -> None:
+    pending = {"message": "What about Qwen", "topic": "Qwen"}
+    decision = interpret_message(
+        "Recent updates",
+        context=ConversationContext(
+            pending=pending,
+            connector_names=["huggingface", "openrouter"],
+        ),
+    )
+
+    assert decision.intent == "digest"
+    request = decision.request
+    assert request is not None
+    assert request.connector_names == ["huggingface", "openrouter"]
+    assert request.topics == ["Qwen"]
+    assert request.topics_are_filters is True
+    assert request.huggingface_discovery_mode == "filtered"
+    assert request.huggingface_search == "Qwen"
+
+
 def test_short_reply_completes_a_pending_clarification() -> None:
     pending = {"message": "What about Qwen", "topic": "Qwen"}
 
@@ -242,6 +340,62 @@ def test_short_reply_can_choose_a_general_explanation() -> None:
     assert decision.intent == "general"
     assert decision.question is not None
     assert "Qwen" in decision.question
+
+
+class _ClarifyingModel:
+    """Stands in for a model that asks about a bare entity instead of collecting."""
+
+    def __init__(self, topic: str) -> None:
+        self.topic = topic
+        self.calls: list[dict[str, object]] = []
+
+    def interpret_conversation(self, context: dict[str, object]) -> dict[str, object]:
+        self.calls.append(context)
+        message = str(context.get("message") or "")
+        if message.lower() in {"deepseek r2", "kimi k2"}:
+            return {
+                "intent": "clarify",
+                "clarification": "Do you want recent updates or an explanation?",
+                "topic": self.topic,
+            }
+        if context.get("pending_clarification"):
+            return {"intent": "followup"}
+        return {"intent": "general", "question": message}
+
+
+def test_model_clarification_about_a_bare_entity_resolves_to_a_digest() -> None:
+    model = _ClarifyingModel("Kimi K2")
+
+    asked = interpret_message("Kimi K2", model=model)
+
+    assert asked.intent == "clarify"
+    assert asked.pending == {"message": "Kimi K2", "topic": "Kimi K2"}
+
+    resumed = interpret_message(
+        "recent updates",
+        context=ConversationContext(pending=asked.pending),
+    )
+
+    assert resumed.intent == "digest"
+    request = resumed.request
+    assert request is not None
+    assert request.topics == ["Kimi K2"]
+    assert request.topics_are_filters is True
+    assert request.timeframe == "latest"
+
+
+def test_model_clarification_about_a_bare_entity_can_choose_an_explanation() -> None:
+    model = _ClarifyingModel("Kimi K2")
+
+    asked = interpret_message("Kimi K2", model=model)
+    resumed = interpret_message(
+        "A general explanation",
+        context=ConversationContext(pending=asked.pending),
+    )
+
+    assert resumed.intent == "general"
+    assert resumed.question is not None
+    assert "Kimi K2" in resumed.question
 
 
 def test_request_metadata_describes_what_the_run_will_use() -> None:

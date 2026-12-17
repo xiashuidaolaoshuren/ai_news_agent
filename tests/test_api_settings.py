@@ -241,6 +241,94 @@ def test_put_credentials_unknown_name_is_404(tmp_path: Path) -> None:
     assert response.status_code == 404
 
 
+def test_live_credentials_summary_shows_resolved_llm_and_sanitized_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("AI_NEWS_AGENT_SECRET_KEY", key)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-secret-value")
+    monkeypatch.setenv(
+        "OPENAI_BASE_URL",
+        "https://user:password@llm.example:8443/v1/chat/completions?token=query#frag",
+    )
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    application = build_application(fake=False, db_path=tmp_path / "summary-live.db")
+    client = TestClient(create_app(application), client=("127.0.0.1", 50000))
+
+    saved = client.put(
+        "/api/v1/settings/credentials/llm",
+        json={"api_key": "sk-saved-secret-value", "base_url": None, "model": "saved-model"},
+    )
+    assert saved.status_code == 200
+    body = saved.json()
+    summary = body["llm_config"]
+
+    assert summary["state"] == "active"
+    assert summary["model"] == {"value": "saved-model", "source": "saved"}
+    assert summary["base_url"] == {
+        "value": "https://llm.example:8443/v1",
+        "source": "environment",
+    }
+    assert "sk-saved-secret-value" not in str(body)
+    assert "sk-env-secret-value" not in str(body)
+    assert "password@" not in str(body)
+    assert "token=query" not in str(body)
+
+
+def test_credentials_summary_uses_shared_model_default_and_hides_unusable_llm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-default-model")
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    application = build_application(fake=False, db_path=tmp_path / "summary-default.db")
+    client = TestClient(create_app(application), client=("127.0.0.1", 50000))
+
+    summary = client.get("/api/v1/settings/credentials").json()["llm_config"]
+    assert summary["state"] == "active"
+    assert summary["model"] == {"value": "gpt-4o-mini", "source": "default"}
+    assert summary["base_url"] == {
+        "value": "OpenAI SDK default endpoint",
+        "source": "default",
+    }
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    unconfigured = client.get("/api/v1/settings/credentials").json()["llm_config"]
+    assert unconfigured["state"] == "unconfigured"
+    assert unconfigured["model"] == {"value": None, "source": "unavailable"}
+    assert unconfigured["base_url"] == {"value": None, "source": "unavailable"}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake-ignored")
+    fake_client = _client(tmp_path / "summary-fake.db")
+    fake = fake_client.get("/api/v1/settings/credentials").json()["llm_config"]
+    assert fake["state"] == "fake"
+    assert fake["model"] == {"value": None, "source": "unavailable"}
+    assert fake["base_url"] == {"value": None, "source": "unavailable"}
+
+
+def test_credentials_summary_does_not_fall_back_when_saved_llm_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key1 = Fernet.generate_key().decode()
+    monkeypatch.setenv("AI_NEWS_AGENT_SECRET_KEY", key1)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-key-1")
+    db = tmp_path / "summary-unreadable.db"
+    first = build_application(fake=False, db_path=db)
+    client = TestClient(create_app(first), client=("127.0.0.1", 50000))
+    assert client.put(
+        "/api/v1/settings/credentials/llm",
+        json={"api_key": "sk-saved-key", "base_url": "https://saved.example/v1", "model": "saved"},
+    ).status_code == 200
+
+    monkeypatch.setenv("AI_NEWS_AGENT_SECRET_KEY", Fernet.generate_key().decode())
+    restarted = build_application(fake=False, db_path=db)
+    client2 = TestClient(create_app(restarted), client=("127.0.0.1", 50000))
+    summary = client2.get("/api/v1/settings/credentials").json()["llm_config"]
+    assert summary["state"] == "unreadable"
+    assert summary["model"] == {"value": None, "source": "unavailable"}
+    assert summary["base_url"] == {"value": None, "source": "unavailable"}
+
+
 def test_put_credentials_llm_saves_triple(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -49,7 +49,10 @@ from ai_news_agent.services.research import (
     format_saved_evidence_answer,
     research_record_footer,
 )
-from ai_news_agent.services.research_view import fallback_saved_reply
+from ai_news_agent.services.research_view import (
+    fallback_saved_reply,
+    replace_saved_evidence_ids,
+)
 from ai_news_agent.services.session_records import SessionRequestRecord
 from ai_news_agent.services.session_service import (
     CANCELLED_ASSISTANT_MESSAGE,
@@ -1285,8 +1288,13 @@ class ChatService:
         research: ResearchRecord | None = None,
     ) -> AsyncIterator[ChatEvent]:
         assert self._session_service is not None
+        display_text = (
+            replace_saved_evidence_ids(text)
+            if research is not None or path in ("research", "research_followup")
+            else text
+        )
         async for chunk in iter_text_chunks(
-            text,
+            display_text,
             chunk_size=chunk_size,
             delay_s=chunk_delay_s,
         ):
@@ -1305,7 +1313,7 @@ class ChatService:
                 session_id,
                 record.id,
                 status="succeeded",
-                content=text + footer,
+                content=display_text + footer,
                 research_record=research,
             )
         except KeyError:
@@ -1350,6 +1358,14 @@ class ChatService:
                 if message.id == record.assistant_message_id:
                     text = message.content
                     break
+        interpretation = record.interpretation or {}
+        if (
+            interpretation.get("intent") in ("research", "research_followup")
+            or "research" in interpretation
+            or "research_followup" in interpretation
+            or "saved_reply" in interpretation
+        ):
+            text = replace_saved_evidence_ids(text)
         async for chunk in iter_text_chunks(
             text,
             chunk_size=chunk_size,

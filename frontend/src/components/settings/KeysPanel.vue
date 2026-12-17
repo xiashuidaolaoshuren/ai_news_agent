@@ -6,6 +6,8 @@ import type {
   CredentialState,
   KeyDraftKey,
   KeysVm,
+  LlmSummarySource,
+  LlmSummaryState,
 } from '@/vm/settings'
 
 const props = defineProps<{ vm: KeysVm }>()
@@ -29,6 +31,19 @@ const STATUS: Record<CredentialState, { dot: string; label: string }> = {
 
 const EMPTY_ROW: CredentialRowVm = { status: 'none', last4: null, version: null }
 
+const SOURCE_LABEL: Record<LlmSummarySource, string> = {
+  saved: 'Saved in app',
+  environment: 'Environment',
+  default: 'Default',
+  unavailable: 'Unavailable',
+}
+
+const LLM_STATE_NOTE: Record<Exclude<LlmSummaryState, 'active'>, string> = {
+  fake: 'Fake mode is active. No real LLM is called.',
+  unconfigured: 'No active LLM is configured.',
+  unreadable: 'The saved LLM configuration can’t be read.',
+}
+
 interface RowSpec {
   key: KeyDraftKey
   name: CredentialId
@@ -47,7 +62,7 @@ const LLM_ROWS: RowSpec[] = [
 const SOURCE_ROWS: RowSpec[] = [
   { key: 'github', name: 'GITHUB_TOKEN', label: 'GitHub token', placeholder: 'Enter a new token', password: true, testable: true },
   { key: 'hf', name: 'HUGGINGFACE_TOKEN', label: 'Hugging Face token', placeholder: 'Enter a new token', password: true, testable: true },
-  { key: 'zhihu', name: 'ZHIHU_ACCESS_SECRET', label: 'Zhihu cookie', placeholder: 'Paste a new cookie', password: true, testable: true },
+  { key: 'zhihu', name: 'ZHIHU_ACCESS_SECRET', label: 'Zhihu access secret', placeholder: 'Enter a new access secret', password: true, testable: true },
 ]
 
 /** Bilibili stays editable while the source is hidden; the API has no test for it. */
@@ -86,9 +101,12 @@ function testNote(name: string): string {
   if (result === undefined) {
     return ''
   }
-  return result.result === 'ok'
+  if (result.result !== 'ok') {
+    return `Test failed: ${result.reason || 'the saved credential cannot be used.'}`
+  }
+  return name === 'llm'
     ? 'Connection OK. The model replied.'
-    : `Test failed: ${result.reason || 'the saved credential cannot be used.'}`
+    : 'Connection OK. The source accepted the token.'
 }
 
 /** The prototype swaps its hint for the result rather than showing both. */
@@ -142,14 +160,40 @@ function onInput(key: KeyDraftKey, event: Event): void {
     </button>
   </div>
   <p class="help">
-    Fields are write-only. Enter a new value to replace what’s stored; saved values are never
-    displayed.
+    Fields are write-only. Enter a new value to replace what’s stored; the API key and source
+    credentials are never displayed. The resolved Model and Base URL appear above. Leave Base
+    URL or Model blank to clear that saved override and fall back to the environment or default.
   </p>
 
   <section class="section" data-od-id="keys-llm-group">
     <div class="section-head">
       <h3>LLM</h3>
       <span class="sub">Key, base URL and model save together</span>
+    </div>
+    <div
+      class="llm-effective"
+      data-od-id="keys-llm-effective"
+      role="status"
+      aria-label="Currently resolved LLM"
+    >
+      <div class="llm-effective-title">Currently resolved LLM</div>
+      <template v-if="props.vm.llmConfig.state === 'active'">
+        <div class="llm-effective-row" data-od-id="llm-effective-model">
+          <span class="llm-effective-label">Model</span>
+          <span class="llm-effective-value">
+            {{ props.vm.llmConfig.model.value ?? SOURCE_LABEL.unavailable }}
+          </span>
+          <span class="chip">{{ SOURCE_LABEL[props.vm.llmConfig.model.source] }}</span>
+        </div>
+        <div class="llm-effective-row" data-od-id="llm-effective-base-url">
+          <span class="llm-effective-label">Base URL</span>
+          <span class="llm-effective-value">
+            {{ props.vm.llmConfig.baseUrl.value ?? SOURCE_LABEL.unavailable }}
+          </span>
+          <span class="chip">{{ SOURCE_LABEL[props.vm.llmConfig.baseUrl.source] }}</span>
+        </div>
+      </template>
+      <p v-else class="help">{{ LLM_STATE_NOTE[props.vm.llmConfig.state] }}</p>
     </div>
     <div
       v-for="item in LLM_ROWS"

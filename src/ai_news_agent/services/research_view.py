@@ -7,6 +7,7 @@ that do not belong to a listed source.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +17,23 @@ from ai_news_agent.research_evidence import ResearchObservation
 from ai_news_agent.research_loop import ResearchAnswer, SourceOutcome
 
 ViewKind = Literal["research", "saved"]
+SAVED_EXCERPT_LABEL = "saved digest excerpt"
+_SAVED_ID_PATTERN = re.compile(
+    r"(https?://[^\s<>()]+)"
+    r"|(?<![0-9A-Za-z_-])saved-[0-9a-fA-F]{16}(?::p\d+)?(?![0-9A-Za-z_:])"
+)
+
+
+def replace_saved_evidence_ids(
+    text: str, *, label: str = SAVED_EXCERPT_LABEL
+) -> str:
+    """Replace internal saved-excerpt ids in visible prose, preserving URLs."""
+    if "saved-" not in text:
+        return text
+    return _SAVED_ID_PATTERN.sub(
+        lambda match: match.group(0) if match.group(1) is not None else label,
+        text,
+    )
 
 
 def build_research_view(record: ResearchRecord, *, kind: ViewKind) -> dict[str, Any]:
@@ -71,18 +89,24 @@ def build_research_view(record: ResearchRecord, *, kind: ViewKind) -> dict[str, 
         "estimates": [],
         "qualifications": [],
         "unresolved_gap": None,
-        "limitations": list(record.limitations),
+        "limitations": [replace_saved_evidence_ids(item) for item in record.limitations],
         "sources": sources,
         "evidence_at": None,
     }
     if answer is not None:
-        view["summary"] = answer.summary
-        view["qualifications"] = list(answer.qualifications)
-        view["unresolved_gap"] = record.unresolved_gap or answer.unresolved_gap
+        view["summary"] = replace_saved_evidence_ids(answer.summary)
+        view["qualifications"] = [
+            replace_saved_evidence_ids(item) for item in answer.qualifications
+        ]
+        gap = record.unresolved_gap or answer.unresolved_gap
+        view["unresolved_gap"] = replace_saved_evidence_ids(gap) if gap else gap
         for finding in answer.findings:
             item = {
-                "claim": finding.claim,
-                "assumptions": list(finding.assumptions),
+                "claim": replace_saved_evidence_ids(finding.claim),
+                "assumptions": [
+                    replace_saved_evidence_ids(assumption)
+                    for assumption in finding.assumptions
+                ],
                 "citations": [
                     {"source_number": passage_source[pid], "passage_id": pid}
                     for pid in finding.passage_ids
@@ -199,4 +223,10 @@ def apply_saved_reply(record: ResearchRecord, reply: SavedReply) -> ResearchReco
     )
 
 
-__all__ = ["SavedReply", "ViewKind", "apply_saved_reply", "build_research_view"]
+__all__ = [
+    "SavedReply",
+    "ViewKind",
+    "apply_saved_reply",
+    "build_research_view",
+    "replace_saved_evidence_ids",
+]

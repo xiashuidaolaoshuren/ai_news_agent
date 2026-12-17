@@ -624,6 +624,151 @@ def test_saved_excerpt_id_is_short_and_stable() -> None:
     assert len(observation.evidence_id) == len("saved-") + 16
 
 
+def _openrouter_listing(raw_snippet: str | None):
+    from ai_news_agent.models import NewsItem
+
+    return NewsItem(
+        source=SourceKind.OPENROUTER,
+        source_id="qwen/qwen4-35b-a3b",
+        url="https://openrouter.ai/qwen/qwen4-35b-a3b",
+        title="Qwen: Qwen4 35B A3B",
+        raw_snippet=raw_snippet,
+        source_evidence={
+            "created": "2026-12-04",
+            "context_length": 1048576,
+            "prompt_price_per_million": "0.06",
+            "completion_price_per_million": "0.36",
+            "free_token_pricing": False,
+            "input_modalities": ["text", "image"],
+        },
+    )
+
+
+def _openrouter_entry():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        source_kind=SourceKind.OPENROUTER,
+        source_id="qwen/qwen4-35b-a3b",
+        source_url="https://openrouter.ai/qwen/qwen4-35b-a3b",
+        title="Qwen: Qwen4 35B A3B",
+    )
+
+
+def test_openrouter_saved_excerpt_carries_the_saved_listing_facts() -> None:
+    """Research must see the price that a plain follow-up already sees."""
+    from types import SimpleNamespace
+    from ai_news_agent.services.research import _saved_entry_evidence
+
+    item = _openrouter_listing("Qwen4-35B-A3B is an open-weight multimodal model.")
+    [observation] = _saved_entry_evidence(
+        SimpleNamespace(news_items=[item], digest=None), _openrouter_entry(), None
+    )
+    text = "\n".join(passage.text for passage in observation.passages)
+    assert "open-weight multimodal model" in text
+    assert "$0.06 per 1M input tokens" in text
+    assert "$0.36 per 1M output tokens" in text
+    assert "1,048,576" in text
+    assert "2026-12-04" in text
+    assert observation.fresh is False
+
+
+def test_openrouter_listing_without_a_description_still_supplies_its_facts() -> None:
+    from types import SimpleNamespace
+    from ai_news_agent.services.research import _saved_entry_evidence
+
+    item = _openrouter_listing(None)
+    [observation] = _saved_entry_evidence(
+        SimpleNamespace(news_items=[item], digest=None), _openrouter_entry(), None
+    )
+    [passage] = observation.passages
+    assert "$0.06 per 1M input tokens" in passage.text
+    assert passage.passage_id == f"{observation.evidence_id}:p1"
+
+
+def _saved_text(item, entry) -> str:
+    from types import SimpleNamespace
+    from ai_news_agent.services.research import _saved_entry_evidence
+
+    [observation] = _saved_entry_evidence(
+        SimpleNamespace(news_items=[item], digest=None), entry, None
+    )
+    assert observation.fresh is False
+    return "\n".join(passage.text for passage in observation.passages)
+
+
+def _entry_for(item):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        source_kind=item.source, source_id=item.source_id,
+        source_url=item.url, title=item.title,
+    )
+
+
+def test_huggingface_saved_excerpt_carries_the_saved_model_stats() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.models import NewsItem
+
+    item = NewsItem(
+        source=SourceKind.HUGGINGFACE, source_id="acme/widget-7b",
+        url="https://huggingface.co/acme/widget-7b", title="widget-7b",
+        raw_snippet="A small widget model.",
+        published_at=datetime(2026, 12, 1, tzinfo=UTC),
+        source_evidence={
+            "trending_score": 88, "downloads_30d": 12345,
+            "downloads_all_time": 0, "likes": 321,
+            "pipeline_tag": "text-generation", "library_name": "transformers",
+            "gated": "auto", "discovery_mode": "trending",
+            "base_model": "acme/widget-base",
+        },
+    )
+    text = _saved_text(item, _entry_for(item))
+    assert "A small widget model." in text
+    for fact in (
+        "Hugging Face listing for acme/widget-7b, as saved at collection",
+        "task text-generation", "library transformers",
+        "base model acme/widget-base", "12,345 downloads in the last 30 days",
+        "0 downloads in total", "321 likes", "gated access",
+        "last modified 2026-12-01",
+    ):
+        assert fact in text
+    assert "trending" not in text
+
+    bare = item.model_copy(update={"source_evidence": {}, "published_at": None})
+    assert _saved_text(bare, _entry_for(bare)) == "A small widget model."
+
+
+def test_github_saved_excerpt_carries_the_saved_repository_stats() -> None:
+    from datetime import UTC, datetime
+    from ai_news_agent.models import NewsItem
+
+    item = NewsItem(
+        source=SourceKind.GITHUB, source_id="123456",
+        url="https://github.com/acme/widget", title="acme/widget",
+        raw_snippet="A widget toolkit.",
+        published_at=datetime(2026, 12, 1, tzinfo=UTC),
+        stars_or_views=12345, language="Python",
+        tags=["github", "repository", "llm", "agents"],
+        source_evidence={
+            "owner_name": "acme", "owner_type": "organisation",
+            "owner_avatar_url": "https://avatars.example/acme.png",
+            "stars_today": 210,
+        },
+    )
+    text = _saved_text(item, _entry_for(item))
+    assert "A widget toolkit." in text
+    for fact in (
+        "GitHub repository acme/widget, as saved at collection",
+        "12,345 stars", "210 stars today", "primary language Python",
+        "owner acme (organisation)", "topics llm, agents",
+        "last pushed 2026-12-01",
+    ):
+        assert fact in text
+    assert "avatars.example" not in text
+    assert "topics github" not in text
+
+
 def test_handoff_reports_a_tokenizer_outage_distinctly_without_a_fetch() -> None:
     from ai_news_agent.research_tokenizer import TokenizerUnavailable
     from ai_news_agent.services.research import build_research_handoff
@@ -901,6 +1046,126 @@ def test_answer_view_links_cited_passages_to_numbered_sources() -> None:
     assert view["continuation_available"] is False
 
 
+def test_research_view_hides_saved_ids_in_prose_but_keeps_structured_citations() -> None:
+    from datetime import UTC, datetime
+
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.services.research_view import build_research_view
+
+    saved_id = "saved-98516753014dac23"
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Saved excerpt.",
+        requested_url=ORIGINAL,
+        evidence_id=saved_id,
+        retrieval_outcome="retrieved",
+        extraction_completeness="truncated",
+        fresh=False,
+        snapshot_at=datetime(2026, 11, 30, 12, 0, tzinfo=UTC),
+        passages=[ResearchPassage(passage_id=f"{saved_id}:p1", text="Saved fact.")],
+    )
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Q",
+        digest_id=1,
+        display_rank=1,
+        evidence=[excerpt],
+        stop_reason="model_stop",
+        continuation_available=False,
+        limitations=[f"Only {saved_id}:p1 was available."],
+        answer=ResearchAnswer(
+            summary=f"According to {saved_id}, it fits.",
+            findings=[
+                ResearchFinding(
+                    kind="documented",
+                    claim=f"{saved_id}:p1 says 4-bit.",
+                    passage_ids=[f"{saved_id}:p1"],
+                    assumptions=[f"From {saved_id}."],
+                )
+            ],
+            qualifications=[f"{saved_id} is a saved excerpt."],
+            unresolved_gap=f"{saved_id}:p2 was not included.",
+        ),
+    )
+
+    view = build_research_view(record, kind="research")
+
+    prose = " ".join(
+        [
+            view["summary"],
+            *view["qualifications"],
+            *view["limitations"],
+            view["unresolved_gap"],
+            *[item["claim"] for item in view["documented"]],
+            *[item["assumptions"][0] for item in view["documented"]],
+        ]
+    )
+    assert saved_id not in prose
+    assert ":p1" not in prose
+    assert "saved digest excerpt" in view["summary"]
+    assert view["documented"][0]["citations"] == [
+        {"source_number": 1, "passage_id": f"{saved_id}:p1"}
+    ]
+    assert view["sources"][0]["passages"][0]["passage_id"] == f"{saved_id}:p1"
+    assert view["sources"][0]["passages"][0]["text"] == "Saved fact."
+    assert view["sources"][0]["url"] == ORIGINAL
+
+
+def test_plain_text_research_output_hides_saved_ids_in_prose_and_citations() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchFinding
+    from ai_news_agent.services.research import (
+        format_research_text,
+        format_saved_evidence_answer,
+    )
+
+    saved_id = "saved-98516753014dac23"
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Saved excerpt.",
+        requested_url=ORIGINAL,
+        evidence_id=saved_id,
+        retrieval_outcome="retrieved",
+        extraction_completeness="truncated",
+        fresh=False,
+        passages=[ResearchPassage(passage_id=f"{saved_id}:p1", text="Saved fact.")],
+    )
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Q",
+        digest_id=1,
+        display_rank=1,
+        evidence=[excerpt],
+        stop_reason="model_stop",
+        continuation_available=False,
+        limitations=[f"Limited to {saved_id}."],
+        answer=ResearchAnswer(
+            summary=f"Summary mentions {saved_id}:p1.",
+            findings=[
+                ResearchFinding(
+                    kind="documented",
+                    claim="Saved fact.",
+                    passage_ids=[f"{saved_id}:p1"],
+                )
+            ],
+            qualifications=[f"Qualification mentions {saved_id}."],
+            unresolved_gap=f"Gap mentions {saved_id}:p2.",
+        ),
+    )
+
+    text = format_research_text(record)
+    saved_text = format_saved_evidence_answer(record, "Follow up?")
+
+    for output in (text, saved_text):
+        assert saved_id not in output
+        assert "saved-98516753014dac23" not in output
+        assert "saved digest excerpt" in output
+    assert f"- {ORIGINAL} (retrieved" in saved_text
+
+
 def test_unread_and_unsupported_sources_keep_outcome_without_provenance() -> None:
     from ai_news_agent.repositories.digest_store import ResearchRecord
     from ai_news_agent.research_loop import SourceOutcome
@@ -1139,6 +1404,89 @@ def test_saved_answer_turn_carries_saved_reply_and_no_read_in_this_run_wording()
     assert turn.saved_reply.answer is not None
     assert turn.saved_reply.answer.summary == "Saved answer."
     assert len(model.prompts) == 1
+
+
+def test_plain_text_explains_an_output_cutoff_and_the_next_step() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import format_research_text
+
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Give me the entire price list.",
+        digest_id=1,
+        display_rank=1,
+        stop_reason="final_output_limit",
+        continuation_available=True,
+        limitations=[
+            "The answer was too long for one complete reply, so it was not presented."
+        ],
+    )
+
+    text = format_research_text(record)
+
+    assert "Stopped because the answer was too long for one complete reply" in text
+    assert "smaller part using the saved evidence" in text
+    assert "final answer could not be produced" not in text
+
+
+def test_saved_followup_cutoff_keeps_the_saved_answer_and_explains_recovery() -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.research_loop import ResearchAnswer, ResearchOutputTruncated
+    from ai_news_agent.services.research import build_evidence_answer
+
+    class _CutoffFollowupModel(_ScriptedResearchModel):
+        async def complete(self, prompt: str, *, max_output_tokens: int) -> str:
+            if "Write the final research answer" in prompt:
+                self.prompts.append(prompt)
+                raise ResearchOutputTruncated()
+            return await super().complete(prompt, max_output_tokens=max_output_tokens)
+
+    excerpt = ResearchObservation(
+        status=ToolObservationStatus.OK,
+        summary="Saved excerpt.",
+        requested_url=ORIGINAL,
+        evidence_id="saved-cccccccccccccccc",
+        retrieval_outcome="retrieved",
+        extraction_completeness="truncated",
+        fresh=False,
+        passages=[
+            ResearchPassage(passage_id="saved-cccccccccccccccc:p1", text="Saved fact.")
+        ],
+    )
+    record = ResearchRecord(
+        session_id="s1",
+        request_id="r1",
+        question="Give me the entire price list.",
+        digest_id=1,
+        display_rank=1,
+        evidence=[excerpt],
+        stop_reason="model_stop",
+        continuation_available=False,
+        answer=ResearchAnswer(summary="Old answer.", findings=[]),
+    )
+    model = _CutoffFollowupModel([])
+
+    turn = asyncio.run(
+        build_evidence_answer(model_supplier=lambda: model)(
+            record=record, question="Give me the entire price list."
+        )
+    )
+
+    assert turn.saved_reply is not None
+    assert turn.saved_reply.stop_reason == "final_output_limit"
+    assert turn.saved_reply.answer is not None
+    assert turn.saved_reply.answer.summary == "Old answer."
+    assert "Saved answer: Old answer." in turn.text
+    assert "The follow-up answer was too long for one complete reply." in turn.text
+    assert "smaller part using the saved evidence" in turn.text
+    assert "The question could not be concluded within the run limits." in " ".join(
+        turn.saved_reply.limitations
+    )
+    assert record.answer is not None and record.answer.summary == "Old answer."
+    assert record.stop_reason == "model_stop"
+    assert record.limitations == []
+    assert model.closed is True
 
 
 def test_saved_answer_without_a_model_falls_back_to_the_saved_answer() -> None:

@@ -26,6 +26,11 @@ const PROFILES = {
 
 const CREDENTIALS = {
   secret_key_configured: true,
+  llm_config: {
+    state: 'active',
+    model: { value: 'env-model', source: 'environment' },
+    base_url: { value: 'OpenAI SDK default endpoint', source: 'default' },
+  },
   credentials: [
     { name: 'llm', status: 'env', last4: 'a1b2', version: 'v1' },
     { name: 'GITHUB_TOKEN', status: 'ui', last4: '9f3c', version: 'v1' },
@@ -298,6 +303,53 @@ describe('createSettingsController keys', () => {
     expect(controller.keysDraft.llmUrl).toBe('')
     expect(controller.keysDraft.llmModel).toBe('')
     expect(controller.keysMessage.llm).toBe('Saved in app.')
+  })
+
+  it('refreshes the resolved LLM summary after load, save and clear', async () => {
+    const savedPayload = {
+      ...CREDENTIALS,
+      llm_config: {
+        state: 'active',
+        model: { value: 'saved-model', source: 'saved' },
+        base_url: { value: 'https://saved.example/v1', source: 'saved' },
+      },
+    }
+    let current = CREDENTIALS
+    const controller = createSettingsController(
+      deps({
+        listCredentials: async () => current,
+        saveLlm: async () => {
+          current = savedPayload
+          return savedPayload
+        },
+        deleteLlm: async () => {
+          current = CREDENTIALS
+        },
+      }),
+    )
+    await controller.load()
+    expect(controller.credentials.llmConfig.model).toEqual({
+      value: 'env-model',
+      source: 'environment',
+    })
+    expect(controller.credentials.llmConfig.baseUrl).toEqual({
+      value: 'OpenAI SDK default endpoint',
+      source: 'default',
+    })
+
+    controller.keysDraft.llmKey = 'sk-new'
+    await controller.saveLlm()
+    expect(controller.credentials.llmConfig).toEqual({
+      state: 'active',
+      model: { value: 'saved-model', source: 'saved' },
+      baseUrl: { value: 'https://saved.example/v1', source: 'saved' },
+    })
+
+    await controller.clearLlmOverride()
+    expect(controller.credentials.llmConfig.model).toEqual({
+      value: 'env-model',
+      source: 'environment',
+    })
   })
 
   it('clears the saved LLM key and reloads the statuses', async () => {

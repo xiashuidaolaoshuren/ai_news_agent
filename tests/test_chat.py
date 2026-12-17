@@ -618,6 +618,78 @@ def test_stream_events_repeat_replaces_only_the_source_list(
     assert started.request == expected
 
 
+def test_repeat_and_source_replacement_preserve_explicit_topic_filters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.services import chat as chat_module
+    from ai_news_agent.services.conversation import request_metadata, request_payload
+
+    db_path = tmp_path / "stream-repeat-topic-filters.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    session_store = SessionStore(db_path)
+    session_service = SessionService(session_store)
+    created = session_service.create_session()
+    _run_id, user_message_id, _ = _seed_repeatable_digest_request(
+        store,
+        session_store,
+        session_service,
+        session_id=created.id,
+        topics=["agents"],
+        request_id="req-original",
+    )
+    stored_request = DigestRequest(
+        topics=["agents", "RAG"],
+        topics_are_filters=True,
+        timeframe="today",
+        connector_names=["huggingface", "openrouter"],
+        source_item_counts={"huggingface": 2, "openrouter": 2},
+        output_language="en",
+    )
+    session_service.set_request_interpretation(
+        created.id,
+        "req-original",
+        {
+            "intent": "digest",
+            "request": request_payload(stored_request),
+            "public": request_metadata(stored_request),
+        },
+    )
+
+    def fail_interpret(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("repeat must not re-interpret the message")
+
+    monkeypatch.setattr(chat_module, "interpret_message", fail_interpret)
+    seen: list[DigestRequest] = []
+    svc = ChatService(
+        store=store,
+        workflow_runner=_repeat_streaming_runner(store, db_path, seen),
+        streaming_workflow_runner=_repeat_streaming_runner(store, db_path, seen),
+        session_service=session_service,
+    )
+
+    for request_id, replace_source in (("repeat-both", None), ("repeat-openrouter", "openrouter")):
+        asyncio.run(
+            _collect_stream_events(
+                svc,
+                "Repeat it",
+                session_id=created.id,
+                request_id=request_id,
+                repeat_of_user_message_id=user_message_id,
+                replace_source=replace_source,
+                chunk_size=1000,
+                chunk_delay_s=0,
+            )
+        )
+
+    assert [req.connector_names for req in seen] == [
+        ["huggingface", "openrouter"],
+        ["openrouter"],
+    ]
+    assert all(req.topics == ["agents", "RAG"] for req in seen)
+    assert all(req.topics_are_filters is True for req in seen)
+
+
 def test_explicit_text_research_binds_latest_rank_without_confirmation(tmp_path: Path) -> None:
     db_path = tmp_path / "research-text.db"
     store = DigestStore(db_path)
@@ -1075,6 +1147,95 @@ def test_research_target_handoff_uses_older_digest_and_replays(tmp_path: Path, m
     assert next(e for e in first if isinstance(e, StartedEvent)).intent == "research"
     assert "Bound research" in "".join(e.text for e in second if isinstance(e, DeltaEvent))
     assert store.get_followup_context_for_session(session.id).run_id == newest
+
+
+def test_research_live_and_legacy_replay_hide_saved_ids(tmp_path: Path) -> None:
+    from ai_news_agent.repositories.digest_store import ResearchRecord
+    from ai_news_agent.services.research import ResearchTurn
+
+    saved_id = "saved-98516753014dac23"
+    db_path = tmp_path / "research-display.db"
+    store = DigestStore(db_path)
+    store.init_schema()
+    sessions = SessionStore(db_path)
+    service = SessionService(sessions)
+    session = service.create_session()
+    _run_id, digest_id = _save_session_digest_ids(
+        store,
+        sessions,
+        session_id=session.id,
+        topics=["agents"],
+        request_id="digest",
+        ensure_session=False,
+    )
+
+    async def handoff(**kwargs):
+        return ResearchTurn(
+            text=f"According to {saved_id}:p1, it runs locally.",
+            record=ResearchRecord(
+                session_id=kwargs["session_id"],
+                request_id=kwargs["request_id"],
+                question=kwargs["question"],
+                digest_id=kwargs["target"]["digest_id"],
+                display_rank=kwargs["target"]["display_rank"],
+                subject=kwargs["subject"],
+                stop_reason="model_stop",
+                continuation_available=False,
+            ),
+        )
+
+    async def unused_runner(_):
+        raise AssertionError("digest runner must not run")
+
+    svc = ChatService(
+        store=store,
+        workflow_runner=unused_runner,
+        session_service=service,
+        research_handoff=handoff,
+    )
+    kwargs = dict(
+        session_id=session.id,
+        request_id="research-live-id",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+        chunk_size=1000,
+        chunk_delay_s=0,
+    )
+    events = asyncio.run(_collect_stream_events(svc, "Research this", **kwargs))
+    live = "".join(e.text for e in events if isinstance(e, DeltaEvent))
+    assert saved_id not in live
+    assert "saved digest excerpt" in live
+
+    legacy = service.begin_request(
+        session.id,
+        content="Research this legacy answer",
+        request_id="research-legacy-id",
+        research_target={"digest_id": digest_id, "display_rank": 1},
+    )
+    service.set_request_interpretation(
+        session.id,
+        legacy.id,
+        {"intent": "research", "research": {"question": "Research this legacy answer"}},
+    )
+    service.complete_request(
+        session.id,
+        legacy.id,
+        status="succeeded",
+        content=f"Old reply mentions {saved_id}:p1 directly.",
+    )
+    replay = asyncio.run(
+        _collect_stream_events(
+            svc,
+            "Research this legacy answer",
+            session_id=session.id,
+            request_id="research-legacy-id",
+            research_target={"digest_id": digest_id, "display_rank": 1},
+            chunk_size=1000,
+            chunk_delay_s=0,
+        )
+    )
+    replayed = "".join(e.text for e in replay if isinstance(e, DeltaEvent))
+    assert saved_id not in replayed
+    assert "saved digest excerpt" in replayed
 
 
 def test_research_turn_commits_record_then_exposes_reference_and_replays(
@@ -2214,6 +2375,48 @@ def test_targeted_ask_unexpected_value_error_leaves_request_active(
     record = session_service.get_request(created.id, "req-ask-bad-send")
     assert record is not None
     assert record.status == "active"
+
+
+def test_llm_config_holder_rebuilds_when_env_model_or_endpoint_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.credentials import CredentialsProvider
+    from ai_news_agent.services import composition
+    from ai_news_agent.services.composition import _LlmConfigHolder
+
+    db_path = tmp_path / "holder-env-cache.db"
+    DigestStore(db_path).init_schema()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-env")
+    monkeypatch.setenv("OPENAI_MODEL", "model-a")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    built: list[tuple[str, str | None, str | None]] = []
+
+    def fake_chat(*, api_key, base_url, model, guard=None):
+        built.append(("chat", model, base_url))
+        return object()
+
+    def fake_tool(*, api_key, base_url, model, guard=None):
+        built.append(("tool", model, base_url))
+        return object()
+
+    monkeypatch.setattr(composition, "build_chat_model", fake_chat)
+    monkeypatch.setattr(composition, "build_tool_chat_model", fake_tool)
+    holder = _LlmConfigHolder(CredentialsProvider(db_path))
+
+    first, _ = holder.get()
+    again, _ = holder.get()
+    assert again is first
+    assert built == [("chat", "model-a", None), ("tool", "model-a", None)]
+
+    monkeypatch.setenv("OPENAI_MODEL", "model-b")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://b.example/v1")
+    updated, _ = holder.get()
+
+    assert updated is not first
+    assert built[-2:] == [
+        ("chat", "model-b", "https://b.example/v1"),
+        ("tool", "model-b", "https://b.example/v1"),
+    ]
 
 
 def test_general_answer_delegates_through_lazy_proxy(

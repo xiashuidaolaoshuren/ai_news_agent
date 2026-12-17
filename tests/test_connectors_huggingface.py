@@ -133,6 +133,168 @@ def test_collect_global_trending_maps_models_to_news_items() -> None:
     asyncio.run(main())
 
 
+class _TopicHfApi(FakeHfApi):
+    def __init__(self, *, search_models: list[Any], trending_models: list[Any]) -> None:
+        super().__init__()
+        self.search_models = search_models
+        self.trending_models = trending_models
+
+    def list_models(self, **kwargs: Any) -> list[Any]:
+        self.list_models_calls.append(dict(kwargs))
+        if kwargs.get("search"):
+            return list(self.search_models)
+        return list(self.trending_models)
+
+
+def _catalog_model(
+    model_id: str,
+    score: int,
+    *,
+    tags: list[str] | None = None,
+    summary: str | None = None,
+) -> Any:
+    return SimpleNamespace(
+        id=model_id,
+        author=model_id.split("/", 1)[0],
+        downloads=100,
+        downloads_all_time=500,
+        likes=10,
+        last_modified=datetime(2026, 5, 10, 8, 0, tzinfo=UTC),
+        pipeline_tag="text-generation",
+        library_name="transformers",
+        gated=False,
+        tags=tags or [],
+        trending_score=score,
+        card_data=SimpleNamespace(summary=summary) if summary else None,
+    )
+
+
+def test_agent_topic_filters_hf_before_grouping_and_caps_display_count() -> None:
+    agentic = _catalog_model("lab/agentic-coder", 100, tags=["agents"])
+    svg_noise = _catalog_model(
+        "lab/prettifier", 99, tags=["svg"], summary="Draws decorative vector art"
+    )
+    tag_only = _catalog_model("lab/tag-only-builder", 80, tags=["agent"])
+    medical = _catalog_model(
+        "med/clinical-model", 90, tags=["medical"], summary="Clinical diagnosis summaries"
+    )
+    matching_sibling = _catalog_model("org/AgentKit-7B", 60, tags=["agentic"])
+    hotter_unrelated_sibling = _catalog_model("org/AgentKit-7B-GGUF", 95, tags=["quantized"])
+    api = _TopicHfApi(
+        search_models=[agentic, svg_noise],
+        trending_models=[
+            medical,
+            hotter_unrelated_sibling,
+            agentic,
+            tag_only,
+            matching_sibling,
+        ],
+    )
+
+    async def main() -> None:
+        connector = HuggingFaceConnector(api=api)
+        result = await connector.collect(
+            ConnectorRequest(
+                topics=["agents"],
+                topics_are_filters=True,
+                max_items=5,
+                huggingface_discovery_mode="filtered",
+                huggingface_search="agent",
+            )
+        )
+        assert [item.source_id for item in result.items] == [
+            "lab/agentic-coder",
+            "lab/tag-only-builder",
+            "org/AgentKit-7B",
+        ]
+        assert all(item.topic_matches for item in result.items)
+        assert [call.get("search") for call in api.list_models_calls] == ["agent", None]
+        assert all(call["limit"] == 20 and call["sort"] == "trending_score" for call in api.list_models_calls)
+        assert api.list_models_calls[1] == {
+            "sort": "trending_score",
+            "limit": 20,
+            "cardData": True,
+        }
+
+    asyncio.run(main())
+
+
+def test_multi_topic_hf_filter_uses_one_trending_pool_for_every_topic() -> None:
+    agent = _catalog_model("lab/agentic-coder", 90, tags=["agents"])
+    rag = _catalog_model("lab/rag-retriever", 80, summary="Retrieval augmented generation")
+    medical = _catalog_model("med/clinical-model", 99, summary="Diagnosis summaries")
+    api = _TopicHfApi(
+        search_models=[],
+        trending_models=[medical, agent, rag],
+    )
+
+    async def main() -> None:
+        result = await HuggingFaceConnector(api=api).collect(
+            ConnectorRequest(
+                topics=["agents", "RAG"],
+                topics_are_filters=True,
+                huggingface_discovery_mode="filtered",
+            )
+        )
+        assert [item.source_id for item in result.items] == [
+            "lab/agentic-coder",
+            "lab/rag-retriever",
+        ]
+        assert api.list_models_calls == [
+            {"sort": "trending_score", "limit": 40, "cardData": True}
+        ]
+
+        empty = await HuggingFaceConnector(api=api).collect(
+            ConnectorRequest(
+                topics=["quantum"],
+                topics_are_filters=True,
+                huggingface_discovery_mode="filtered",
+            )
+        )
+        assert empty.items == []
+
+    asyncio.run(main())
+
+
+def test_single_topic_without_explicit_search_derives_search_and_trending_candidates() -> None:
+    agent = _catalog_model("lab/agentic-coder", 90, tags=["agents"])
+    tag_only = _catalog_model("lab/tag-only-builder", 80, tags=["agent"])
+    medical = _catalog_model("med/clinical-model", 99, summary="Diagnosis summaries")
+    api = _TopicHfApi(search_models=[agent], trending_models=[medical, tag_only])
+
+    async def main() -> None:
+        result = await HuggingFaceConnector(api=api).collect(
+            ConnectorRequest(topics=["agents"], topics_are_filters=True)
+        )
+        assert [item.source_id for item in result.items] == [
+            "lab/agentic-coder",
+            "lab/tag-only-builder",
+        ]
+        assert [call.get("search") for call in api.list_models_calls] == ["agent", None]
+
+    asyncio.run(main())
+
+
+def test_filtered_topic_keeps_failure_warning_from_one_candidate_call() -> None:
+    tag_only = _catalog_model("lab/tag-only-builder", 80, tags=["agent"])
+
+    class _SearchFailsApi(FakeHfApi):
+        def list_models(self, **kwargs: Any) -> list[Any]:
+            self.list_models_calls.append(dict(kwargs))
+            if kwargs.get("search"):
+                raise RuntimeError("search unavailable")
+            return [tag_only]
+
+    async def main() -> None:
+        result = await HuggingFaceConnector(api=_SearchFailsApi()).collect(
+            ConnectorRequest(topics=["agents"], topics_are_filters=True)
+        )
+        assert [item.source_id for item in result.items] == ["lab/tag-only-builder"]
+        assert [warning.code for warning in result.warnings] == ["request_failed"]
+
+    asyncio.run(main())
+
+
 def test_collect_filtered_search_passes_search_and_records_discovery_mode() -> None:
     raw = _load_fixture("huggingface_models_sample.json")
     models = [_model_info_from_dict(row) for row in raw[:1]]

@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from ai_news_agent.connectors.base import ConnectorRequest, ConnectorResult
-from ai_news_agent.connectors.topic_match import text_matches_topic
+from ai_news_agent.connectors.topic_match import catalog_text_matches_topic
 from ai_news_agent.models import ConfidenceLevel, ConnectorWarning, NewsItem, SourceKind
 from ai_news_agent.ranking import _timeframe_bounds_at, within_timeframe
 
@@ -191,7 +191,7 @@ def _matches_topics(model: dict[str, Any], topics: list[str]) -> bool:
             str(model.get("description") or ""),
         ]
     )
-    return any(text_matches_topic(haystack, topic) for topic in topics if topic.strip())
+    return any(catalog_text_matches_topic(haystack, topic) for topic in topics if topic.strip())
 
 
 class OpenRouterConnector:

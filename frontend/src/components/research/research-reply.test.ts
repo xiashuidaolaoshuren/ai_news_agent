@@ -457,9 +457,38 @@ describe('ResearchReply citations', () => {
     await wrapper.get('[data-od-id="citation-doc0-1"]').trigger('click')
 
     const quote = wrapper.get('[data-od-id="citation-passage"] blockquote')
-    expect(quote.text()).toBe('<img src=x onerror="alert(1)"> `4-bit`')
+    expect(quote.text()).toBe('<img src=x onerror="alert(1)"> 4-bit')
     expect(quote.find('img').exists()).toBe(false)
-    expect(quote.find('code').exists()).toBe(false)
+    expect(quote.get('code').text()).toBe('4-bit')
+  })
+
+  it('shows a passage with bold and paragraph breaks, not raw markers', async () => {
+    const { wrapper } = mountHarness(
+      reply({
+        sources: [
+          source({
+            passages: [{ passage_id: 'e1:p1', text: '阿里 **ATH** 团队\n\n`HappyWan` 主打 **30 秒**' }],
+          }),
+        ],
+        documented: [
+          {
+            claim: 'ATH ships it.',
+            assumptions: [],
+            citations: [{ source_number: 1, passage_id: 'e1:p1' }],
+          },
+        ],
+      }),
+    )
+
+    await wrapper.get('[data-od-id="citation-doc0-1"]').trigger('click')
+
+    const quote = wrapper.get('[data-od-id="citation-passage"] blockquote')
+    const paragraphs = quote.findAll('p')
+    expect(paragraphs.map((p) => p.text())).toEqual(['阿里 ATH 团队', 'HappyWan 主打 30 秒'])
+    expect(quote.get('strong').text()).toBe('ATH')
+    expect(quote.findAll('strong').map((s) => s.text())).toEqual(['ATH', '30 秒'])
+    expect(quote.text()).not.toContain('**')
+    expect(quote.text()).not.toContain('`')
   })
 
   it('pressing the same citation again closes it', async () => {

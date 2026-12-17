@@ -7,6 +7,11 @@ import type { KeysVm, SourceProfileVm } from '@/vm/settings'
 const KEYS: KeysVm = {
   readOnly: false,
   llmUnreadable: false,
+  llmConfig: {
+    state: 'active',
+    model: { value: 'env-model', source: 'environment' },
+    baseUrl: { value: 'https://env.example/v1', source: 'environment' },
+  },
   draft: {
     llmKey: '',
     llmUrl: '',

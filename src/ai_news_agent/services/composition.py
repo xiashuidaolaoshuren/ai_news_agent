@@ -71,21 +71,25 @@ class _LlmConfigHolder:
         self._credentials = credentials
         self._guard = guard
         self._version: str | None = None
+        self._cache_key: tuple[Any, ...] | None = None
         self._chat_model: Any = None
         self._tool_model: Any = None
 
     def get(self) -> tuple[Any | None, Any | None]:
         llm = self._credentials.resolve_llm()
         version = llm.version
+        cache_key = (llm.status, llm.api_key, llm.base_url, llm.model)
         configured = llm.status in ("ui", "env") and bool(llm.api_key)
         if not configured:
-            if self._version != version:
+            if self._cache_key != cache_key:
+                self._cache_key = cache_key
                 self._version = version
                 self._chat_model = None
                 self._tool_model = None
             return None, None
 
-        if self._version != version or self._chat_model is None:
+        if self._cache_key != cache_key or self._chat_model is None:
+            self._cache_key = cache_key
             self._version = version
             self._chat_model = build_chat_model(
                 api_key=llm.api_key,

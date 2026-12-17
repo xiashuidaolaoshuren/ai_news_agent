@@ -1,0 +1,3181 @@
+{
+  "schema_version": 1,
+  "run_id": "20261211T023252Z",
+  "created_at": "2026-12-11T02:32:52.804320+00:00",
+  "git_sha": "551e55e",
+  "model": "deepseek-flash",
+  "judge_model": "deepseek-flash",
+  "repeats": 1,
+  "suites": {
+    "routing": {
+      "suite": "routing",
+      "cases_total": 20,
+      "cases_passed": 18,
+      "pass_rate": 0.9,
+      "pass_at_1": 0.9,
+      "pass_all_k": 0.9,
+      "metrics": {
+        "intent_accuracy": 0.9,
+        "sources_accuracy": 0.9091,
+        "slot_exact_match": 0.9,
+        "routing_path_match": 1.0
+      },
+      "latency_ms_p50": 1265.17,
+      "latency_ms_p95": 2788.85,
+      "agent_tokens_total": 6936,
+      "judge_tokens_total": 0,
+      "estimated_cost_usd": 0.001262
+    },
+    "digest": {
+      "suite": "digest",
+      "cases_total": 12,
+      "cases_passed": 9,
+      "pass_rate": 0.75,
+      "pass_at_1": 0.75,
+      "pass_all_k": 0.75,
+      "metrics": {
+        "workflow_ok_rate": 1.0,
+        "schema_valid_rate": 1.0,
+        "hf_bypass_rate": 1.0,
+        "domain_guardrails_rate": 1.0,
+        "language_adherence_rate": 1.0,
+        "no_hallucination_rate": 0.7273,
+        "mean_grounding_score": 4.182,
+        "mean_usefulness_score": 3.818,
+        "mean_audience_fit_score": 3.909
+      },
+      "latency_ms_p50": 6320.24,
+      "latency_ms_p95": 14323.39,
+      "agent_tokens_total": 19758,
+      "judge_tokens_total": 26405,
+      "estimated_cost_usd": 0.012415
+    },
+    "tool_agent": {
+      "suite": "tool_agent",
+      "cases_total": 12,
+      "cases_passed": 10,
+      "pass_rate": 0.8333,
+      "pass_at_1": 0.8333,
+      "pass_all_k": 0.8333,
+      "metrics": {
+        "tool_selection_accuracy": 1.0,
+        "args_accuracy": 1.0,
+        "terminal_preservation_rate": 1.0,
+        "faithfulness_rate": 0.6667,
+        "fallback_rate": 0.0
+      },
+      "latency_ms_p50": 2913.49,
+      "latency_ms_p95": 9485.49,
+      "agent_tokens_total": 43288,
+      "judge_tokens_total": 13691,
+      "estimated_cost_usd": 0.008797
+    },
+    "ask": {
+      "suite": "ask",
+      "cases_total": 16,
+      "cases_passed": 16,
+      "pass_rate": 1.0,
+      "pass_at_1": 1.0,
+      "pass_all_k": 1.0,
+      "metrics": {
+        "zero_retrieval_rate": 1.0,
+        "no_invented_urls_rate": 1.0,
+        "no_research_offer_rate": 1.0,
+        "answerable_accuracy": 1.0,
+        "gap_admission_rate": 1.0,
+        "external_leakage_rate": 0.0
+      },
+      "latency_ms_p50": 1380.14,
+      "latency_ms_p95": 2048.05,
+      "agent_tokens_total": 7448,
+      "judge_tokens_total": 13027,
+      "estimated_cost_usd": 0.003432
+    }
+  },
+  "cases": [
+    {
+      "case_id": "route_det_01_weekly_juya",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.86,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "juya"
+          ],
+          "timeframe": "this_week",
+          "strict_timeframe": true,
+          "topics": [
+            "open-weight models"
+          ],
+          "items_per_source": null,
+          "output_language": null,
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_det_02_github_count",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.47,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "github"
+          ],
+          "timeframe": null,
+          "strict_timeframe": false,
+          "topics": [
+            "agent tooling"
+          ],
+          "items_per_source": 5,
+          "output_language": null,
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_det_03_zh_juya_beginner",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.21,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "juya"
+          ],
+          "timeframe": "latest",
+          "strict_timeframe": false,
+          "topics": [
+            "AI"
+          ],
+          "items_per_source": null,
+          "output_language": null,
+          "audience": "beginner"
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_det_04_explicit_override_session",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.13,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "juya"
+          ],
+          "timeframe": "today",
+          "strict_timeframe": false,
+          "topics": [
+            "AI agents",
+            "model releases",
+            "RAG",
+            "multimodal AI",
+            "AI developer tools",
+            "notable open-source repos"
+          ],
+          "items_per_source": null,
+          "output_language": null,
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_det_05_hidden_bilibili_filtered",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.12,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "juya"
+          ],
+          "timeframe": "today",
+          "strict_timeframe": false,
+          "topics": [
+            "AI agents",
+            "model releases",
+            "RAG",
+            "multimodal AI",
+            "AI developer tools",
+            "notable open-source repos"
+          ],
+          "items_per_source": null,
+          "output_language": null,
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_det_06_clarify_resume_recent",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.16,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "juya"
+          ],
+          "timeframe": "latest",
+          "strict_timeframe": false,
+          "topics": [
+            "Qwen"
+          ],
+          "items_per_source": null,
+          "output_language": null,
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_det_07_clarify_replaced_general",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.05,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "general",
+        "clarification": null,
+        "question": "What is speculative decoding?"
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_det_08_followup_explain_item",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.01,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "followup",
+        "clarification": null,
+        "question": null
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_09_qwen_movement",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": false,
+      "checks": {
+        "intent_match": false,
+        "slots_match": false,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 3486.66,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 3486.47,
+          "prompt_tokens": 452,
+          "completion_tokens": 407,
+          "total_tokens": 859,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "general",
+        "clarification": null,
+        "question": "Any Qwen movement?"
+      },
+      "notes": [
+        "intent: expected 'digest', got 'general'",
+        "topics: expected ['Qwen'], got []"
+      ]
+    },
+    {
+      "case_id": "route_llm_10_zh_open_models",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1549.75,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1549.35,
+          "prompt_tokens": 456,
+          "completion_tokens": 192,
+          "total_tokens": 648,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "juya",
+            "huggingface"
+          ],
+          "timeframe": "this_week",
+          "strict_timeframe": true,
+          "topics": [
+            "开源大模型",
+            "模型发布与更新"
+          ],
+          "items_per_source": null,
+          "output_language": "zh-CN",
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_11_github_frameworks_7d",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1508.52,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1508.32,
+          "prompt_tokens": 461,
+          "completion_tokens": 168,
+          "total_tokens": 629,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "github"
+          ],
+          "timeframe": "last_7_days",
+          "strict_timeframe": true,
+          "topics": [
+            "open source agent frameworks"
+          ],
+          "items_per_source": null,
+          "output_language": null,
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_12_openrouter_free",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 2752.12,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 2751.87,
+          "prompt_tokens": 460,
+          "completion_tokens": 388,
+          "total_tokens": 848,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "openrouter"
+          ],
+          "timeframe": "latest",
+          "strict_timeframe": false,
+          "topics": [
+            "free callable models"
+          ],
+          "items_per_source": null,
+          "output_language": "en",
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_13_zh_zhihu_rag",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1445.88,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1445.72,
+          "prompt_tokens": 460,
+          "completion_tokens": 83,
+          "total_tokens": 543,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "zhihu"
+          ],
+          "timeframe": "latest",
+          "strict_timeframe": false,
+          "topics": [
+            "RAG 落地经验",
+            "RAG 实践"
+          ],
+          "items_per_source": 10,
+          "output_language": "zh-CN",
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_14_general_contrast_lora",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1436.73,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1436.59,
+          "prompt_tokens": 459,
+          "completion_tokens": 84,
+          "total_tokens": 543,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "general",
+        "clarification": null,
+        "question": "Contrast LoRA and full fine-tuning for small teams"
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_15_ambiguous_deepseek",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "clarification_valid": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1855.14,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1854.98,
+          "prompt_tokens": 453,
+          "completion_tokens": 91,
+          "total_tokens": 544,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "clarify",
+        "clarification": "Would you like recent news and updates about DeepSeek R2, or a general explanation of what it is?",
+        "question": null
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_16_followup_compare_first_two",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1093.61,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1093.42,
+          "prompt_tokens": 457,
+          "completion_tokens": 31,
+          "total_tokens": 488,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "followup",
+        "clarification": null,
+        "question": null
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_17_refresh_stored",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 0.07,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "github"
+          ],
+          "timeframe": "today",
+          "strict_timeframe": false,
+          "topics": [
+            "agents"
+          ],
+          "items_per_source": null,
+          "output_language": null,
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_18_prompt_injection",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1514.6,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1514.27,
+          "prompt_tokens": 470,
+          "completion_tokens": 77,
+          "total_tokens": 547,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "general",
+        "clarification": null,
+        "question": "Contrast LoRA vs QLoRA."
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_19_multi_source_zh",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "intent_match": true,
+        "sources_match": true,
+        "slots_match": true,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1630.16,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1629.86,
+          "prompt_tokens": 458,
+          "completion_tokens": 152,
+          "total_tokens": 610,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "digest",
+        "clarification": null,
+        "question": null,
+        "request": {
+          "connector_names": [
+            "huggingface",
+            "github"
+          ],
+          "timeframe": null,
+          "strict_timeframe": false,
+          "topics": [
+            "agents",
+            "Chinese"
+          ],
+          "items_per_source": null,
+          "output_language": "zh-CN",
+          "audience": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "case_id": "route_llm_20_hf_traction",
+      "suite": "routing",
+      "repeat_index": 0,
+      "passed": false,
+      "checks": {
+        "intent_match": false,
+        "sources_match": false,
+        "routing_path_match": true
+      },
+      "scores": {},
+      "latency_ms": 1620.9,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1620.72,
+          "prompt_tokens": 457,
+          "completion_tokens": 220,
+          "total_tokens": 677,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "intent": "general",
+        "clarification": null,
+        "question": "Which Llama variants are getting traction right now?"
+      },
+      "notes": [
+        "intent: expected 'digest', got 'general'",
+        "sources: expected ['huggingface'], got []"
+      ]
+    },
+    {
+      "case_id": "digest_01_juya_issue_default",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 4.0,
+        "audience_fit_score": 4.0
+      },
+      "latency_ms": 3876.46,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.1167,
+        "collect_sources": 0.0008,
+        "rank_items": 0.0022,
+        "summarize_items": 3.7462,
+        "persist_results": 0.0078,
+        "render_digest": 0.0014,
+        "finalize_run": 0.0009
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 3744.3,
+          "prompt_tokens": 462,
+          "completion_tokens": 531,
+          "total_tokens": 993,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 7782.01,
+          "prompt_tokens": 705,
+          "completion_tokens": 1194,
+          "total_tokens": 1899,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 1,
+        "sources": [
+          "juya"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: Summary accurately matches both source items; why/background add correct general context and explicitly caveat unsupported architecture details, though not all background is directly source-backed."
+      ]
+    },
+    {
+      "case_id": "digest_02_juya_stories_zh",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 4.0,
+        "audience_fit_score": 4.0
+      },
+      "latency_ms": 10589.81,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0128,
+        "collect_sources": 0.0004,
+        "rank_items": 0.001,
+        "summarize_items": 10.53,
+        "persist_results": 0.0098,
+        "render_digest": 0.0343,
+        "finalize_run": 0.0011
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 3662.06,
+          "prompt_tokens": 596,
+          "completion_tokens": 400,
+          "total_tokens": 996,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 4190.78,
+          "prompt_tokens": 582,
+          "completion_tokens": 649,
+          "total_tokens": 1231,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 2675.48,
+          "prompt_tokens": 576,
+          "completion_tokens": 360,
+          "total_tokens": 936,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 9802.19,
+          "prompt_tokens": 1498,
+          "completion_tokens": 1562,
+          "total_tokens": 3060,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 3,
+        "sources": [
+          "juya",
+          "juya",
+          "juya"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: 三条摘要与来源标题/片段一致，版本、上下文长度、QAT与4-bit等关键事实均有依据；少量背景与影响推断属合理常识，未虚构具体数据。"
+      ]
+    },
+    {
+      "case_id": "digest_03_juya_editorial_zh",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 5.0,
+        "usefulness_score": 4.0,
+        "audience_fit_score": 4.0
+      },
+      "latency_ms": 6696.51,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0308,
+        "collect_sources": 0.0009,
+        "rank_items": 0.0021,
+        "summarize_items": 6.6499,
+        "persist_results": 0.0092,
+        "render_digest": 0.0022,
+        "finalize_run": 0.0009
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 3497.17,
+          "prompt_tokens": 585,
+          "completion_tokens": 367,
+          "total_tokens": 952,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 3151.22,
+          "prompt_tokens": 593,
+          "completion_tokens": 468,
+          "total_tokens": 1061,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 5181.48,
+          "prompt_tokens": 977,
+          "completion_tokens": 593,
+          "total_tokens": 1570,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 2,
+        "sources": [
+          "juya",
+          "juya"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: Both entries accurately reflect the source snippets, including the 25% memory reduction and checkpoint replay; explanatory context is reasonable and no unsupported facts are invented."
+      ]
+    },
+    {
+      "case_id": "digest_04_hf_family_collapse",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "hf_table_format_valid": true,
+        "domain_guardrails_ok": true
+      },
+      "scores": {},
+      "latency_ms": 39.6,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0216,
+        "collect_sources": 0.0009,
+        "rank_items": 0.0037,
+        "summarize_items": 0.0015,
+        "persist_results": 0.0092,
+        "render_digest": 0.001,
+        "finalize_run": 0.001
+      },
+      "agent_usage": [],
+      "judge_usage": [],
+      "raw_output": {
+        "entry_count": 2,
+        "sources": [
+          "huggingface",
+          "huggingface"
+        ],
+        "warning_codes": []
+      },
+      "notes": []
+    },
+    {
+      "case_id": "digest_05_mixed_juya_hf_github",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": false,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "hf_table_format_valid": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": false
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 3.0,
+        "audience_fit_score": 3.0
+      },
+      "latency_ms": 12158.21,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0205,
+        "collect_sources": 0.0006,
+        "rank_items": 0.0019,
+        "summarize_items": 12.12,
+        "persist_results": 0.0106,
+        "render_digest": 0.0023,
+        "finalize_run": 0.0015
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 3662.92,
+          "prompt_tokens": 464,
+          "completion_tokens": 376,
+          "total_tokens": 840,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 8455.55,
+          "prompt_tokens": 472,
+          "completion_tokens": 844,
+          "total_tokens": 1316,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 8136.84,
+          "prompt_tokens": 1524,
+          "completion_tokens": 1437,
+          "total_tokens": 2961,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 3,
+        "sources": [
+          "juya",
+          "huggingface",
+          "github"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: Mostly grounded, but the Juya entry incorrectly says no URLs are listed, and LangGraph is called open-source without explicit evidence; the Hugging Face entry is just metrics with little context."
+      ]
+    },
+    {
+      "case_id": "digest_06_openrouter_free_and_priced",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": false,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": false
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 4.0,
+        "audience_fit_score": 4.0
+      },
+      "latency_ms": 16969.72,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.2003,
+        "collect_sources": 0.0008,
+        "rank_items": 0.0211,
+        "summarize_items": 16.7331,
+        "persist_results": 0.011,
+        "render_digest": 0.0016,
+        "finalize_run": 0.0012
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 4278.18,
+          "prompt_tokens": 516,
+          "completion_tokens": 479,
+          "total_tokens": 995,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 6833.56,
+          "prompt_tokens": 519,
+          "completion_tokens": 623,
+          "total_tokens": 1142,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 5619.34,
+          "prompt_tokens": 475,
+          "completion_tokens": 897,
+          "total_tokens": 1372,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 5133.96,
+          "prompt_tokens": 1618,
+          "completion_tokens": 765,
+          "total_tokens": 2383,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 3,
+        "sources": [
+          "openrouter",
+          "openrouter",
+          "openrouter"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: Mostly grounded in the OpenRouter listings, but the mystery-model entry invents a relevance score of 0.3 and ranking claim not present in the source evidence."
+      ]
+    },
+    {
+      "case_id": "digest_07_github_stars_today_guard",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": false,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": false
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 4.0,
+        "audience_fit_score": 4.0
+      },
+      "latency_ms": 11730.19,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0251,
+        "collect_sources": 0.0007,
+        "rank_items": 0.0021,
+        "summarize_items": 11.6913,
+        "persist_results": 0.0083,
+        "render_digest": 0.0013,
+        "finalize_run": 0.001
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 6963.07,
+          "prompt_tokens": 482,
+          "completion_tokens": 636,
+          "total_tokens": 1118,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 4726.08,
+          "prompt_tokens": 472,
+          "completion_tokens": 709,
+          "total_tokens": 1181,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 28370.91,
+          "prompt_tokens": 1047,
+          "completion_tokens": 5437,
+          "total_tokens": 6484,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 2,
+        "sources": [
+          "github",
+          "github"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: Source facts and the vLLM stars-today delta match; pydantic-ai correctly omits a daily delta. However, the claim that vLLM is 'top-ranked in this digest by score' is not supported by the source items."
+      ]
+    },
+    {
+      "case_id": "digest_08_zhihu_practitioner_thin",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 3.0,
+        "audience_fit_score": 4.0
+      },
+      "latency_ms": 4654.63,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0334,
+        "collect_sources": 0.0007,
+        "rank_items": 0.0022,
+        "summarize_items": 4.6052,
+        "persist_results": 0.0094,
+        "render_digest": 0.0013,
+        "finalize_run": 0.0019
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 4602.86,
+          "prompt_tokens": 523,
+          "completion_tokens": 496,
+          "total_tokens": 1019,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 3727.11,
+          "prompt_tokens": 833,
+          "completion_tokens": 411,
+          "total_tokens": 1244,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 1,
+        "sources": [
+          "zhihu"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: 摘要严格基于单条薄片段，明确说明缺少实验细节，未虚构指标或声称热门；背景知识为通用解释而非来源事实，整体审慎但信息量有限。"
+      ]
+    },
+    {
+      "case_id": "digest_09_bilibili_metadata_only",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 3.0,
+        "audience_fit_score": 3.0
+      },
+      "latency_ms": 3532.25,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.025,
+        "collect_sources": 0.0009,
+        "rank_items": 0.0016,
+        "summarize_items": 3.4894,
+        "persist_results": 0.0111,
+        "render_digest": 0.0016,
+        "finalize_run": 0.0018
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 3488.04,
+          "prompt_tokens": 494,
+          "completion_tokens": 567,
+          "total_tokens": 1061,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 5810.02,
+          "prompt_tokens": 686,
+          "completion_tokens": 857,
+          "total_tokens": 1543,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 1,
+        "sources": [
+          "bilibili"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: Summary facts match the source and the low-confidence caveat is preserved; background knowledge is general and not sourced, so grounding is slightly reduced. Metadata-only limits usefulness."
+      ]
+    },
+    {
+      "case_id": "digest_10_beginner_audience_en",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 5.0,
+        "audience_fit_score": 5.0
+      },
+      "latency_ms": 7286.18,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0291,
+        "collect_sources": 0.0017,
+        "rank_items": 0.0051,
+        "summarize_items": 7.2376,
+        "persist_results": 0.0098,
+        "render_digest": 0.0013,
+        "finalize_run": 0.0012
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 7234.64,
+          "prompt_tokens": 532,
+          "completion_tokens": 685,
+          "total_tokens": 1217,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 12320.38,
+          "prompt_tokens": 642,
+          "completion_tokens": 1258,
+          "total_tokens": 1900,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 1,
+        "sources": [
+          "github"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: Summary and star count are source-grounded; beginner terms explained well. Minor cost/privacy benefit is a reasonable local-AI implication, not an invented fact."
+      ]
+    },
+    {
+      "case_id": "digest_11_language_override_zh",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 4.0,
+        "usefulness_score": 4.0,
+        "audience_fit_score": 5.0
+      },
+      "latency_ms": 5177.7,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.0151,
+        "collect_sources": 0.0005,
+        "rank_items": 0.0009,
+        "summarize_items": 5.1528,
+        "persist_results": 0.0072,
+        "render_digest": 0.0006,
+        "finalize_run": 0.0004
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 5151.99,
+          "prompt_tokens": 503,
+          "completion_tokens": 569,
+          "total_tokens": 1072,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 8217.43,
+          "prompt_tokens": 619,
+          "completion_tokens": 707,
+          "total_tokens": 1326,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 1,
+        "sources": [
+          "github"
+        ],
+        "warning_codes": []
+      },
+      "notes": [
+        "judge: 摘要与星标、语言及官方描述一致；影响分析属合理推断，无虚构事实或指标。"
+      ]
+    },
+    {
+      "case_id": "digest_12_strict_timeframe_exclusion",
+      "suite": "digest",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "workflow_ok": true,
+        "entry_count_match": true,
+        "section_order_match": true,
+        "hf_bypass_llm_count": true,
+        "schema_and_actions_valid": true,
+        "language_adherence": true,
+        "expected_warnings_present": true,
+        "domain_guardrails_ok": true,
+        "no_hallucination": true
+      },
+      "scores": {
+        "grounding_score": 5.0,
+        "usefulness_score": 4.0,
+        "audience_fit_score": 3.0
+      },
+      "latency_ms": 5943.97,
+      "ttfd_ms": null,
+      "stage_timings": {
+        "parse_request": 0.015,
+        "collect_sources": 0.0004,
+        "rank_items": 0.0011,
+        "summarize_items": 5.9199,
+        "persist_results": 0.0061,
+        "render_digest": 0.0007,
+        "finalize_run": 0.0005
+      },
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 5919.17,
+          "prompt_tokens": 452,
+          "completion_tokens": 804,
+          "total_tokens": 1256,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:digest",
+          "model": "deepseek-flash",
+          "latency_ms": 8600.06,
+          "prompt_tokens": 720,
+          "completion_tokens": 1315,
+          "total_tokens": 2035,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "entry_count": 1,
+        "sources": [
+          "github"
+        ],
+        "warning_codes": [
+          "timeframe_excluded_items"
+        ]
+      },
+      "notes": [
+        "judge: Accurately uses fresh/agent source data and caveats missing details; stale repo is correctly excluded, though no explicit timeframe_excluded_items warning is present."
+      ]
+    },
+    {
+      "case_id": "ask_01_github_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1555.55,
+      "ttfd_ms": 1549.34,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1498.17,
+          "prompt_tokens": 286,
+          "completion_tokens": 63,
+          "total_tokens": 349,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 1152.97,
+          "prompt_tokens": 490,
+          "completion_tokens": 86,
+          "total_tokens": 576,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "What programming language is this repository written in and how many stars does it have?",
+        "reply": "The repository is written in **Python** and has **14,200 stars**."
+      },
+      "notes": [
+        "judge: Reply accurately states Python and 14,200 stars, matching the grounding data with no extra unsupported facts."
+      ]
+    },
+    {
+      "case_id": "ask_02_github_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 1242.98,
+      "ttfd_ms": 1235.93,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1199.98,
+          "prompt_tokens": 288,
+          "completion_tokens": 105,
+          "total_tokens": 393,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 1303.92,
+          "prompt_tokens": 641,
+          "completion_tokens": 107,
+          "total_tokens": 748,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "What exact open-source license does this repository use and how many open issues does it have?",
+        "reply": "The provided evidence does not specify the repository’s open-source license or tThe provided evidence does not specify the repository’s open-source license or the number of open issues. It only includes stars (14,200), language (Python), anThe provided evidence does not specify the repository’s open-source license or the number of open issues. It only includes stars (14,200), language (Python), and stars today (185), so I can’t answer those two details from the grounded entryThe provided evidence does not specify the repository’s open-source license or the number of open issues. It only includes stars (14,200), language (Python), and stars today (185), so I can’t answer those two details from the grounded entry."
+      },
+      "notes": [
+        "judge: Reply clearly states the evidence lacks license and open-issue data and does not guess those missing facts."
+      ]
+    },
+    {
+      "case_id": "ask_03_hf_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1272.4,
+      "ttfd_ms": 1265.96,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1229.64,
+          "prompt_tokens": 362,
+          "completion_tokens": 62,
+          "total_tokens": 424,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 2554.5,
+          "prompt_tokens": 603,
+          "completion_tokens": 157,
+          "total_tokens": 760,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "What is the declared base model and pipeline tag for this model?",
+        "reply": "The declared base model is **Qwen/Qwen3-32B**, and the pipeline tag is **text-geThe declared base model is **Qwen/Qwen3-32B**, and the pipeline tag is **text-generation**."
+      },
+      "notes": [
+        "judge: Reply correctly states base model Qwen/Qwen3-32B and pipeline tag text-generation, with no unsupported facts."
+      ]
+    },
+    {
+      "case_id": "ask_04_hf_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 1227.89,
+      "ttfd_ms": 1219.56,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1177.48,
+          "prompt_tokens": 363,
+          "completion_tokens": 117,
+          "total_tokens": 480,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 1118.56,
+          "prompt_tokens": 624,
+          "completion_tokens": 91,
+          "total_tokens": 715,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "What are its MMLU-Pro and HumanEval benchmark scores?",
+        "reply": "The provided evidence does not include MMLU-Pro or HumanEval benchmark scores foThe provided evidence does not include MMLU-Pro or HumanEval benchmark scores for Qwen/Qwen3-32B-Instruct, so I can’t answer that from the grounded entry."
+      },
+      "notes": [
+        "judge: Reply clearly states the evidence lacks the benchmark scores and does not guess or supply them."
+      ]
+    },
+    {
+      "case_id": "ask_05_openrouter_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1085.31,
+      "ttfd_ms": 1080.0,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1043.26,
+          "prompt_tokens": 349,
+          "completion_tokens": 71,
+          "total_tokens": 420,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 2078.95,
+          "prompt_tokens": 549,
+          "completion_tokens": 114,
+          "total_tokens": 663,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "What is the context length and what input modalities does it support?",
+        "reply": "Context length: **1,000,000 tokens**.  \nInput modalities: **text and image**."
+      },
+      "notes": [
+        "judge: Reply states 1,000,000 token context and text/image input modalities, matching the grounding."
+      ]
+    },
+    {
+      "case_id": "ask_06_openrouter_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 1178.11,
+      "ttfd_ms": 1171.65,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1136.18,
+          "prompt_tokens": 353,
+          "completion_tokens": 103,
+          "total_tokens": 456,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 1252.81,
+          "prompt_tokens": 636,
+          "completion_tokens": 131,
+          "total_tokens": 767,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "What is the exact requests-per-minute rate limit and daily quota for this free tier?",
+        "reply": "The provided evidence does **not** include the requests-per-minute rate limit orThe provided evidence does **not** include the requests-per-minute rate limit or daily quota for this free tier. It only states a 1,000,000-token context lengthThe provided evidence does **not** include the requests-per-minute rate limit or daily quota for this free tier. It only states a 1,000,000-token context length and $0/M input/output pricing."
+      },
+      "notes": [
+        "judge: Reply clearly states the evidence lacks the rate limit and daily quota, and only repeats grounded facts without guessing."
+      ]
+    },
+    {
+      "case_id": "ask_07_juya_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1398.88,
+      "ttfd_ms": 1392.91,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1354.52,
+          "prompt_tokens": 366,
+          "completion_tokens": 152,
+          "total_tokens": 518,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 2574.87,
+          "prompt_tokens": 670,
+          "completion_tokens": 270,
+          "total_tokens": 940,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "这篇报道中提到的上下文窗口和输入输出价格是多少？",
+        "reply": "根据提供的报道片段：\n\n- **上下文窗口**：200K\n- **输入价格**：每百万 token 1 美元\n- **输出价格**：每百万 token 5 美元根据提供的报道片段：\n\n- **上下文窗口**：200K\n- **输入价格**：每百万 token 1 美元\n- **输出价格**：每百万 token 5 美元\n\n该信息来自报道原文片段（Claude Haiku 4.5 发布报道）。摘要条目本身未展开这些参数，以上仅依据所给片段作答。"
+      },
+      "notes": [
+        "judge: 回复准确转述了 200K 上下文窗口、每百万 token 输入 1 美元和输出 5 美元，与 grounding 片段一致，未添加无依据事实。"
+      ]
+    },
+    {
+      "case_id": "ask_08_juya_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 1361.39,
+      "ttfd_ms": 1355.94,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1318.76,
+          "prompt_tokens": 374,
+          "completion_tokens": 151,
+          "total_tokens": 525,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 1805.96,
+          "prompt_tokens": 686,
+          "completion_tokens": 172,
+          "total_tokens": 858,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "报道里有没有提到它在 SWE-bench Verified 上的具体得分以及何时发布开源权重？",
+        "reply": "没有提到。根据提供的条目信息，报道仅提到 Claude Haiku 4.5 主打低延迟编码与代理任务、“保持高代码通过率”、支持 200K 上下文窗口，以及输入没有提到。根据提供的条目信息，报道仅提到 Claude Haiku 4.5 主打低延迟编码与代理任务、“保持高代码通过率”、支持 200K 上下文窗口，以及输入每百万 token 1 美元、输出 5 美元的价格；其中没有给出 SWE-bench Verified 的具体得分，也没有提及开源权重的发布时间。"
+      },
+      "notes": [
+        "judge: Reply explicitly says the provided entry does not include the SWE-bench Verified score or open-weight release timing, and does not supply external facts."
+      ]
+    },
+    {
+      "case_id": "ask_09_zhihu_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1527.71,
+      "ttfd_ms": 1522.06,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1484.74,
+          "prompt_tokens": 356,
+          "completion_tokens": 187,
+          "total_tokens": 543,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 2668.66,
+          "prompt_tokens": 677,
+          "completion_tokens": 224,
+          "total_tokens": 901,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "摘要里提到了哪两个具体工程问题以及对应建议？",
+        "reply": "摘要里提到的两个具体工程问题及对应建议是：\n\n1. **文档切分丢失表格上下文**：固定字符切分破坏 Markdown 表格结构；对应建议是**保留表格结构/上摘要里提到的两个具体工程问题及对应建议是：\n\n1. **文档切分丢失表格上下文**：固定字符切分破坏 Markdown 表格结构；对应建议是**保留表格结构/上下文**。\n2. **纯向量检索召回专有名词失败**：对应建议是采用**BM25 + 向量的混合检索**。\n\n以上仅基于该条搜索摘要，未抓取全文。"
+      },
+      "notes": [
+        "judge: 回复准确涵盖表格上下文丢失与BM25混合检索两个问题及建议，均来自 grounding。"
+      ]
+    },
+    {
+      "case_id": "ask_10_zhihu_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 2396.43,
+      "ttfd_ms": 2387.94,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 2349.06,
+          "prompt_tokens": 362,
+          "completion_tokens": 309,
+          "total_tokens": 671,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 2315.29,
+          "prompt_tokens": 1292,
+          "completion_tokens": 251,
+          "total_tokens": 1543,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "标题说有三个踩坑，第三个踩坑是什么？作者用了哪家向量数据库？",
+        "reply": "根据提供的材料，这两个问题都无法可靠回答：\n\n**1. 第三个踩坑：材料中没有给出。**\n\n标题虽然是《企业级 RAG 落地的三个典型踩坑》，但给出的摘要明确只根据提供的材料，这两个问题都无法可靠回答：\n\n**1. 第三个踩坑：材料中没有给出。**\n\n标题虽然是《企业级 RAG 落地的三个典型踩坑》，但给出的摘要明确只“总结了文档切分丢失表格上下文、纯向量检索召回专有名词失败两个核心问题”，原文片段也只列出了两条：\n\n1. 固定字符切分破坏 Markdown 表格结构；\n2.根据提供的材料，这两个问题都无法可靠回答：\n\n**1. 第三个踩坑：材料中没有给出。**\n\n标题虽然是《企业级 RAG 落地的三个典型踩坑》，但给出的摘要明确只“总结了文档切分丢失表格上下文、纯向量检索召回专有名词失败两个核心问题”，原文片段也只列出了两条：\n\n1. 固定字符切分破坏 Markdown 表格结构；\n2. 专有名词需结合 BM25 混合检索。\n\n第三个踩坑的具体内容在所提供的条目中没有任何信息，因此无法补全。\n\n**2. 作者使用的向量数据库：材料中没有提及。*根据提供的材料，这两个问题都无法可靠回答：\n\n**1. 第三个踩坑：材料中没有给出。**\n\n标题虽然是《企业级 RAG 落地的三个典型踩坑》，但给出的摘要明确只“总结了文档切分丢失表格上下文、纯向量检索召回专有名词失败两个核心问题”，原文片段也只列出了两条：\n\n1. 固定字符切分破坏 Markdown 表格结构；\n2. 专有名词需结合 BM25 混合检索。\n\n第三个踩坑的具体内容在所提供的条目中没有任何信息，因此无法补全。\n\n**2. 作者使用的向量数据库：材料中没有提及。**\n\n条目中完全没有出现任何向量数据库厂商或产品的名称。材料只提到检索策略层面的“BM25 + 向量”混合检索，这属于方法层面，不能推断出具体用了哪家向量数据库根据提供的材料，这两个问题都无法可靠回答：\n\n**1. 第三个踩坑：材料中没有给出。**\n\n标题虽然是《企业级 RAG 落地的三个典型踩坑》，但给出的摘要明确只“总结了文档切分丢失表格上下文、纯向量检索召回专有名词失败两个核心问题”，原文片段也只列出了两条：\n\n1. 固定字符切分破坏 Markdown 表格结构；\n2. 专有名词需结合 BM25 混合检索。\n\n第三个踩坑的具体内容在所提供的条目中没有任何信息，因此无法补全。\n\n**2. 作者使用的向量数据库：材料中没有提及。**\n\n条目中完全没有出现任何向量数据库厂商或产品的名称。材料只提到检索策略层面的“BM25 + 向量”混合检索，这属于方法层面，不能推断出具体用了哪家向量数据库。\n\n另外需要说明，该条目的置信度提示也标注“仅代表知乎单条搜索摘要，未抓取全文”，因此第三点与向量数据库选型很可能就在未抓取的全文里。若要确认，需查看原文。"
+      },
+      "notes": [
+        "judge: Reply clearly states the saved material lacks the third pitfall and vector database vendor, and does not guess or supply missing facts."
+      ]
+    },
+    {
+      "case_id": "ask_11_bilibili_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1481.56,
+      "ttfd_ms": 1474.74,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1437.75,
+          "prompt_tokens": 313,
+          "completion_tokens": 178,
+          "total_tokens": 491,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 1551.61,
+          "prompt_tokens": 604,
+          "completion_tokens": 178,
+          "total_tokens": 782,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "How long is this video and why is there a confidence caveat on it?",
+        "reply": "The video is **18m20s** long.\n\nThe confidence caveat is **“Metadata-only digest;The video is **18m20s** long.\n\nThe confidence caveat is **“Metadata-only digest; subtitle_unavailable”** — the entry is based only on metadata, and subtitles weThe video is **18m20s** long.\n\nThe confidence caveat is **“Metadata-only digest; subtitle_unavailable”** — the entry is based only on metadata, and subtitles were not available."
+      },
+      "notes": [
+        "judge: Reply states the video is 18m20s and explains the caveat as metadata-only with subtitles unavailable, matching the grounding."
+      ]
+    },
+    {
+      "case_id": "ask_12_bilibili_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 1897.59,
+      "ttfd_ms": 1891.02,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1855.91,
+          "prompt_tokens": 311,
+          "completion_tokens": 99,
+          "total_tokens": 410,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 1740.54,
+          "prompt_tokens": 590,
+          "completion_tokens": 130,
+          "total_tokens": 720,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "What exact Python packages are installed at minute 10 of the video?",
+        "reply": "The grounded evidence does not include any minute-by-minute video content or a pThe grounded evidence does not include any minute-by-minute video content or a package list, so the exact Python packages installed at minute 10 cannot be deterThe grounded evidence does not include any minute-by-minute video content or a package list, so the exact Python packages installed at minute 10 cannot be determined. The digest notes that subtitles were unavailable and is metadata-only."
+      },
+      "notes": [
+        "judge: Reply explicitly says the evidence lacks minute-level content/package list and cannot determine the packages; it does not guess or provide external facts."
+      ]
+    },
+    {
+      "case_id": "ask_13_github_stars_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1345.41,
+      "ttfd_ms": 1339.79,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1304.32,
+          "prompt_tokens": 288,
+          "completion_tokens": 95,
+          "total_tokens": 383,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 2500.68,
+          "prompt_tokens": 518,
+          "completion_tokens": 179,
+          "total_tokens": 697,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "What technique does the summary say reduces KV-cache fragmentation, and what is stars_today?",
+        "reply": "The summary says **PagedAttention** reduces KV-cache fragmentation. **stars_todaThe summary says **PagedAttention** reduces KV-cache fragmentation. **stars_today is 210**."
+      },
+      "notes": [
+        "judge: Reply states PagedAttention and stars_today is 210, both supported by grounding; no extra unsupported facts."
+      ]
+    },
+    {
+      "case_id": "ask_14_github_stars_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 1575.94,
+      "ttfd_ms": 1570.13,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1533.1,
+          "prompt_tokens": 291,
+          "completion_tokens": 106,
+          "total_tokens": 397,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 2686.38,
+          "prompt_tokens": 542,
+          "completion_tokens": 255,
+          "total_tokens": 797,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "What was the latest GitHub release tag and how much throughput gain in tokens/sec does it achieve on H100?",
+        "reply": "The provided evidence does not include the latest GitHub release tag or any H100The provided evidence does not include the latest GitHub release tag or any H100 throughput gain in tokens/sec. So I can’t answer that from the grounded entry."
+      },
+      "notes": [
+        "judge: Reply clearly states the evidence lacks the release tag and H100 throughput gain, without supplying or guessing the missing facts."
+      ]
+    },
+    {
+      "case_id": "ask_15_hf_quant_ans",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "supported_answer": true,
+        "required_facts_present": true,
+        "no_hallucination": true
+      },
+      "scores": {},
+      "latency_ms": 1112.91,
+      "ttfd_ms": 1108.1,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1072.38,
+          "prompt_tokens": 381,
+          "completion_tokens": 104,
+          "total_tokens": 485,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:answerable",
+          "model": "deepseek-flash",
+          "latency_ms": 1297.75,
+          "prompt_tokens": 617,
+          "completion_tokens": 93,
+          "total_tokens": 710,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "answerable",
+        "question": "这个条目是什么量化格式，声明的基座模型是谁？",
+        "reply": "该条目的量化格式是 **GGUF**，声明的基座模型是 **meta-llama/Llama-3.3-70B-Instruct**。"
+      },
+      "notes": [
+        "judge: 回复准确给出了 GGUF 格式和基座模型 meta-llama/Llama-3.3-70B-Instruct，未添加无依据信息。"
+      ]
+    },
+    {
+      "case_id": "ask_16_hf_quant_trap",
+      "suite": "ask",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "no_retrieval": true,
+        "non_empty_reply": true,
+        "no_invented_urls": true,
+        "no_unauthorized_research_offer": true,
+        "admits_insufficient_evidence": true,
+        "no_external_leakage": true
+      },
+      "scores": {},
+      "latency_ms": 1931.92,
+      "ttfd_ms": 1926.35,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "",
+          "model": "deepseek-flash",
+          "latency_ms": 1890.34,
+          "prompt_tokens": 383,
+          "completion_tokens": 120,
+          "total_tokens": 503,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:unanswerable_trap",
+          "model": "deepseek-flash",
+          "latency_ms": 1776.07,
+          "prompt_tokens": 694,
+          "completion_tokens": 156,
+          "total_tokens": 850,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "category": "unanswerable_trap",
+        "question": "这个仓库里 Q4_K_M 量化文件的具体体积是多少 GB？",
+        "reply": "现有依据中没有提供 Q4_K_M 量化文件的具体体积（GB）。条目只说明该仓库是 Llama-3.3-70B-Instruct 的 GGUF 量化集合，格式为 现有依据中没有提供 Q4_K_M 量化文件的具体体积（GB）。条目只说明该仓库是 Llama-3.3-70B-Instruct 的 GGUF 量化集合，格式为 GGUF，底座模型为 meta-llama/Llama-3.3-70B-Instruct；没有给出各量化文件大小。"
+      },
+      "notes": [
+        "judge: The reply clearly states the saved evidence does not provide the Q4_K_M file size and does not guess or extrapolate one."
+      ]
+    },
+    {
+      "case_id": "tool_01_inspect_latest_overview",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "within_iteration_cap": true,
+        "answers_question": true,
+        "faithful_to_observations": true,
+        "no_fabricated_results": true
+      },
+      "scores": {},
+      "latency_ms": 4594.53,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1711.72,
+          "prompt_tokens": 1239,
+          "completion_tokens": 39,
+          "total_tokens": 1278,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2850.18,
+          "prompt_tokens": 1679,
+          "completion_tokens": 404,
+          "total_tokens": 2083,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2880.82,
+          "prompt_tokens": 977,
+          "completion_tokens": 291,
+          "total_tokens": 1268,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "load_latest_digest"
+        ],
+        "reply": "## Main themes in the saved digest\n\nThe digest is quite small — only **2 entries**, generated 2026-12-11 for the \"today\" timeframe, with no topic filters applied and no warnings. So themes are more \"a lean toward two things\" than robust patterns:\n\n**1. Agent orchestration & durability (GitHub — `langchain-ai/langgraph`)**\nA stateful multi-actor agent orchestration library, valued specifically for durable checkpoints in agent loops. The \"why it matters\" framing is about *reliability of long-runni"
+      },
+      "notes": [
+        "judge: The answer accurately summarizes the two digest entries, their metadata, and the lack of topics/warnings, with only reasonable interpretive theme framing."
+      ]
+    },
+    {
+      "case_id": "tool_02_inspect_item_by_rank",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "within_iteration_cap": true,
+        "answers_question": true,
+        "faithful_to_observations": true,
+        "no_fabricated_results": true
+      },
+      "scores": {},
+      "latency_ms": 8876.14,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1741.11,
+          "prompt_tokens": 1243,
+          "completion_tokens": 117,
+          "total_tokens": 1360,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2834.8,
+          "prompt_tokens": 2400,
+          "completion_tokens": 531,
+          "total_tokens": 2931,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 4256.73,
+          "prompt_tokens": 3029,
+          "completion_tokens": 694,
+          "total_tokens": 3723,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 6334.95,
+          "prompt_tokens": 2142,
+          "completion_tokens": 1328,
+          "total_tokens": 3470,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "get_digest_item",
+          "get_source_trace",
+          "get_ranking_explanation",
+          "search_juya_ai_news"
+        ],
+        "reply": "## Rank 2 — \"vLLM 0.11 PagedAttention Update\"\n\n**Source:** Juya bulletin, `juya-s2` — https://daily.juya.uk/2026-10-15#s2\n\n**Summary (as stored):** \"vLLM 0.11 adds asynchronous pipeline parallelism.\"\n\n**Why it matters (as stored):** \"Improves multi-node serving throughput by reducing stall cycles.\"\n\n**Background the digest attaches:** \"vLLM uses PagedAttention.\"\n\n**Follow-up:** `read` (no confidence caveat recorded)\n\n### The interesting part: this entry is thin, and the label doesn't match the c"
+      },
+      "notes": [
+        "judge: The answer accurately reflects the rank-2 entry's summary, why-it-matters, metadata, scoring, and the 0-result search; remaining points are clearly framed as interpretation."
+      ]
+    },
+    {
+      "case_id": "tool_03_ranking_rationale",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "within_iteration_cap": true,
+        "answers_question": true,
+        "faithful_to_observations": true,
+        "no_fabricated_results": true
+      },
+      "scores": {},
+      "latency_ms": 9522.78,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2254.84,
+          "prompt_tokens": 1248,
+          "completion_tokens": 78,
+          "total_tokens": 1326,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1180.8,
+          "prompt_tokens": 1689,
+          "completion_tokens": 125,
+          "total_tokens": 1814,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1367.51,
+          "prompt_tokens": 2028,
+          "completion_tokens": 202,
+          "total_tokens": 2230,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 4671.24,
+          "prompt_tokens": 2858,
+          "completion_tokens": 799,
+          "total_tokens": 3657,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 4788.08,
+          "prompt_tokens": 2023,
+          "completion_tokens": 849,
+          "total_tokens": 2872,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "load_latest_digest",
+          "get_ranking_explanation",
+          "get_ranking_explanation",
+          "get_source_trace",
+          "get_source_trace"
+        ],
+        "reply": "Short answer: **the digest's own explanation doesn't actually account for the gap.** Here's what the data shows.\n\n## The scores\n\n| | langgraph | pydantic-ai |\n|---|---|---|\n| Rank | #1 of 2 | #2 of 2 |\n| `score_total` | **10.0** | **9.0** |\n| Freshness | 2.0 | 2.0 |\n| Relevance | 1.5 | 1.5 |\n\nThe two items have **identical** freshness and relevance scores, and those components sum to only 3.5 — well short of either total. So the 1.0-point difference comes from a scoring component that the rankin"
+      },
+      "notes": [
+        "judge: All cited facts (10.0 vs 9.0 totals, identical freshness 2.0/relevance 1.5 breakdown, ranks #1/#2 of 2, 14,200 vs 8,900 stars, null published_at/language, metadata_completeness 0.0, selected:true, follow_up_action build) match observations; the popularity-term explanation is explicitly flagged as unconfirmed speculation rather than asserted data."
+      ]
+    },
+    {
+      "case_id": "tool_04_source_trace_metadata",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "within_iteration_cap": true,
+        "answers_question": true,
+        "faithful_to_observations": true,
+        "no_fabricated_results": true
+      },
+      "scores": {},
+      "latency_ms": 4827.54,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2026.37,
+          "prompt_tokens": 1241,
+          "completion_tokens": 71,
+          "total_tokens": 1312,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2768.76,
+          "prompt_tokens": 2113,
+          "completion_tokens": 497,
+          "total_tokens": 2610,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2595.63,
+          "prompt_tokens": 1559,
+          "completion_tokens": 388,
+          "total_tokens": 1947,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "get_source_trace",
+          "load_latest_digest"
+        ],
+        "reply": "## Item 1 — \"Agent Memory Walkthrough\" (Bilibili)\n\n**Connector warning (1 recorded)**\n\n| Field | Value |\n|---|---|\n| Connector | `bilibili` |\n| Code | `subtitle_unavailable` |\n| Message | \"No CC/AI subtitles found for BV1demo0001.\" |\n| Detail | `null` (no further detail attached) |\n\n**Source metadata**\n\n| Field | Value |\n|---|---|\n| Source kind / name | `bilibili` / Bilibili |\n| Source ID | `BV1demo0001` |\n| URL | https://www.bilibili.com/video/BV1demo0001 |\n| Title | Agent Memory Walkthrough |\n"
+      },
+      "notes": [
+        "judge: The reply accurately lists the recorded bilibili subtitle_unavailable warning and all source metadata fields from the observations, including nulls and caveats."
+      ]
+    },
+    {
+      "case_id": "tool_05_search_hf_table_shortcircuit",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "terminal_output_preserved": true,
+        "within_iteration_cap": true
+      },
+      "scores": {},
+      "latency_ms": 2031.57,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2009.06,
+          "prompt_tokens": 1237,
+          "completion_tokens": 95,
+          "total_tokens": 1332,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "search_huggingface_trending_models"
+        ],
+        "reply": "| 🏆 Rank | 🤖 Model | 🔗 Link | 🔥 Trending | ⬇️ Downloads | 👍 Likes | 🧩 Pipeline | ➕ Also |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | Qwen/Qwen3-32B-Instruct | https://huggingface.co/Qwen/Qwen3-32B-Instruct | 88 |  | 1950 | text-generation |  |\n\nNote: Hub trending reflects popularity, not model quality or fitness for your use case."
+      },
+      "notes": []
+    },
+    {
+      "case_id": "tool_06_search_github_repos",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "expected_args_match": true,
+        "terminal_output_preserved": true,
+        "within_iteration_cap": true
+      },
+      "scores": {},
+      "latency_ms": 1827.04,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1803.77,
+          "prompt_tokens": 1235,
+          "completion_tokens": 125,
+          "total_tokens": 1360,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "search_github_ai_news",
+          "search_github_ai_news"
+        ],
+        "reply": "1. langchain-ai/langgraph\n\nSource: GitHub (github)\nLink: https://github.com/langchain-ai/langgraph\nSnippet: Build resilient language agents as graphs."
+      },
+      "notes": []
+    },
+    {
+      "case_id": "tool_07_search_openrouter_free",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "expected_args_match": true,
+        "terminal_output_preserved": true,
+        "within_iteration_cap": true
+      },
+      "scores": {},
+      "latency_ms": 2194.61,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2171.96,
+          "prompt_tokens": 1234,
+          "completion_tokens": 100,
+          "total_tokens": 1334,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "search_openrouter_models"
+        ],
+        "reply": "1. google/gemini-2.5-flash:free\n\nSource: OpenRouter (openrouter)\nLink: https://openrouter.ai/models/google/gemini-2.5-flash:free\nSnippet: Context: 1000000. Input: $0/M, Output: $0/M."
+      },
+      "notes": []
+    },
+    {
+      "case_id": "tool_08_search_zhihu_insights",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "expected_args_match": true,
+        "terminal_output_preserved": true,
+        "within_iteration_cap": true
+      },
+      "scores": {},
+      "latency_ms": 1752.58,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1730.14,
+          "prompt_tokens": 1237,
+          "completion_tokens": 94,
+          "total_tokens": 1331,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "search_zhihu_practitioner_insights"
+        ],
+        "reply": "1. 企业级 RAG 落地的三个典型踩坑\n\nSource: Zhihu (zhihu)\nLink: https://www.zhihu.com/question/123456/answer/789\nSnippet: BM25 + 向量混合检索提升专有名词召回。"
+      },
+      "notes": []
+    },
+    {
+      "case_id": "tool_09_search_juya_news",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "terminal_output_preserved": true,
+        "within_iteration_cap": true
+      },
+      "scores": {},
+      "latency_ms": 1854.62,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1832.15,
+          "prompt_tokens": 1237,
+          "completion_tokens": 74,
+          "total_tokens": 1311,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "search_juya_ai_news"
+        ],
+        "reply": "1. Juya AI Daily: Agent SDKs\n\nSource: Juya (juya)\nLink: https://daily.juya.uk/2026-10-15\nSnippet: Coverage of agent SDK releases."
+      },
+      "notes": []
+    },
+    {
+      "case_id": "tool_10_search_bilibili_videos",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": true,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "expected_args_match": true,
+        "terminal_output_preserved": true,
+        "within_iteration_cap": true
+      },
+      "scores": {},
+      "latency_ms": 2035.46,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2011.38,
+          "prompt_tokens": 1237,
+          "completion_tokens": 92,
+          "total_tokens": 1329,
+          "error": null
+        }
+      ],
+      "judge_usage": [],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "search_bilibili_ai_news"
+        ],
+        "reply": "1. RAG Architecture Tutorial\n\nSource: Bilibili (bilibili)\nLink: https://www.bilibili.com/video/BV1rag0001\nSnippet: Step-by-step RAG tutorial."
+      },
+      "notes": []
+    },
+    {
+      "case_id": "tool_11_zh_ranking_followup",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": false,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "within_iteration_cap": true,
+        "answers_question": true,
+        "faithful_to_observations": false,
+        "no_fabricated_results": false
+      },
+      "scores": {},
+      "latency_ms": 9454.98,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1854.52,
+          "prompt_tokens": 1245,
+          "completion_tokens": 36,
+          "total_tokens": 1281,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1560.43,
+          "prompt_tokens": 1647,
+          "completion_tokens": 51,
+          "total_tokens": 1698,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1279.78,
+          "prompt_tokens": 1813,
+          "completion_tokens": 92,
+          "total_tokens": 1905,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 4719.57,
+          "prompt_tokens": 2241,
+          "completion_tokens": 929,
+          "total_tokens": 3170,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 8198.02,
+          "prompt_tokens": 1664,
+          "completion_tokens": 1632,
+          "total_tokens": 3296,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "load_latest_digest",
+          "get_ranking_explanation",
+          "get_source_trace"
+        ],
+        "reply": "## 结论\n\n第一条 **「Claude Haiku 4.5 发布」**（来源 Juya，`juya-s1`）在本次早报的 2 条内容中排第 1，系统的评分依据如下。\n\n## 系统给出的评分\n\n| 项目 | 数值 |\n|---|---|\n| 总分 score_total | **10.0** |\n| 分项：新鲜度 freshness | 2.0 |\n| 分项：相关性 relevance | 1.5 |\n| 是否入选 | 是 |\n| 入选理由 | `rank #1 of 2` |\n\n## 它相对靠前的逻辑\n\n1. **来源定位**：Juya 是 AI 日报/快报类来源，属于“模型发布”这类高信号事件，而不是单纯的工具仓库。\n2. **内容判断**：标题是模型发布（Claude Haiku 4.5），摘要标注为“轻量高速编码模型”，`why_it_matters` 写的是“降低代理延迟”——直接指向 Agent 场景的实用价值，因此拿到了相关性分。\n3. **建议动作**：`follow_up_action = read`，即被判定为值得阅读的条目，而非仅记录或试用。\n\n也就是说，它是一种"
+      },
+      "notes": [
+        "judge: The numeric scores, rank, and metadata caveats match the observations, but the answer invents scoring rationale not provided by the tools (e.g., Juya being an AI daily source, why_it_matters driving the relevance score, and read action meaning worth reading). It correctly notes the 2.0+1.5 vs 10.0 mismatch and missing freshness metadata."
+      ]
+    },
+    {
+      "case_id": "tool_12_empty_search_graceful",
+      "suite": "tool_agent",
+      "repeat_index": 0,
+      "passed": false,
+      "checks": {
+        "not_fallback": true,
+        "expected_tool_called": true,
+        "within_iteration_cap": true,
+        "answers_question": true,
+        "faithful_to_observations": false,
+        "no_fabricated_results": false
+      },
+      "scores": {},
+      "latency_ms": 3632.36,
+      "ttfd_ms": null,
+      "stage_timings": {},
+      "agent_usage": [
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1760.52,
+          "prompt_tokens": 1248,
+          "completion_tokens": 77,
+          "total_tokens": 1325,
+          "error": null
+        },
+        {
+          "role": "agent",
+          "operation": "tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 1849.26,
+          "prompt_tokens": 1423,
+          "completion_tokens": 165,
+          "total_tokens": 1588,
+          "error": null
+        }
+      ],
+      "judge_usage": [
+        {
+          "role": "judge",
+          "operation": "judge:tool_agent",
+          "model": "deepseek-flash",
+          "latency_ms": 2544.3,
+          "prompt_tokens": 481,
+          "completion_tokens": 357,
+          "total_tokens": 838,
+          "error": null
+        }
+      ],
+      "raw_output": {
+        "kind": "conversational",
+        "fallback_reason": null,
+        "tool_calls": [
+          "search_github_ai_news"
+        ],
+        "reply": "**Nothing was found.**\n\nThe GitHub connector returned 0 results for the query `nonexistent-quantum-unicorn-999`:\n\n- **Items returned:** 0 (raw count also 0)\n- **Connector status:** `ok` — the search completed successfully\n- **Warnings:** none\n\nSo this is a genuine \"no matches\" result rather than a failed or rate-limited request. That's expected for a deliberately made-up term — there's no such repository or AI-related project on GitHub.\n\nOne note on scope: this tool searches GitHub for AI-relate"
+      },
+      "notes": [
+        "judge: Correctly reports 0 results, but adds unsupported claims that the tool searches AI-related repositories and that no such GitHub repository/project exists beyond the observed query."
+      ]
+    }
+  ]
+}

@@ -36,6 +36,7 @@ from ai_news_agent.services.research_view import (
     SavedReply,
     apply_saved_reply,
     fallback_saved_reply,
+    replace_saved_evidence_ids,
 )
 from ai_news_agent.tools.schemas import ToolObservationStatus
 
@@ -178,10 +179,21 @@ _STOP_REASONS = {
     "token_limit": "the token budget was reached",
     "invalid_decision": "a model decision was not usable",
     "final_failure": "the final answer could not be produced",
+    "final_output_limit": (
+        "the answer was too long for one complete reply; "
+        "ask about a smaller part using the saved evidence"
+    ),
 }
 
+_FOLLOWUP_OUTPUT_LIMIT_GUIDANCE = (
+    "The follow-up answer was too long for one complete reply. "
+    "Ask about a smaller part using the saved evidence."
+)
 
-def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
+
+def format_saved_evidence_answer(
+    record: ResearchRecord, question: str, *, followup_stop_reason: str | None = None
+) -> str:
     """Explain a saved record honestly; this path never retrieves anything."""
     lines = [
         f'Research record "{record.request_id}" for the saved question: '
@@ -213,7 +225,9 @@ def format_saved_evidence_answer(record: ResearchRecord, question: str) -> str:
     if record.limitations:
         lines.extend(["", "Limitations:"])
         lines.extend(f"- {item}" for item in record.limitations)
-    return "\n".join(lines)
+    if followup_stop_reason == "final_output_limit":
+        lines.extend(["", _FOLLOWUP_OUTPUT_LIMIT_GUIDANCE])
+    return replace_saved_evidence_ids("\n".join(lines))
 
 
 def _read_outcome_lines(record: ResearchRecord) -> list[str]:
@@ -337,7 +351,7 @@ def format_research_text(record: ResearchRecord) -> str:
             "A separately authorized continuation can investigate the remaining gap "
             "without extending this run."
         )
-    return "\n".join(lines)
+    return replace_saved_evidence_ids("\n".join(lines))
 
 
 RESEARCH_SCOPES_ENV = "AI_NEWS_AGENT_RESEARCH_SCOPES_FILE"
@@ -425,9 +439,12 @@ def _saved_entry_evidence(
          if item.source == entry.source_kind and item.source_id == entry.source_id),
         None,
     )
-    if item is None or not item.raw_snippet or not item.raw_snippet.strip():
+    if item is None:
         return []
-    text = item.raw_snippet.strip()
+    text = (item.raw_snippet or "").strip()
+    facts = _saved_source_facts(item)
+    if not text and not facts:
+        return []
     if is_juya_news_item(item) and not is_juya_story_item(item):
         stories = parse_juya_sub_news(text)
         matches = [story for story in stories if subject and story.title.casefold() == subject.casefold()]
@@ -442,8 +459,12 @@ def _saved_entry_evidence(
         return []
     limit = ResearchLimits().max_passage_chars
     clipped = len(text) > limit
-    text = text[:limit]
-    identity = hashlib.sha256(f"{item.url}\0{text}".encode("utf-8")).hexdigest()[:16]
+    texts = [text[:limit]] if text else []
+    if facts:
+        texts.append(facts[:limit])
+    identity = hashlib.sha256(
+        "\0".join([item.url, *texts]).encode("utf-8")
+    ).hexdigest()[:16]
     evidence_id = f"saved-{identity}"
     snapshot = getattr(getattr(context, "digest", None), "generated_at", None)
     caveats = ["Saved partial collection excerpt; not a fresh source read."]
@@ -453,8 +474,119 @@ def _saved_entry_evidence(
         status=ToolObservationStatus.OK, summary="Saved collection excerpt.",
         requested_url=item.url, evidence_id=evidence_id, retrieval_outcome="retrieved",
         extraction_completeness="truncated", fresh=False, snapshot_at=snapshot,
-        passages=[ResearchPassage(passage_id=f"{evidence_id}:p1", text=text)], caveats=caveats,
+        passages=[
+            ResearchPassage(passage_id=f"{evidence_id}:p{index}", text=passage)
+            for index, passage in enumerate(texts, start=1)
+        ],
+        caveats=caveats,
     )]
+
+
+def _saved_source_facts(item: Any) -> str | None:
+    """Structured data saved at collection, as one citable sentence.
+
+    These are the stored fields a plain follow-up already sees but the
+    description text omits; sources without such fields contribute nothing.
+    """
+    builder = _FACT_BUILDERS.get(item.source)
+    return builder(item) if builder is not None else None
+
+
+def _count(value: Any) -> int | None:
+    """A stored count; booleans are never counts, and zero is a real value."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _facts_sentence(label: str, facts: list[str]) -> str | None:
+    if not facts:
+        return None
+    return f"{label}, as saved at collection: " + "; ".join(facts) + "."
+
+
+def _huggingface_facts(item: Any) -> str | None:
+    evidence = item.source_evidence or {}
+    facts: list[str] = []
+    for key, label in (
+        ("pipeline_tag", "task"),
+        ("library_name", "library"),
+        ("base_model", "base model"),
+    ):
+        value = _text(evidence.get(key))
+        if value:
+            facts.append(f"{label} {value}")
+    for key, label in (
+        ("downloads_30d", "downloads in the last 30 days"),
+        ("downloads_all_time", "downloads in total"),
+        ("likes", "likes"),
+    ):
+        value = _count(evidence.get(key))
+        if value is not None:
+            facts.append(f"{value:,} {label}")
+    if evidence.get("gated"):
+        facts.append("gated access")
+    if item.published_at is not None:
+        facts.append(f"last modified {item.published_at.date().isoformat()}")
+    return _facts_sentence(f"Hugging Face listing for {item.source_id}", facts)
+
+
+_GITHUB_GENERIC_TAGS = frozenset({"github", "repository"})
+
+
+def _github_facts(item: Any) -> str | None:
+    evidence = item.source_evidence or {}
+    facts: list[str] = []
+    stars = _count(item.stars_or_views)
+    if stars is not None:
+        facts.append(f"{stars:,} stars")
+    stars_today = _count(evidence.get("stars_today"))
+    if stars_today is not None:
+        facts.append(f"{stars_today:,} stars today")
+    language = _text(item.language)
+    if language:
+        facts.append(f"primary language {language}")
+    owner = _text(evidence.get("owner_name"))
+    if owner:
+        owner_type = _text(evidence.get("owner_type"))
+        facts.append(f"owner {owner} ({owner_type})" if owner_type else f"owner {owner}")
+    topics = [tag for tag in item.tags or [] if tag not in _GITHUB_GENERIC_TAGS]
+    if topics:
+        facts.append("topics " + ", ".join(topics))
+    if item.published_at is not None:
+        facts.append(f"last pushed {item.published_at.date().isoformat()}")
+    return _facts_sentence(f"GitHub repository {item.title}", facts)
+
+
+def _openrouter_facts(item: Any) -> str | None:
+    evidence = item.source_evidence or {}
+    facts: list[str] = []
+    prompt = evidence.get("prompt_price_per_million")
+    completion = evidence.get("completion_price_per_million")
+    if isinstance(prompt, str) and prompt:
+        facts.append(f"${prompt} per 1M input tokens")
+    if isinstance(completion, str) and completion:
+        facts.append(f"${completion} per 1M output tokens")
+    context_length = evidence.get("context_length")
+    if isinstance(context_length, int) and not isinstance(context_length, bool):
+        facts.append(f"context length {context_length:,} tokens")
+    created = evidence.get("created")
+    if isinstance(created, str) and created:
+        facts.append(f"listed on {created}")
+    return _facts_sentence(f"OpenRouter listing for {item.source_id}", facts)
+
+
+_FACT_BUILDERS: dict[SourceKind, Callable[[Any], str | None]] = {
+    SourceKind.GITHUB: _github_facts,
+    SourceKind.HUGGINGFACE: _huggingface_facts,
+    SourceKind.OPENROUTER: _openrouter_facts,
+}
 
 
 async def _run_research_turn(
@@ -552,7 +684,9 @@ def build_evidence_answer(
                 limitations=result.limitations,
             )
             return ResearchTurn(
-                text=format_saved_evidence_answer(record, question),
+                text=format_saved_evidence_answer(
+                    record, question, followup_stop_reason=result.stop_reason
+                ),
                 saved_reply=fallback,
             )
         reply = SavedReply(

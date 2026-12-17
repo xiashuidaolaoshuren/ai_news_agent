@@ -46,11 +46,31 @@ class CredentialStatusOut(BaseModel):
     version: str | None = None
 
 
+LlmSummarySourceValue = Literal["saved", "environment", "default", "unavailable"]
+LlmSummaryStateValue = Literal["active", "fake", "unconfigured", "unreadable"]
+
+
+class LlmFieldSummaryOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: str | None = None
+    source: LlmSummarySourceValue
+
+
+class LlmConfigSummaryOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state: LlmSummaryStateValue
+    model: LlmFieldSummaryOut
+    base_url: LlmFieldSummaryOut
+
+
 class CredentialsOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     secret_key_configured: bool
     credentials: list[CredentialStatusOut] = Field(default_factory=list)
+    llm_config: LlmConfigSummaryOut
 
 
 class CredentialUpdateIn(BaseModel):

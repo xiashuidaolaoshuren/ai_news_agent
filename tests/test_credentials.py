@@ -118,6 +118,47 @@ def test_save_llm_atomic_blank_api_key_rejected_and_delete_llm_restores_env(
     assert llm_after.api_key == "sk-env-key"
 
 
+def test_resolved_llm_records_per_field_sources(tmp_path: Path) -> None:
+    key = Fernet.generate_key().decode()
+    db = tmp_path / "llm-sources.db"
+    env = {
+        "OPENAI_API_KEY": "sk-env",
+        "OPENAI_BASE_URL": "https://env.example/v1",
+        "OPENAI_MODEL": "env-model",
+        "AI_NEWS_AGENT_SECRET_KEY": key,
+    }
+    provider = _provider(db, environ=env, secret_key=key)
+    provider.save_llm(api_key="sk-ui", base_url=None, model="ui-model")
+
+    resolved = provider.resolve_llm()
+    assert resolved.model == "ui-model"
+    assert resolved.model_source == "saved"
+    assert resolved.base_url == "https://env.example/v1"
+    assert resolved.base_url_source == "environment"
+
+    cleared = provider.delete_llm()
+    assert cleared is None
+    after = provider.resolve_llm()
+    assert after.model == "env-model"
+    assert after.model_source == "environment"
+    assert after.base_url_source == "environment"
+
+
+def test_sanitize_llm_base_url_keeps_only_public_endpoint_label() -> None:
+    from ai_news_agent.credentials import sanitize_llm_base_url
+
+    assert sanitize_llm_base_url("https://user:pw@Host.Example:8443/v1?key=secret#x") == (
+        "https://host.example:8443/v1"
+    )
+    assert sanitize_llm_base_url("http://localhost:11434/api/v1/chat") == (
+        "http://localhost:11434/api/v1"
+    )
+    assert sanitize_llm_base_url("https://example.com/private/chat?token=1") == "https://example.com"
+    assert sanitize_llm_base_url("not a url") is None
+    assert sanitize_llm_base_url("ftp://example.com/v1") is None
+    assert sanitize_llm_base_url("https://user:pass@/v1") is None
+
+
 def test_key_file_decrypts_saved_override_and_env_key_wins(tmp_path: Path) -> None:
     key = Fernet.generate_key().decode()
     db = tmp_path / "sidecar.db"

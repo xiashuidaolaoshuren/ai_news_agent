@@ -35,6 +35,16 @@ def test_confident_pair_lists_each_other_and_unrelated_lists_none() -> None:
     assert result[3] == []
 
 
+def test_openrouter_provider_prefix_does_not_block_a_link() -> None:
+    from ai_news_agent.related_coverage import related_display_ranks
+
+    hub = _entry("Qwen4-35B-A3B", kind=SourceKind.HUGGINGFACE, source_id="1")
+    listing = _entry("Qwen: Qwen4 35B A3B", kind=SourceKind.OPENROUTER, source_id="2")
+    result = related_display_ranks([_pair(hub), _pair(listing)])
+    assert result[1] == [2]
+    assert result[2] == [1]
+
+
 def test_flash_and_pro_do_not_link() -> None:
     from ai_news_agent.related_coverage import related_display_ranks
 

@@ -8,8 +8,8 @@ from typing import Any, Literal
 
 from ai_news_agent.digest_request_builder import resolve_digest_request
 from ai_news_agent.followup_structured import is_structured_followup
-from ai_news_agent.intent import parse_digest_intent
-from ai_news_agent.request import DigestRequest
+from ai_news_agent.intent import parse_digest_intent, parse_explicit_topics
+from ai_news_agent.request import DigestRequest, huggingface_fields_from_structured_sources
 from ai_news_agent.source_settings import (
     build_public_counts,
     hidden_source_names,
@@ -46,6 +46,10 @@ _TOPIC_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(r"\btrending\s+(.+?)\s+(?:repos?\s+)?on\s+github\b", re.I),
     re.compile(r"\bsummar(?:y|ize|ise)\s+(?:the\s+)?(.+?)\s*\??$", re.I),
+    re.compile(
+        r"\b(?:digest|summary|overview)\s+(?:on|about|of|for)\s+(.+?)\s*\??$",
+        re.I,
+    ),
     re.compile(r"\b(?:news|updates?|releases?)\s+(?:about|on|in)\s+(.+?)\s*\??$", re.I),
     re.compile(
         r"\u5173\u4e8e\s*(.+?)\s*\u7684(?:\u6700\u65b0|\u65b0\u95fb|\u8fdb\u5c55)"
@@ -109,6 +113,14 @@ _TOPIC_TAIL = re.compile(
     re.I,
 )
 _TOPIC_HEAD = re.compile(r"^(?:the\s+)?(?:latest|recent|newest|most\s+recent)\s+", re.I)
+_TOPIC_OPTIONS_TAIL = re.compile(
+    r"\s+from\s+(?=[^,]*\b(?:juya|github|hugging\s*face|huggingface|openrouter|zhihu|bilibili)\b).*$"
+    r"|\s+(?:(?:this|last|past)\s+(?:week|month|7\s*days?|30\s*days?)|today)\b.*$"
+    r"|\s+in\s+(?:english|chinese)\b.*$"
+    r"|\s+for\s+(?:a\s+)?beginners?\b.*$"
+    r"|,\s*\d+\s*(?:items?|per|each)\b.*$",
+    re.I,
+)
 
 _BOUNDED_TIMEFRAMES = frozenset({"today", "this_week", "last_7_days", "this_month"})
 #: Periods that must exclude older items; a plain "today's digest" stays a generic ask.
@@ -203,7 +215,8 @@ def _topic_from_text(text: str) -> str | None:
 
 
 def _clean_topic(topic: str) -> str | None:
-    cleaned = _TRAILING_FILLER.sub("", topic).strip(" .,:;")
+    cleaned = _TOPIC_OPTIONS_TAIL.sub("", topic).strip(" .,:;")
+    cleaned = _TRAILING_FILLER.sub("", cleaned).strip(" .,:;")
     cleaned = _SOURCE_NAME_IN_TOPIC.sub(" ", cleaned)
     cleaned = _TOPIC_TAIL.sub("", cleaned.strip())
     cleaned = _TOPIC_HEAD.sub("", cleaned)
@@ -229,6 +242,63 @@ def _session_sources(context: ConversationContext) -> list[str]:
     hidden = hidden_source_names()
     visible = [name for name in context.connector_names if name not in hidden]
     return normalize_source_names(visible) if visible else []
+
+
+def _derived_hf_fields(sources: list[str], topics: list[str] | None) -> dict[str, str]:
+    if not topics or len(topics) != 1:
+        return {}
+    return huggingface_fields_from_structured_sources(
+        connector_names=sources,
+        topics=topics,
+        topics_explicit=True,
+    )
+
+
+def _hf_fields_for_final_request(
+    request: DigestRequest, topics: list[str] | None
+) -> dict[str, str]:
+    if (
+        request.huggingface_discovery_mode is not None
+        or request.huggingface_search is not None
+        or request.huggingface_pipeline_tag is not None
+    ):
+        return {}
+    return _derived_hf_fields(list(request.connector_names or []), topics)
+
+
+def _hf_request_fields(
+    parsed: DigestRequest,
+    sources: list[str],
+    topics: list[str] | None,
+) -> dict[str, str]:
+    if "huggingface" not in sources:
+        return {}
+    if (
+        parsed.huggingface_discovery_mode is not None
+        or parsed.huggingface_search is not None
+        or parsed.huggingface_pipeline_tag is not None
+    ):
+        fields = {
+            key: value
+            for key, value in {
+                "huggingface_discovery_mode": parsed.huggingface_discovery_mode,
+                "huggingface_search": parsed.huggingface_search,
+                "huggingface_pipeline_tag": parsed.huggingface_pipeline_tag,
+            }.items()
+            if value is not None
+        }
+        if topics and len(topics) != 1 and fields.get("huggingface_search"):
+            first_hint = _derived_hf_fields(sources, [topics[0]]).get(
+                "huggingface_search"
+            )
+            if (
+                first_hint
+                and str(fields["huggingface_search"]).casefold()
+                == first_hint.casefold()
+            ):
+                fields.pop("huggingface_search")
+        return fields
+    return _derived_hf_fields(sources, topics)
 
 
 def _infer_sources(text: str) -> list[str]:
@@ -257,14 +327,22 @@ def _digest_decision(text: str, *, context: ConversationContext) -> Conversation
         stored = _session_sources(context) if explicit is None else []
         if stored:
             sources = stored
-    topics = [topic] if topic else []
+    explicit_topics: list[str] | None = None
     if topic is not None:
         cleaned = _clean_topic(topic)
-        topics = [cleaned] if cleaned else []
+        explicit_topics = [cleaned] if cleaned else None
+    if explicit_topics is None:
+        explicit_topics = parse_explicit_topics(
+            text, explicit_selectors=explicit_selectors
+        )
+    hf_fields = _hf_request_fields(parsed, sources, explicit_topics)
+    if not explicit_topics and hf_fields.get("huggingface_search"):
+        explicit_topics = [str(hf_fields["huggingface_search"])]
     per_source, count_overrides = parse_message_item_counts(text)
     request = DigestRequest(
-        topics=topics or parsed.topics,
-        topics_are_filters=bool(topics),
+        topics=explicit_topics,
+        topics_are_filters=bool(explicit_topics),
+        **hf_fields,
         strict_timeframe=timeframe in _STRICT_TIMEFRAMES,
         timeframe=timeframe,
         items_per_source=per_source,
@@ -365,6 +443,7 @@ def _model_decision(
         request = DigestRequest(
             topics=topics,
             topics_are_filters=bool(topics),
+            **_derived_hf_fields(sources, topics),
             strict_timeframe=timeframe in _STRICT_TIMEFRAMES,
             timeframe=timeframe,
             items_per_source=_validated_count(raw.get("items_per_source")),
@@ -474,14 +553,16 @@ def _resume_decision(
     if _ANSWER_RECENT.search(answer):
         base = _digest_decision(f"{original} {answer}", context=context)
         if topic and base.request is not None:
-            return ConversationDecision(
-                intent="digest",
-                request=replace(
-                    base.request,
-                    topics=[topic],
-                    topics_are_filters=True,
-                ),
+            request = replace(
+                base.request,
+                topics=[topic],
+                topics_are_filters=True,
             )
+            request = replace(
+                request,
+                **_hf_fields_for_final_request(request, [topic]),
+            )
+            return ConversationDecision(intent="digest", request=request)
         return base
     if _ANSWER_GENERAL.search(answer):
         question = original if not topic else f"Explain {topic}"

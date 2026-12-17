@@ -39,6 +39,7 @@ const threadView = useTemplateRef<InstanceType<typeof Thread>>('threadView')
 const keysVm = computed<KeysVm>(() => ({
   readOnly: settings.credentials.readOnly,
   llmUnreadable: settings.credentials.llmUnreadable,
+  llmConfig: settings.credentials.llmConfig,
   draft: settings.keysDraft,
   rows: settings.credentials.rows,
   messages: settings.keysMessage,

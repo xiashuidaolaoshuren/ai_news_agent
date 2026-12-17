@@ -34,7 +34,9 @@ from ai_news_agent.credentials import (
     CredentialsProvider,
     MissingSecretKeyError,
     UnknownCredentialNameError,
+    sanitize_llm_base_url,
 )
+from ai_news_agent.llm import DEFAULT_OPENAI_BASE_URL_LABEL, DEFAULT_OPENAI_MODEL
 from ai_news_agent.source_settings import (
     SourceSettingsService,
     SourceSettingsValidationError,
@@ -84,9 +86,46 @@ def save_source_profile(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
 
 
+def _unavailable_field() -> dict[str, Any]:
+    return {"value": None, "source": "unavailable"}
+
+
+def _llm_config_summary(
+    provider: CredentialsProvider, *, fake: bool
+) -> dict[str, Any]:
+    unavailable = {"model": _unavailable_field(), "base_url": _unavailable_field()}
+    if fake:
+        return {"state": "fake", **unavailable}
+    llm = provider.resolve_llm()
+    if llm.status == "unreadable":
+        return {"state": "unreadable", **unavailable}
+    if not llm.api_key or llm.status not in ("ui", "env"):
+        return {"state": "unconfigured", **unavailable}
+
+    if llm.model:
+        model = {
+            "value": llm.model,
+            "source": llm.model_source or "environment",
+        }
+    else:
+        model = {"value": DEFAULT_OPENAI_MODEL, "source": "default"}
+
+    if llm.base_url:
+        safe = sanitize_llm_base_url(llm.base_url)
+        base_url = (
+            {"value": safe, "source": llm.base_url_source or "environment"}
+            if safe is not None
+            else _unavailable_field()
+        )
+    else:
+        base_url = {"value": DEFAULT_OPENAI_BASE_URL_LABEL, "source": "default"}
+    return {"state": "active", "model": model, "base_url": base_url}
+
+
 @router.get("/credentials", response_model=CredentialsOut)
 def list_credentials(
     provider: CredentialsProvider = Depends(get_credentials_provider),
+    application: Application = Depends(get_application),
 ) -> dict[str, Any]:
     rows = provider.statuses()
     return {
@@ -100,6 +139,7 @@ def list_credentials(
             }
             for row in rows
         ],
+        "llm_config": _llm_config_summary(provider, fake=application.fake),
     }
 
 
@@ -126,7 +166,7 @@ def save_llm_credentials(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except MissingSecretKeyError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return list_credentials(provider=provider)
+    return list_credentials(provider=provider, application=application)
 
 
 @router.delete("/credentials/llm", status_code=status.HTTP_204_NO_CONTENT)
@@ -178,6 +218,7 @@ def save_credential(
     name: str,
     body: CredentialUpdateIn,
     provider: CredentialsProvider = Depends(get_credentials_provider),
+    application: Application = Depends(get_application),
 ) -> dict[str, Any]:
     if name == "llm":
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Unknown credential")
@@ -189,7 +230,7 @@ def save_credential(
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except UnknownCredentialNameError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return list_credentials(provider=provider)
+    return list_credentials(provider=provider, application=application)
 
 
 @router.delete("/credentials/{name}", status_code=status.HTTP_204_NO_CONTENT)

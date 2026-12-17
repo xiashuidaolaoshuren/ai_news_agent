@@ -95,6 +95,40 @@ describe('toCredentialsVm', () => {
     expect(vm.llmUnreadable).toBe(true)
   })
 
+  it('maps the resolved LLM summary and keeps its per-field source', () => {
+    const vm = toCredentialsVm({
+      ...PAYLOAD,
+      llm_config: {
+        state: 'active',
+        model: { value: 'saved-model', source: 'saved' },
+        base_url: { value: 'https://llm.example:8443/v1', source: 'environment' },
+      },
+    })
+
+    expect(vm.llmConfig).toEqual({
+      state: 'active',
+      model: { value: 'saved-model', source: 'saved' },
+      baseUrl: { value: 'https://llm.example:8443/v1', source: 'environment' },
+    })
+  })
+
+  it('maps fake and unavailable summaries without inventing values', () => {
+    const vm = toCredentialsVm({
+      ...PAYLOAD,
+      llm_config: {
+        state: 'fake',
+        model: { value: null, source: 'unavailable' },
+        base_url: { value: null, source: 'unavailable' },
+      },
+    })
+
+    expect(vm.llmConfig).toEqual({
+      state: 'fake',
+      model: { value: null, source: 'unavailable' },
+      baseUrl: { value: null, source: 'unavailable' },
+    })
+  })
+
   it('reads the read-only flag from the missing secret key', () => {
     expect(
       toCredentialsVm({ secret_key_configured: false, credentials: [] }).readOnly,

@@ -39,4 +39,36 @@ def text_matches_topic(text: str, topic: str) -> bool:
     return all(any(alt.casefold() in haystack for alt in group) for group in token_groups)
 
 
-__all__ = ["text_matches_topic"]
+_CATALOG_ALIASES: dict[str, tuple[str, ...]] = {
+    **_TOPIC_ALIASES,
+    "agent": (*_TOPIC_ALIASES["agent"], "智能體"),
+    "agents": (*_TOPIC_ALIASES["agents"], "智能體"),
+}
+_CJK = re.compile(r"[一-鿿]")
+
+
+def catalog_text_matches_topic(text: str, topic: str) -> bool:
+    """Match a model-catalog topic using word boundaries and additive aliases."""
+    haystack = text.casefold()
+    groups: list[tuple[str, ...]] = []
+    for token in re.split(r"[\s\-_/]+", topic.casefold()):
+        if not token or token in _TOPIC_STOPWORDS:
+            continue
+        aliases = _CATALOG_ALIASES.get(token) or _CATALOG_ALIASES.get(token.rstrip("s"))
+        group = tuple(dict.fromkeys((token, *aliases))) if aliases else (token,)
+        groups.append(group)
+    if not groups:
+        return False
+
+    def matches(alternative: str) -> bool:
+        alt = alternative.casefold()
+        if _CJK.search(alt):
+            return alt in haystack
+        stem = alt[:-1] if alt.endswith("s") and len(alt) > 1 else alt
+        pattern = rf"(?<![a-z0-9]){re.escape(stem)}(?:s|ic)?(?![a-z0-9])"
+        return re.search(pattern, haystack) is not None
+
+    return all(any(matches(alt) for alt in group) for group in groups)
+
+
+__all__ = ["catalog_text_matches_topic", "text_matches_topic"]
