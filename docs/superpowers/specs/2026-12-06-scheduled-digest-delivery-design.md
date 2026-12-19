@@ -1,220 +1,190 @@
-# Scheduled digest delivery through a remote worker
+# Scheduled digest delivery (local first)
 
 Status: draft; not implemented; not yet grilled
-Date: 2026-12-06
+Date: 2026-12-06 (revised 2026-12-19: scope reduced to a local version; hosted design moved to [Future](#future-hosted-version))
 Review: pending a grilling session on the open questions below.
-Vocabulary: [CONTEXT.md](../../../CONTEXT.md). New terms introduced here (**Delivery worker**, **Digest schedule**, **Delivery channel**, **Delivery record**, **Share link**, **Server-made digest**, **Digest sync**) are proposed and must be added to CONTEXT.md once agreed.
-Decision: an ADR (proposed number 0017, "Remote scheduled delivery worker and pull-sync") is to be written after review.
-Related: [ADR-0013](../../adr/0013-global-source-profiles.md), [ADR-0014](../../adr/0014-owner-access-and-credential-boundary.md), [Settings and credentials](2026-10-20-settings-and-credentials-design.md), [Historical digest search](2026-08-28-milestone-8a1-web-api-and-sessions-design.md).
+Vocabulary: [CONTEXT.md](../../../CONTEXT.md). New terms introduced here (**Digest schedule**, **Scheduled run**, **Delivery channel**, **Delivery record**) are proposed and must be added to CONTEXT.md once agreed.
+Decision: an ADR (proposed "Local scheduled delivery through an OS-triggered tick") is to be written after review.
+Related: [ADR-0013](../../adr/0013-global-source-profiles.md), [ADR-0014](../../adr/0014-owner-access-and-credential-boundary.md), [Settings and credentials](2026-10-20-settings-and-credentials-design.md).
 
 ## Goal and status
 
-Let the owner receive a digest automatically every day through email, WeChat, and WhatsApp, without opening the app. The scheduler and everything it needs to produce and deliver a digest run on an always-on server (Railway is the intended host). The interactive product (browser UI, sessions, chat follow-ups, research, history search, Settings) stays on the owner's machine. Digests produced by the server are pulled into the local database so local history search and follow-ups can use them.
+Let the owner receive one digest a day through email, WeChat, and WhatsApp without opening the app. The first version runs entirely on the owner's machine. Its purpose is also to learn whether scheduled digests are actually used before any hosted deployment is built; see [Future](#future-hosted-version).
 
-This document records proposed behavior. It is a design specification, not an implementation plan. It does not claim that any worker, delivery, schedule, or sync capability exists today. Numerical limits and engineering details marked as open still require grilling and implementation planning.
+This document records proposed behavior. It is a design specification, not an implementation plan. It does not claim that any scheduling, delivery, or schedule-settings capability exists today. Numerical limits and engineering details marked as open still require grilling and implementation planning.
 
 ## Findings from the current implementation
 
-Inspected on 2026-12-06:
+Inspected on 2026-12-06 and 2026-12-19:
 
-- [`graph/workflow.py`](../../../src/ai_news_agent/graph/workflow.py) runs the digest pipeline (parse, collect, rank, summarize, persist, render) and imports only connectors, models, storage, and source settings. It does not depend on FastAPI, sessions, or the frontend. The same package can therefore run on a server without the interactive stack.
-- [`cli.py`](../../../src/ai_news_agent/cli.py) `digest` already composes the pieces a worker needs: `DigestStore`, `SourceSettingsService`, `CredentialsProvider`, `build_connectors`, `build_chat_model`, then `run_digest`, and it records credential health afterward.
-- [`rendering.py`](../../../src/ai_news_agent/rendering.py) provides Markdown and plain-text digest renderers, including editorial Juya output. No HTML renderer, no length-bounded renderer, and no per-channel formatting exists.
-- [`CredentialsProvider`](../../../src/ai_news_agent/credentials.py) stores encrypted overrides in SQLite with an `unreadable` state, and falls back to environment variables when no override exists. ADR-0014 forbids treating an unreadable override as unset.
-- [`api/app.py`](../../../src/ai_news_agent/api/app.py) owns a FastAPI `_lifespan`. Remote mode requires `AI_NEWS_AGENT_ACCESS_TOKEN`; every `/api/v1` route except `/health` requires it.
-- `AI_NEWS_AGENT_DATABASE_PATH` is documented in `.env.example` as "may be wired in future milestones". Deployment to a volume path requires it to be real.
-- Nothing in the codebase sends email or chat messages, runs on a schedule, or exports digests for another database.
+- [`graph/workflow.py`](../../../src/ai_news_agent/graph/workflow.py) runs the digest pipeline and does not depend on FastAPI, sessions, or the frontend. A scheduled run can call it directly.
+- [`cli.py`](../../../src/ai_news_agent/cli.py) `digest` already composes everything a scheduled run needs: `DigestStore`, `SourceSettingsService`, `CredentialsProvider`, `build_connectors`, `build_chat_model`, `run_digest`, then credential-health recording. A new command can reuse this composition rather than duplicate it.
+- [`rendering.py`](../../../src/ai_news_agent/rendering.py) offers Markdown and plain-text renderers, including editorial Juya output. It has no HTML renderer, no length-bounded renderer, and no per-channel formatting.
+- [`CredentialsProvider`](../../../src/ai_news_agent/credentials.py) stores encrypted overrides with an `unreadable` state, but only for a fixed set of known credential names (`CREDENTIAL_ENV_NAMES`, `LLM_ENV_NAMES`). Channel secrets therefore require extending that set; they are not accepted today.
+- Credential writes through Settings are loopback-only in local mode ([`api/auth.py`](../../../src/ai_news_agent/api/auth.py)). Channel secrets follow the same rule.
+- Nothing in the codebase sends email or chat messages, runs on a schedule, or records a delivery.
 
 ## Scope
 
-In scope for the first version:
+In scope for this version:
 
-- A **delivery worker**: a separately started process of the same package that runs the scheduler, generates digests, and delivers them.
+- One **digest schedule** for the single owner: enabled flag, time of day, timezone, source selection, enabled channels, and recipients.
+- A **scheduled run** command that an operating-system task starts on a fixed short interval.
 - Three **delivery channels**: email (SMTP), WeChat through a WeCom group bot webhook, and WhatsApp through Twilio with a pre-approved template.
-- One **digest schedule** for the single owner: time of day, timezone, source selection, enabled channels, and recipients.
-- A **share link** page so a short chat message can point to the full digest.
-- **Digest sync**: the local app pulls server-made digests into its own database.
-- A local Settings panel that edits the server's schedule through the local backend.
+- **Delivery records** that make each (local date, channel) delivery happen at most once.
+- A Settings section to edit the schedule and channel configuration, show channel status, and send a test.
 
-Out of scope for the first version:
+Out of scope for this version:
 
-- Multiple users, per-user schedules, subscriptions by visitors, or unsubscribing by link. The product remains single-owner (ADR-0014).
+- Any hosted deployment, remote worker, or database change (see [Future](#future-hosted-version)).
+- A public page for a digest. WhatsApp messages therefore carry no "read more" link.
+- Multiple users, multiple schedules, per-recipient preferences, or unsubscribing.
 - Personal WeChat automation through unofficial libraries.
 - WhatsApp free-form messaging outside an approved template.
-- Pushing locally made digests to the server. Sync is server to local only.
-- Running chat, follow-ups, research, or Settings on the server.
-- Replacing SQLite with a shared database.
-- Interactive replies from a channel (for example, answering a question over WhatsApp).
-- Telegram or other channels, though the channel interface must not preclude them.
+- Replies from a channel, or any inbound webhook.
+- Registering the operating-system task from the app.
 
-## Architecture
+## How a scheduled run works
 
 ```text
-Railway (always on)                              Owner's machine
--------------------                              ----------------
-Scheduler -> digest pipeline -> SQLite (volume)   Vue UI -> local service -> local SQLite
-                |                  ^                          |
-                v                  |                          | Settings: schedule
-        Delivery channels     Worker API  <------ proxy ------+ Sync: pull digests
-        (email/WeCom/Twilio)  (config, export, share, test)
+OS task (every 15 min) -> ai-news-agent scheduled-run
+    read schedule (SQLite)
+    not enabled, or not yet due, or already delivered today -> exit
+    otherwise: run digest pipeline -> persist -> render per channel -> send -> write delivery records
 ```
 
-The worker is the same Python package started with a different command. It mounts a worker API and the scheduler. It does not mount the sessions, research, history, or settings routers, and it does not need the encryption key file because it reads provider credentials from environment variables.
+- The owner installs one operating-system task, once, that runs `ai-news-agent scheduled-run` about every 15 minutes. Documentation provides the Windows Task Scheduler command and the cron and launchd equivalents. The task settings should allow a missed start to run as soon as possible after the machine wakes.
+- Each invocation is stateless apart from SQLite. It reads the schedule and the delivery records, decides whether a run is due, and exits when it is not.
+- A run is due when the schedule is enabled, the current time in the schedule's timezone is at or past the scheduled time, and no completed run exists for the current local date.
+- A run missed because the machine was off is run on the next invocation that occurs on the same local date. A day with no invocation after the scheduled time is skipped and recorded as missed, not sent late on the next day. (Open question 2.)
+- Only one scheduled run may be active at a time. An invocation that finds one active exits without work. The guard must survive a crashed run. (Open question 1.)
+- The run uses the schedule's source selection and topics, falling back to the owner's existing source profiles and output language for anything unset. It does not use a conversation or session.
+- The digest is persisted before any delivery. A delivery failure never removes or alters the persisted digest, and the digest remains openable in the normal history.
+- The digest is a normal digest. It appears in history and can be followed up on in the UI like any other, and is tagged as scheduled so the UI can distinguish it.
+- A scheduled run is bounded like an interactive digest: the existing source limits apply, and a run that exceeds a maximum duration is stopped and recorded as failed. (Open question 5.)
+- The command exits 0 when nothing was due or all attempted channels succeeded, and non-zero when a channel failed permanently or the pipeline failed, so the operating-system task history reflects problems.
 
-### Ownership of data
-
-- The server owns scheduled digests, the schedule, delivery records, and share links.
-- The local database owns sessions, research records, source profiles used for interactive digests, and imported copies of server-made digests.
-- Server-made digests are never edited locally. A local copy is a read-only import for history, search, and follow-ups.
-
-## Delivery worker
-
-- Started with a new command (proposed `ai-news-agent worker`). Refuses to start without `AI_NEWS_AGENT_ACCESS_TOKEN` (the remote-mode rule from ADR-0014 applies).
-- Starts the scheduler and the worker API in one process so both use the same SQLite file on the attached volume.
-- Starts when no LLM key is configured, as ADR-0014 requires; a scheduled run that needs one records a failure instead of crashing the process.
-- A scheduled run builds the same request a local digest would: the schedule's source selection, then the stored source profiles for any source it does not override. Server source profiles are stored on the server; they are separate from local source profiles.
-- A scheduled run uses the same pipeline as `digest`. Delivery occurs after the digest is persisted. A delivery failure never deletes or alters the persisted digest.
-- Scheduled runs share the existing limits on concurrent paid operations. At most one scheduled run is active per schedule.
+The 15-minute interval means a delivery may arrive up to one interval after the scheduled time. That is acceptable for a daily digest and avoids needing exact OS-level timing or an OS-task registration from the app.
 
 ## Digest schedule
 
-One schedule record, versioned, stored in the server database:
+One record stored in SQLite, edited through Settings:
 
 - enabled flag
-- time of day and IANA timezone (the schedule fires once per local calendar day)
-- source selection and optional topics, or "use the server's source profiles"
-- enabled channels and, per channel, the non-secret recipient fields (for example email addresses, the Twilio destination number)
-- output language and item-count settings follow the existing source-profile and output-language rules
+- time of day and IANA timezone; a run fires at most once per local calendar day
+- source selection and optional topics, or "use the owner's source profiles"
+- enabled channels and, per channel, the recipient fields that are not secret (for example email addresses, the Twilio destination number)
+- a last-checked timestamp written by every `scheduled-run` invocation, used to show whether the operating-system task appears to be running
 
-Behavior:
+Saving the schedule takes effect on the next invocation. Validation rejects an unknown timezone, an unknown source, a channel with missing required configuration, and an enabled schedule with no usable channel.
 
-- Changing the schedule takes effect without a redeploy. The scheduler reloads on every accepted change.
-- A run that was due while the worker was down is run once at startup if it is still within the same local day. Otherwise it is skipped and recorded as missed. (Open question 3.)
-- "Send test" runs the delivery path to the enabled channels now with the most recent server-made digest, or generates one if none exists, and is recorded like a scheduled delivery but marked as a test.
+Daylight-saving transitions and a schedule time that does not exist or occurs twice on a given date must still produce exactly one run for that local date. (Open question 3.)
 
 ## Delivery channels
 
-All channels implement one interface: given a rendered message and a recipient, send it and return a result that distinguishes success, retryable failure, and permanent failure. Each channel has its own renderer; none reuses the web UI's presentation.
+All channels implement one interface: given a rendered message and a recipient, send it and return a result distinguishing success, retryable failure, and permanent failure. Each channel has its own renderer; none reuses the web UI's presentation.
 
 | Channel | Transport | Message | Constraint that shapes the design |
 |---|---|---|---|
-| Email | SMTP over TLS | Full digest as HTML with a plain-text alternative | None beyond provider sending limits |
-| WeChat | WeCom group bot webhook | Compact Markdown: top headlines with links, plus a share link | WeCom Markdown messages have a size cap (about 4096 bytes); count bytes, not characters, because Chinese text is multi-byte |
-| WhatsApp | Twilio WhatsApp API | Approved template with variables: date, short summary, share link | Business-initiated messages outside the 24-hour window must use a pre-approved template; template variable length is limited |
+| Email | SMTP over TLS | Full digest as HTML with a plain-text alternative | Provider sending limits |
+| WeChat | WeCom group bot webhook | Compact Markdown: top headlines with links | WeCom Markdown messages have a size cap (about 4096 bytes); count bytes, not characters, because Chinese text is multi-byte |
+| WhatsApp | Twilio WhatsApp API | Approved template with variables: date and headlines | Business-initiated messages outside the 24-hour window must use a pre-approved template; variable length is limited; no public link target locally |
 
 Rules:
 
-- Channels are independent. One failing channel does not block or delay another, and a retry targets only the failed channel.
+- Channels are independent. One failing channel does not block another, and a retry targets only the failed channel.
 - A compact renderer truncates by whole items, never mid-item or mid-link, and states how many items were omitted.
-- Source content is untrusted. It must be escaped for each channel's format (HTML for email, Markdown for WeCom) so a source cannot inject markup or links that the renderer did not produce.
-- Channel secrets (SMTP password, WeCom webhook URL, Twilio account SID and auth token) are provider credentials. They are held as server environment variables, never returned by any API, never written to logs, and never pushed from the local app. The local app learns only whether each channel is configured.
-- The WeCom webhook URL contains its key and is treated as a secret.
+- Source content is untrusted. It is escaped for each channel's format (HTML for email, Markdown for WeCom) so a source cannot inject markup or links the renderer did not produce.
+- A WhatsApp channel without an approved template is reported as **not ready** and skipped. It is never replaced by free-form text. The Twilio sandbox is acceptable for trials but not treated as a configured production channel.
 - Personal WeChat is not a channel. A WeCom group can be viewed in personal WeChat through WeCom's own linking.
+- Rendered messages carry the digest's own source links only.
+
+## Credentials and configuration
+
+- Channel secrets are provider credentials: SMTP password, WeCom webhook URL (it contains its key), Twilio account SID and auth token. They are stored through `CredentialsProvider` with the same encryption, `unreadable`, and loopback-only-write rules as other credentials (ADR-0014). The set of known credential names is extended accordingly.
+- A saved channel secret that cannot be read blocks that channel and reports `unreadable`; it never falls back to an environment value silently (ADR-0014 decision 3).
+- The scheduled-run command resolves credentials exactly as `digest` does, so it needs the same `<database>.key` or `AI_NEWS_AGENT_SECRET_KEY` as the service.
+- API responses, logs, and the status view show only whether each secret is configured, never its value. Errors from SMTP, WeCom, and Twilio are redacted before being stored or shown, including recipient addresses and numbers beyond what is needed to identify the channel.
+- Non-secret channel fields (recipients, SMTP host and port, Twilio sender and template identifier) are stored with the schedule.
 
 ## Delivery records and idempotency
 
-- A **delivery record** is stored per (schedule, local date, channel, test-or-scheduled). It holds status, attempt count, timestamps, a provider message identifier when given, and a redacted error summary.
-- A scheduled delivery for a given (schedule, local date, channel) is sent at most once successfully. A duplicate trigger (double start, retry, catch-up) finds the existing record and does not resend.
-- Retryable failures are retried a bounded number of times with backoff; permanent failures are not retried and are surfaced to the owner. (Limits are open question 5.)
-- Records are queryable through the worker API so the local Settings panel can show the last result for each channel.
+- A **delivery record** is stored per (local date, channel, scheduled-or-test). It holds status, attempt count, timestamps, the digest it concerns, a provider message identifier when given, and a redacted error summary.
+- A scheduled delivery for a given (local date, channel) succeeds at most once. A duplicate invocation, a retry, or a catch-up finds the existing record and does not resend.
+- Retryable failures are retried on later invocations the same local date, up to a bounded attempt count, then marked failed. Permanent failures are not retried. (Open question 4.)
+- A run in which every channel failed is recorded as failed even though the digest was persisted.
+- Records are listed in Settings so the owner can see the last result per channel and recent history.
 
-## Share link
+## Settings section
 
-- Each server-made digest may have a **share link**: an unguessable random token that opens a read-only page of that digest without the owner token.
-- The page shows only that digest. It exposes no sessions, settings, other digests, or credentials, accepts no input, and sends no external requests that identify the visitor beyond what the digest's own links do.
-- Tokens are not derived from digest ids. A token can be revoked, and optionally expires. (Expiry policy is open question 6.)
-- Share links are used only to keep chat-channel messages short. Email carries the full digest and does not depend on the link.
+A "Scheduled digest" section in the existing Settings dialog:
 
-## Worker API
+- Edits the schedule and the non-secret channel fields.
+- Accepts channel secrets through the same write-only pattern as provider keys: the form shows configured or not configured, never the value.
+- Shows the last result for each channel, the next due time, and the last-checked time. When no invocation has occurred recently, it shows a clear notice that the operating-system task may not be installed, with a pointer to the setup instructions.
+- Provides **Send test**: sends a clearly labeled test message to the chosen channel, using the most recent digest or a fixed sample, without consuming that day's scheduled delivery. A test is recorded as a test.
+- New backend routes follow existing Settings conventions: owner token when configured, loopback-only credential writes, and entries in the OpenAPI contract that generates the frontend client.
 
-All routes except health and the share page require the owner access token (ADR-0014). Proposed surface, subject to planning:
+## Failure behavior
 
-- `GET /health`: unauthenticated; used by Railway health checks.
-- `GET/PUT /worker/schedule`: read and replace the schedule; `PUT` is validated and versioned.
-- `GET /worker/status`: configured channels (booleans only), next run time, and the latest delivery record for each channel.
-- `POST /worker/test-send`: run the delivery path now.
-- `GET /worker/export/digests?since=<cursor>`: server-made digests after a cursor, in a documented JSON shape.
-- `GET /share/<token>`: the unauthenticated, read-only share page.
-
-The worker API is separate from the local `/api/v1` contract. It must be added to the OpenAPI source of truth with its own generated client or equivalent so the local backend does not hand-write requests.
-
-## Local side
-
-### Server connection
-
-- The local backend stores the worker's base URL and its owner token as one provider credential, encrypted, with the same `unreadable` semantics as other credentials (ADR-0014). The browser never holds the worker's owner token.
-- The remote worker URL must be HTTPS unless the owner explicitly allows another destination, consistent with the endpoint rules for LLM base URLs.
-
-### Settings panel
-
-A "Server schedule" section in Settings that edits the schedule, shows which channels the server reports as configured, shows the latest delivery status for each channel, and offers **Send test**. The browser calls new local routes; the local backend forwards to the worker. Local routes require the existing local access rules. Failure to reach the worker is shown as such and does not alter the form's unsaved content.
-
-### Digest sync
-
-- A local `sync` operation (CLI command, a History action, and optionally on service start) calls the export endpoint with a stored cursor and imports new digests.
-- A digest is imported at most once. It is identified by a stable server-side identity stored with the local copy; the server's numeric ids are not reused locally, so existing `dN:rN` tokens and display ranks stay valid.
-- Imported digests keep their original generation time and are marked **server-made** so the UI can distinguish them. They appear in history and search like any other digest and are persist-only for follow-ups: opening one makes no live source calls (consistent with the existing history contract).
-- Sync is idempotent and resumable. A failed or partial sync leaves no half-imported digest.
-- Sync never deletes local data and never writes to the server.
-
-## Security and abuse
-
-- Worker routes require the owner token; failed attempts are throttled, request bodies are bounded, and concurrent paid operations are bounded (ADR-0014 decision 6 applies to the worker's deployment).
-- The share page and `/health` are the only unauthenticated routes. They need their own rate limits.
-- Redacted errors only: SMTP, webhook, and Twilio errors must not echo credentials or full recipient addresses into API responses or logs.
-- The export response contains digest content, not credentials, schedule secrets, or delivery provider responses.
-- A compromised worker token can read digests and change the schedule but cannot read channel secrets, because they are never exposed through the API.
-
-## Failure and operational behavior
-
-- **Worker down at the scheduled time:** see catch-up rule above.
-- **LLM unavailable or unreadable:** the run is recorded as failed. Whether to deliver an apology/notice to channels is open question 4.
+- **Machine off at the scheduled time:** see the catch-up rule above.
+- **LLM unreadable or not configured:** the run records a failure with that reason; nothing is sent.
 - **Partial source failure:** same partial-results rules as interactive digests; the delivered message states which sources failed.
-- **All sources fail or no eligible results:** no digest is sent as if it were normal; the empty outcome is recorded and, per open question 4, optionally reported.
-- **Volume loss or restore:** the server database is the only copy of server-made digests until synced; sync cadence therefore also acts as a backup. Backup of the volume is out of scope.
-- **Region and egress:** some sources (notably Bilibili) may block datacenter IPs. A scheduled run reports a per-source failure rather than failing the whole digest.
+- **No eligible results or all sources failed:** nothing is sent as a normal digest; the outcome is recorded.
+- **SMTP, WeCom, or Twilio unavailable:** that channel is retried within bounds; other channels are unaffected.
+- **Scheduled-run command crashes:** the active-run guard must not block later invocations indefinitely.
+- **Notifying the owner of failures:** out of scope; failures are visible in Settings and in the operating-system task history. (Open question 6.)
 
 ## Acceptance scenarios
 
-1. The schedule is set to 08:00 Asia/Shanghai with email and WeCom enabled. At 08:00 local time one digest is generated and persisted, one email with the full digest is sent, and one WeCom message with the compact digest and a share link is sent. Two delivery records show success.
-2. SMTP is down. The WeCom message is still sent; the email record shows a retryable failure and is retried within bounds without regenerating the digest or resending to WeCom.
-3. The worker process starts twice in the same minute, or restarts after a successful send. No channel receives a second copy for that local date.
-4. A digest with 12 items and long Chinese summaries is rendered for WeCom. The message is at most the byte cap, contains whole items only, and states how many were omitted.
-5. A source's content contains HTML and Markdown control characters. Email and WeCom output show it as literal text.
-6. The owner changes the time in local Settings. The worker's next run time changes without a redeploy, and a stale version cannot overwrite a newer one.
-7. The owner runs sync after three scheduled days. Three digests appear in local history, tagged server-made; running sync again imports nothing; history search finds them without any live network call.
-8. A visitor opens a share link, then the same path with one character changed. The first shows the digest; the second shows nothing about the digest or the worker.
-9. The local app stores the worker token under an encryption key that is later lost. The Settings panel reports the server connection as unreadable and blocks use of it until restored, replaced, or deleted; it does not fall back to anything else.
-10. `GET /worker/status` and every response containing channel configuration never contain a secret value.
+1. A schedule is set to 08:00 Asia/Shanghai with email and WeCom enabled. The task fires at 08:00, 08:15, and later. Exactly one digest is generated and persisted, one email with the full digest and one WeCom message are sent, and two delivery records show success.
+2. SMTP is down. The WeCom message is sent; the email record shows a retryable failure and is retried on a later invocation the same day without regenerating the digest or resending to WeCom.
+3. Two invocations overlap. Only one performs work; no channel receives a second copy.
+4. The machine was off until 09:40 the same day. The first invocation after wake delivers that day's digest once. If it stayed off until the next day, that earlier day is recorded as missed and nothing is sent late.
+5. A digest with 12 items and long Chinese summaries is rendered for WeCom. The message is at most the byte cap, contains whole items only, and states how many were omitted.
+6. A source's content contains HTML and Markdown control characters. Email and WeCom output show it as literal text.
+7. The WhatsApp template is not configured. The channel shows not ready, is skipped, and the other channels are unaffected.
+8. The owner changes the time in Settings. The next invocation uses the new time. Sending a test does not prevent that day's scheduled delivery.
+9. A saved SMTP password cannot be decrypted. The email channel reports `unreadable` and sends nothing; other channels still send.
+10. No secret value appears in any API response, log line, delivery record, or error shown in the UI.
+11. No invocation has happened for 24 hours. Settings shows that the operating-system task may not be running.
+12. A scheduled digest opens in history and accepts follow-ups like any other digest.
 
 ## Test strategy to plan for
 
-Strict TDD is plausible for the decision logic: schedule next-run and catch-up rules, idempotency keys, byte-bounded truncation, escaping, delivery result classification, export cursor and import idempotency. Channel transports are tested against fake SMTP and HTTP servers; real-provider tests are opt-in and clearly marked live. Frontend panel behavior is covered by component tests. Visual layout and live provider approval flows are verification, not TDD. The plan should state `TDD suitable: partial` and name the slices.
+Strict TDD is plausible for the decision logic: the due-time rule across timezones and DST, catch-up and missed-day handling, delivery idempotency keys, active-run guard, byte-bounded truncation, escaping, result classification and retry bounds, and schedule validation. Channel transports are tested against fake SMTP and fake HTTP servers; real-provider checks are opt-in and clearly marked live. Frontend behavior is covered by component tests. The visual layout, the real operating-system task, and Twilio template approval are verification, not TDD. The plan should state `TDD suitable: partial` and name the slices.
 
 ## Open questions for grilling
 
-1. **Scheduler and process model.** One process with APScheduler, or Railway cron invoking a one-shot command plus a separate web service? How is single-instance enforced if Railway ever runs two replicas? Is SQLite on a volume acceptable for a process that is both writer and web server?
-2. **Server source profiles.** Does the server keep its own source profiles, receive a snapshot from local at push time, or take them from the schedule alone? What happens when local and server profiles diverge?
-3. **Missed-run policy.** Catch-up once on startup, skip, or deliver late with a note? How is "within the same local day" defined across DST and timezone changes?
-4. **Failure notices.** Should the owner be notified through any channel when a scheduled run fails or yields nothing? Which channel, and how to avoid a notice loop when the failing channel is the notification path?
-5. **Retry and rate limits.** Attempt counts, backoff, and per-channel limits (SMTP daily limits, Twilio and WeCom rate limits).
-6. **Share links.** Expiry, revocation UI, whether a digest's share link survives sync/export, and whether the page needs a robots/no-index policy.
-7. **Export contract.** Cursor semantics (id, timestamp, or opaque), page size, handling of digests edited or deleted on the server, and schema versioning between server and local versions that may be deployed at different times.
-8. **Identity on import.** The exact stable identity stored with imported digests, and how it interacts with the existing `dN:rN` tokens, related coverage, and history search.
-9. **Credential boundary.** Is "channel secrets only in Railway Variables" acceptable ergonomically, or should some be settable through the worker API? If settable, what encryption key does the server use and how does it survive redeploys?
-10. **Twilio template.** Exact template text and variable constraints, how long approval takes, and what happens to scheduled sends while no template is approved (the sandbox is not suitable for the stated use).
-11. **Recipient model.** Multiple recipients per channel, or exactly one? Multiple recipients raises consent, unsubscribe, and abuse questions that the single-owner scope currently avoids.
-12. **Content policy.** Should chat and WhatsApp messages include summaries of items, or only titles and links? Do any source licenses or the Zhihu terms restrict redistribution of content in outbound messages?
-13. **Deployment shape.** Region choice, volume sizing, health-check path, resource limits, how migrations run on startup, and how local and server versions are kept compatible.
-14. **Local sync trigger.** Manual only, on service start, or periodic while the local service runs?
-15. **Observability.** What the owner can see about worker health from local Settings, and where worker logs go.
+1. **Active-run guard.** A SQLite lock row with a heartbeat or expiry, an OS-level lock file, or the delivery record itself? How does a crashed run release it?
+2. **Catch-up rule.** Is "same local date only" right, or should a run delivered late the next morning be allowed, perhaps with a note? What if the machine is on only in the evening?
+3. **Time handling.** Behavior for nonexistent or repeated local times at DST changes, and for a timezone change between invocations.
+4. **Retry and limits.** Attempt count, spacing across 15-minute ticks, per-channel rate limits (SMTP daily caps, Twilio and WeCom limits).
+5. **Run bounds.** Maximum duration, and whether a scheduled digest uses the same item counts and limits as an interactive one.
+6. **Failure visibility.** Is Settings plus OS task history enough, or should a failed run notify the owner on a working channel? How to avoid a failure notice that depends on the failed channel?
+7. **Source selection.** Does the schedule keep its own sources and topics, or always follow the owner's current source profiles? What happens when a profile later changes?
+8. **Credential names.** The exact new credential names and the secret versus non-secret field split for each channel, and how credential health records channel results.
+9. **Recipients.** Exactly one recipient per channel, or several? Several raises consent and abuse questions the single-owner scope currently avoids.
+10. **Content policy.** Full summaries versus titles and links in WeCom and WhatsApp, and whether any source's terms restrict redistributing content in outbound messages.
+11. **Twilio template.** Exact template text and variable limits, expected approval time, and how scheduled sends behave until it is approved.
+12. **Scheduled tag.** How a digest is marked as scheduled in storage and in the UI without breaking existing `dN:rN` references or history search.
+13. **Setup instructions.** Where the OS-task setup lives (README, a generated command from Settings, or both), and whether Settings can detect a missing task beyond the last-checked time.
+14. **Command surface.** The `scheduled-run` flags (database path, dry run, forced run) and exit codes.
+15. **Platforms.** Windows Task Scheduler is the primary target; how far cron and launchd support goes in the first version.
 
-## Implementation planning still required
+## Future hosted version
 
-- Decide the open questions above and record the decisions in the ADR.
-- Define the worker entrypoint, configuration source, and the database path override.
-- Define the schedule, delivery-record, share-link, and import-identity storage schemas and migrations.
-- Define the export JSON schema and the worker API's OpenAPI contract and generated client.
-- Specify each channel's renderer, escaping, and limits, and a fake transport for tests.
-- Specify the local credential, proxy routes, Settings panel, and sync entry points.
-- Produce a type-1 plan with `TDD suitable` per slice, then type-2 plans per subtask.
+Not part of this version. Recorded so the local work does not preclude it and so the decision is not lost.
+
+Reuse: the delivery interface, per-channel renderers, delivery records, schedule model, and credential handling are intended to carry over unchanged. Only the 15-minute operating-system tick would be replaced by an in-service scheduler.
+
+Discussed hosted shape (2026-12-06 to 2026-12-19), all still to be grilled and written up as separate specs and ADRs if pursued:
+
+- The whole app, not just the scheduler, on Railway: a single owner-only instance with the scheduler inside the FastAPI lifecycle, so there is one database and no digest sync. The local machine becomes a development environment (`--fake`, tests).
+- Railway Postgres on the private network (no public endpoint) instead of SQLite. This is a separate, larger milestone: the nine raw-`sqlite3` modules, PRAGMA-based migrations, test fixtures, and fake mode would move to a Postgres-backed repository layer with Alembic migrations, and tests and local development would then need Postgres. Supabase was considered and set aside because it adds a public Data API to lock down, a second provider, and cross-network latency, and the app uses none of its extras.
+- The frontend on Vercel as a public static bundle, with the API behind Cloudflare Access plus the owner token across sibling subdomains with credentialed CORS, or a Vercel rewrite after checking long SSE streams through it. Preview deployments must not reach the production API.
+- Prerequisites from ADR-0014 decision 6 that do not exist today and would be required before any exposure: throttling of failed authentication, bounded request bodies, and bounded concurrent paid operations. Also a CSP and a review of Markdown and HTML rendering, the Fernet key held as a platform secret, and tested backups.
+- Repository hygiene for deploy-on-push: CI with a Postgres service, protected `main`, secret scanning with push protection, Dependabot, no secrets in workflows triggered by forks.
+- A WhatsApp "read more" link would require an unauthenticated, unguessable, read-only share page, exempt from the access layer.
+
+Signals that would justify revisiting hosting: scheduled digests are read regularly, the owner's machine is often off at the scheduled time, or reading and following up from a phone becomes a real need.
