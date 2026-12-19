@@ -153,8 +153,8 @@ A durable browser conversation thread that owns ordered chat messages, session-s
 _Avoid_: An HTTP cookie/session token, an ephemeral browser tab, a user account or authorization boundary, multiple simultaneous requests in one session, treating all sessions as one global latest-digest context, using a session to limit historical digest search, making an older targeted digest the latest context
 
 **Shared-interface context**:
-The latest saved digest that does not belong to a browser session. CLI structured follow-ups inspect this context, independently of every browser Session.
-_Avoid_: Global latest across every interface, a Session's context, a browser-created digest changing CLI follow-up behavior
+The latest saved manual digest that does not belong to a browser session. CLI structured follow-ups inspect this context, independently of every browser Session and of scheduled digests.
+_Avoid_: Global latest across every interface, a Session's context, a browser-created digest or a scheduled digest changing CLI follow-up behavior
 
 **Session Request**:
 One durable user-initiated chat execution within a Session, from accepted user message to one terminal outcome: succeeded, failed, cancelled, or interrupted. Its identity is bound to the original submission: message, target, action, and explicit options. An identical retry replays it; a different submission under that identity is refused.
@@ -232,6 +232,36 @@ _Avoid_: Treating the whole digest as empty, hiding the failed source
 A new collection that repeats a previous request's resolved options, using fresh data and the provider credentials current at the new run.
 _Avoid_: Replaying the saved response, re-resolving the original message against settings changed since that run
 
+### Scheduled delivery
+
+**Digest schedule**:
+The single-owner configuration defining when a daily digest should run (time of day, IANA timezone, enabled flag), which sources and optional topic it selects, and which confirmed delivery channels receive it.
+_Avoid_: A browser Session, a per-conversation source selection, an OS task definition containing secrets
+
+**Scheduled check**:
+One invocation of the scheduled-run CLI command triggered by the operating-system task (typically every 15 minutes). It checks whether a scheduled run or retry is due and records when it last ran unless executed as a dry run.
+_Avoid_: A daily digest, a delivery attempt, claiming a quiet check cleared an earlier delivery failure
+
+**Scheduled run**:
+One local calendar date's digest obligation, covering generation, persistence, and per-channel dispatch. A retry of generation or delivery belongs to the same scheduled run rather than creating a new daily digest.
+_Avoid_: A single 15-minute check, a manual Run again, a second digest for the same local date
+
+**Scheduled digest**:
+A saved digest produced by a scheduled run. It belongs to no browser Session until the owner chooses Start chat, and it never replaces Shared-interface context even if that chat is deleted.
+_Avoid_: Calling it a Session digest, letting it displace manual CLI follow-up context, creating a browser conversation automatically
+
+**Delivery channel**:
+An outbound destination transport that accepts a rendered digest message (email via SMTP over verified TLS, WeCom group bot webhook, or approval-gated Twilio WhatsApp). Each channel holds one confirmed destination in v1 and reports provider acceptance separately from actual receipt.
+_Avoid_: Personal WeChat automation, free-form WhatsApp outside an approved template, treating provider acceptance as guaranteed inbox delivery
+
+**Delivery attempt**:
+One submission of a rendered message to a delivery channel's provider. Outcomes distinguish accepted by provider, retryable rejection, permanent failure, and unknown outcome (where acceptance cannot be confirmed and automatic retries stop).
+_Avoid_: Treating an unknown outcome as safely retryable, counting a retry as a new scheduled run, conflating test sends with scheduled deliveries
+
+**Delivery record**:
+The persisted status and history of a scheduled channel delivery (keyed by scheduled date, channel, and scheduled kind) or of an individual test send, including attempt count, timestamps, provider identifier when returned, and redacted errors.
+_Avoid_: Storing raw secrets or unredacted provider errors, overwriting test sends or merging them into the scheduled delivery slot
+
 ### Shared
 
 **NewsItem**:
@@ -263,7 +293,7 @@ The shared credential that identifies the single owner of a remotely reachable a
 _Avoid_: Per-user login, a provider API key, treating a browser conversation as a security boundary
 
 **Provider credential**:
-A credential the app uses to call a source or a language-model service.
+A credential the app uses to call a source, a language-model service, or a delivery service.
 _Avoid_: The owner access token, a per-conversation secret
 
 **Unreadable credential override**:
