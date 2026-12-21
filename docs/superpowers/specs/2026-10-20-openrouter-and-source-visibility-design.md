@@ -2,7 +2,7 @@
 
 Status: agreed
 Date: 2026-10-20
-Review: agreed 2026-10-20. Vocabulary: [CONTEXT.md](../../../CONTEXT.md). Decisions: [ADR-0012](../../adr/0012-openrouter-source-role-and-related-coverage.md).
+Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Decisions: [ADR-0012](../../adr/0012-openrouter-source-role-and-related-coverage.md).
 
 ## Goal
 

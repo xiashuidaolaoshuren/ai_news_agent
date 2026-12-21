@@ -12,7 +12,7 @@ Amended: 2026-08-27 (Milestone 6.5: persist-only Hugging Face family card and Zh
 
 Build a local-first, on-demand AI News Research Chatbot for personal learning. The user asks for an AI digest, and the agent collects recent AI-related signals from distinct source roles — default **Juya** curated bulletin, opt-in **GitHub** trending-repo ecosystem signals, and opt-in **Bilibili** video discovery — ranks and presents them in a kind-aware way, summarizes them in their source language, explains why they matter, suggests follow-up learning actions, and stores source traces for verification and follow-up chat.
 
-OpenClaw is included as a planned Milestone 3 interface adapter, not as the MVP foundation. Domain language lives in `CONTEXT.md`; architectural source-role decisions live in `docs/adr/0001-source-role-split.md`.
+OpenClaw is included as a planned Milestone 3 interface adapter, not as the MVP foundation. Domain language lives in `GLOSSARY.md`; architectural source-role decisions live in `docs/adr/0001-source-role-split.md`.
 
 ## Goals
 
@@ -525,7 +525,7 @@ Automated LLM-as-judge evaluation can be added later after the workflow stabiliz
 
 ### Milestone 5: Source Role Split (before broader expansion)
 
-Prerequisite for Milestone 6. Implements ADR-0001 / `CONTEXT.md` source language:
+Prerequisite for Milestone 6. Implements ADR-0001 / `GLOSSARY.md` source language:
 
 - Extract a first-class **Juya** connector (`SourceKind.JUYA`); stop routing bulletin ingestion through GitHub / `github_manual_urls`
 - Re-purpose **GitHub** toward topic trending-repo discovery (stars × recency heuristic); remove Juya website/RSS ownership from the GitHub connector

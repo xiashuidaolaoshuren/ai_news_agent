@@ -22,7 +22,7 @@ Port the approved OpenDesign prototype (`research-chat-prototype.html`, project 
 
 | Question | Winner |
 |---|---|
-| Does a screen, field or action exist? | This spec and `CONTEXT.md` |
+| Does a screen, field or action exist? | This spec and `GLOSSARY.md` |
 | Look of an approved screen (layout, type, density, motion) | Prototype and its token blocks |
 | Data shape, IDs, pagination, errors | The `/api/v1` OpenAPI contract |
 | Empty / loading / error / forbidden states | Real states, styled like the prototype |
@@ -221,7 +221,7 @@ Backend tests, in the existing GitHub and digest-view files, plus a new trending
 | HF "Quantized from / Fine-tune of" | not projected | F5. Show the base model id; the "Quantized from / Fine-tune of" label is dropped unless the backend adds the relation |
 | History result topic and topic dropdown | no per-result topic, no vocabulary | F6 for display; filter becomes free text |
 | GitHub "+N today" | not on the REST repo payload | F7. Show `+N today` only when `stars_today` is set |
-| Juya "No. 34" issue number | `issue.id` is a source id | Dropped; CONTEXT.md forbids inventing issue numbers |
+| Juya "No. 34" issue number | `issue.id` is a source id | Dropped; GLOSSARY.md forbids inventing issue numbers |
 | Source chips on user messages after reload | not persisted | Shown only for messages sent in the current page session |
 | Mono initials avatar | `owner.type`, null `avatar_url` | Client-side fallback only; not a backend field |
 | FAKE MODE badge and toggle | `GET /health` `fake` | Badge only; toggle dropped |

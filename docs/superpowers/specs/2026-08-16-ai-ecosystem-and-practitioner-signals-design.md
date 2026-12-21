@@ -13,7 +13,7 @@ Milestone 6 expands the digest with two opt-in sources that have distinct produc
 
 This replaces the former “Broader Research Sources” scope. arXiv and generic RSS are deferred rather than represented by Zhihu, because Zhihu is secondary practitioner evidence rather than primary academic evidence. The bare-digest default remains Juya-only.
 
-Domain terminology is defined in `CONTEXT.md`. Architectural decisions live in `docs/adr/0002-milestone-6-ecosystem-and-practitioner-signals.md` and, for rank follow-up, `docs/adr/0005-persist-only-rank-deep-dive.md`. This design amends the Milestone 6 and 6.5 sections of `2026-05-02-ai-news-research-agent-design.md`.
+Domain terminology is defined in `GLOSSARY.md`. Architectural decisions live in `docs/adr/0002-milestone-6-ecosystem-and-practitioner-signals.md` and, for rank follow-up, `docs/adr/0005-persist-only-rank-deep-dive.md`. This design amends the Milestone 6 and 6.5 sections of `2026-05-02-ai-news-research-agent-design.md`.
 
 Milestone 6 ships collection, ranking, rendering, and tools. It preserves existing structured follow-up phrases and OpenClaw path taxonomy; it does not specialize Hugging Face or Zhihu rank replies. **Milestone 6.5** is that follow-up gap: kind-specific **rank deep-dives** from persisted evidence, before Milestone 7 memory/scheduling/deployment.
 

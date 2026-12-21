@@ -17,4 +17,4 @@ Milestone 6 shipped Hugging Face and Zhihu through the digest pipeline but left 
 
 - `format_rank_item` gains Hugging Face / Zhihu branches; Juya heuristics stay first.
 - Family card and insight card field lists live in the Milestone 6.5 section of `docs/superpowers/specs/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md`.
-- Domain terms: **rank deep-dive**, **Hugging Face family card**, **Zhihu practitioner-insight card** in `CONTEXT.md`.
+- Domain terms: **rank deep-dive**, **Hugging Face family card**, **Zhihu practitioner-insight card** in `GLOSSARY.md`.

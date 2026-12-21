@@ -3,7 +3,7 @@
 Status: agreed design (grilled 2026-12-19); not implemented
 Date: 2026-12-06 (revised 2026-12-19: rescoped to local v1, then updated with grilling decisions)
 Review: grilling completed 2026-12-19; provider-specific facts listed under [To verify before live release](#to-verify-before-live-release).
-Vocabulary: [CONTEXT.md](../../../CONTEXT.md). Adds **Digest schedule**, **Scheduled run**, **Scheduled check**, **Delivery channel**, **Delivery attempt**, **Delivery record**, and **Scheduled digest**, and narrows **Shared-interface context** and **Provider credential**.
+Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Adds **Digest schedule**, **Scheduled run**, **Scheduled check**, **Delivery channel**, **Delivery attempt**, **Delivery record**, and **Scheduled digest**, and narrows **Shared-interface context** and **Provider credential**.
 Decision: [ADR-0017](../../adr/0017-local-scheduled-digest-delivery.md).
 Related: [ADR-0013](../../adr/0013-global-source-profiles.md), [ADR-0014](../../adr/0014-owner-access-and-credential-boundary.md), [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md), [Settings and credentials](2026-10-20-settings-and-credentials-design.md).
 
@@ -26,7 +26,7 @@ Inspected on 2026-12-06, 2026-12-19, and during grilling:
 - Credential writes through Settings are loopback-only in local mode ([`api/auth.py`](../../../src/ai_news_agent/api/auth.py)). Delivery controls follow the same rule, extended to non-secret routing fields such as SMTP host and destinations.
 - [`source_settings.py`](../../../src/ai_news_agent/source_settings.py) requires confirmation before summarizing more than 20 Juya stories under **Juya all**.
 - [`repositories/digest_store.py`](../../../src/ai_news_agent/repositories/digest_store.py) selects the latest digest with `session_id IS NULL` for CLI follow-ups. Scheduled digests must be excluded from that default.
-- [`services/session_service.py`](../../../src/ai_news_agent/services/session_service.py) rejects targeted follow-ups if the digest does not belong to that conversation, and [History show](../../../CONTEXT.md) is read-only. Scheduled digests therefore need an explicit on-demand chat association.
+- [`services/session_service.py`](../../../src/ai_news_agent/services/session_service.py) rejects targeted follow-ups if the digest does not belong to that conversation, and [History show](../../../GLOSSARY.md) is read-only. Scheduled digests therefore need an explicit on-demand chat association.
 - Nothing in the codebase sends email or chat messages, runs on a schedule, or records a delivery.
 
 ## Scope
