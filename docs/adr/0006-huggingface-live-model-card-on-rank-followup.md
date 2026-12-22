@@ -1,6 +1,6 @@
 # Hugging Face live model-card on rank follow-up
 
-Status: accepted
+Status: accepted. **Supersedes** [ADR-0005](0005-persist-only-rank-deep-dive.md) for Hugging Face model-card enrichment only.
 
 Milestone 6.5 made Hugging Face rank follow-up a persist-only **family card** (ADR-0005). Collect-time `cardData=True` saves a short card summary, but practitioners often want the full model-card README. We now live-fetch the family representative's model-card README once on rank follow-up or `get_source_trace`, upsert the bounded text into `NewsItem.raw_snippet`, and reuse it on later follow-ups. Trending, downloads, and likes stay digest-time; only the snippet can reflect live Hub state after a successful fetch. Zhihu remains persist-only. This supersedes ADR-0005 for Hugging Face model-card enrichment only—not for Hub re-list, git clone, or Also-variant READMEs.
 
