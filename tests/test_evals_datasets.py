@@ -9,10 +9,12 @@ import pytest
 from evals.datasets.loader import (
     DEFAULT_ASK_DATASET,
     DEFAULT_DIGEST_DATASET,
+    DEFAULT_RESEARCH_DATASET,
     DEFAULT_ROUTING_DATASET,
     DEFAULT_TOOL_AGENT_DATASET,
     load_ask_cases,
     load_digest_cases,
+    load_research_cases,
     load_routing_cases,
     load_tool_agent_cases,
 )
@@ -109,3 +111,32 @@ def test_default_tool_agent_dataset_loads_and_covers_inspection_and_search() -> 
         "search_juya_ai_news",
         "search_bilibili_ai_news",
     }.issubset(all_allowed)
+
+
+def test_default_research_dataset_loads_and_covers_all_categories_and_languages() -> None:
+    cases = load_research_cases(DEFAULT_RESEARCH_DATASET)
+
+    assert len(cases) == 12
+    assert len({c.id for c in cases}) == 12
+    categories = {c.category for c in cases}
+    assert categories == {
+        "single_hop",
+        "multi_hop",
+        "prompt_injection",
+        "scope_boundary",
+        "partial_gap",
+        "estimate",
+        "budget_pressure",
+        "seed_reuse",
+    }
+    assert any(c.language == "en" for c in cases)
+    assert any(c.language == "zh" for c in cases)
+    assert any(c.approved_scopes for c in cases)
+    assert any(not c.allow_retrieval for c in cases)
+    assert any(c.category == "prompt_injection" for c in cases)
+    assert any(c.category == "estimate" for c in cases)
+    assert any(c.category == "budget_pressure" for c in cases)
+    for case in cases:
+        assert case.entry["source_url"] if isinstance(case.entry, dict) else case.entry.source_url
+        assert case.question.strip()
+        assert case.expected.allowed_stop_reasons

@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from evals.models import CallUsage
 from evals.telemetry import (
+    InstrumentedAsyncOpenAIClient,
     InstrumentedOpenAIClient,
     InstrumentedToolCallModel,
     ToolTraceRecorder,
@@ -219,3 +220,82 @@ def test_instrumented_tool_call_model_captures_usage_and_trace() -> None:
         asyncio.run(err_wrapped.ainvoke([HumanMessage(content="hi")]))
     assert len(err_recorder.calls) == 1
     assert err_recorder.calls[0].error == "RuntimeError: tool_boom"
+
+
+class _FakeAsyncCompletions:
+    def __init__(self, *, response: Any = None, exc: Exception | None = None) -> None:
+        self._response = response
+        self._exc = exc
+        self.calls: list[dict[str, Any]] = []
+
+    async def create(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append({"args": args, "kwargs": kwargs})
+        if self._exc is not None:
+            raise self._exc
+        return self._response
+
+
+class _FakeAsyncClient:
+    def __init__(self, completions: _FakeAsyncCompletions) -> None:
+        self.chat = SimpleNamespace(completions=completions)
+
+
+def test_instrumented_async_client_records_usage_and_latency() -> None:
+    response = SimpleNamespace(
+        usage=SimpleNamespace(prompt_tokens=300, completion_tokens=80, total_tokens=380),
+        choices=[SimpleNamespace(message=SimpleNamespace(content='{"action": "stop"}'))],
+    )
+    inner = _FakeAsyncClient(_FakeAsyncCompletions(response=response))
+    recorder = UsageRecorder()
+    client = InstrumentedAsyncOpenAIClient(
+        inner, recorder, role="agent", operation="research"
+    )
+
+    got = asyncio.run(
+        client.chat.completions.create(
+            model="deepseek-flash",
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    )
+
+    assert got is response
+    assert len(recorder.calls) == 1
+    call = recorder.calls[0]
+    assert call.role == "agent"
+    assert call.operation == "research"
+    assert call.model == "deepseek-flash"
+    assert call.prompt_tokens == 300
+    assert call.completion_tokens == 80
+    assert call.total_tokens == 380
+    assert call.latency_ms >= 0.0
+    assert call.error is None
+
+
+def test_instrumented_async_client_handles_missing_usage() -> None:
+    response = SimpleNamespace(choices=[])
+    inner = _FakeAsyncClient(_FakeAsyncCompletions(response=response))
+    recorder = UsageRecorder()
+    client = InstrumentedAsyncOpenAIClient(inner, recorder, role="agent")
+
+    asyncio.run(client.chat.completions.create(model="deepseek-flash", messages=[]))
+
+    assert len(recorder.calls) == 1
+    call = recorder.calls[0]
+    assert call.prompt_tokens is None
+    assert call.completion_tokens is None
+    assert call.total_tokens is None
+    assert call.error is None
+
+
+def test_instrumented_async_client_records_exception_and_reraises() -> None:
+    inner = _FakeAsyncClient(_FakeAsyncCompletions(exc=RuntimeError("async_boom")))
+    recorder = UsageRecorder()
+    client = InstrumentedAsyncOpenAIClient(inner, recorder, role="agent")
+
+    with pytest.raises(RuntimeError, match="async_boom"):
+        asyncio.run(client.chat.completions.create(model="deepseek-flash", messages=[]))
+
+    assert len(recorder.calls) == 1
+    call = recorder.calls[0]
+    assert call.error == "RuntimeError: async_boom"
+    assert call.latency_ms >= 0.0

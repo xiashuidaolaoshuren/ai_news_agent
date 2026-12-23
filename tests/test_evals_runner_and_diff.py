@@ -196,6 +196,9 @@ def test_cli_fake_no_judge_runs_and_writes_report(tmp_path: Path) -> None:
     reports = list(out_dir.glob("*.json"))
     assert len(reports) == 1
     payload = json.loads(reports[0].read_text(encoding="utf-8"))
-    assert {"routing", "digest", "tool_agent", "ask"} == set(payload["suites"].keys())
+    assert {"routing", "digest", "tool_agent", "ask", "research"} == set(
+        payload["suites"].keys()
+    )
     assert payload["suites"]["routing"]["cases_total"] == 20
     assert payload["suites"]["ask"]["cases_total"] == 16
+    assert payload["suites"]["research"]["cases_total"] == 12
