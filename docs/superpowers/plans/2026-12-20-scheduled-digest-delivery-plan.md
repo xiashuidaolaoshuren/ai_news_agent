@@ -101,6 +101,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T1 — Schedule storage and scheduled marker
 
 - [x] **Do:** Upgrade the database to schema 6, store the schedule and its records, and mark scheduled runs so they never become CLI follow-up context.
+- **Category:** backend — schema migration + store
 - **Consumes:** `DigestStore.init_schema`, `save_digest_bundle`, `run_digest`.
 - **Produces:**
   - `runs.scheduled_date` (NULL for every other run), written in the bundle transaction through `run_digest(..., scheduled_date=None)`.
@@ -116,6 +117,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T2 — Due-time rules
 
 - [x] **Do:** Compute when a date is due, when the next digest is due, and whether work may start.
+- **Category:** backend — scheduling + timezone rules
 - **Consumes:** T1 `DigestSchedule`, `ScheduledRun`.
 - **Produces:** `effective_due_instant(schedule, local_date)`, `is_due(schedule, runs, now)`, `next_due(schedule, runs, now)`, `can_start(schedule, scheduled_date, now)`, and `apply_schedule_edit(old, new, runs, now)`, which returns the new `active_from` and any date still owed.
 - **Acceptance:** A spring-forward gap uses the first valid instant after it; a fall-back repeat uses the first occurrence; a date never runs twice. Enabling a schedule, or changing its time or timezone, never makes an already-past time due. A date already owed before a time or timezone edit is still caught up on the same date, and counts as that date's only digest even if the new time is later that day; `next_due` reflects this. Disabling stops owed work. A date with no check before midnight becomes missed. The saved timezone wins over the Windows timezone.
@@ -127,6 +129,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T3 — `scheduled-run` command and run lock
 
 - [x] **Do:** Add the command, its argument checks, dry run, and the single-invocation lock.
+- **Category:** backend — CLI + lock + dry run
 - **Consumes:** T1 `ScheduleStore`; T2 `is_due`, `next_due`.
 - **Produces:** `ai-news-agent scheduled-run --db-path <absolute-path> [--dry-run]`; `acquire_run_lock(db_path)`, nonblocking and held for the whole invocation; `dry_run(db_path, *, now) -> DryRunResult` in `scheduling/preview.py` (reused by T10); `last_checked_at` updated by every real check that gets the lock.
 - **Acceptance:** A second overlapping invocation exits 0 without doing work. Killing the holder releases the lock while the file stays on disk. A missing, relative, or nonexistent `--db-path` exits non-zero with a clear message and creates no database. Not due or disabled exits 0. `--dry-run` takes no lock, leaves the database unchanged, and says whether a run is due and why; on a database from before schema 6 it reports that no schedule exists and does not upgrade it. There is no `--force`.
@@ -139,6 +142,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T4 — Scheduled generation
 
 - [x] **Do:** Generate and save the due date's digest within the attempt and time limits.
+- **Category:** backend — runner + ranking + CLI extraction
 - **Consumes:** T1 store and marker; T2 `can_start`; T3 lock and command; live `SourceSettingsService` profiles and language.
 - **Produces:** `build_scheduled_request` (schedule sources and topic, live counts and language, Juya stories); `run_scheduled_check(...) -> CheckOutcome` with one of `not_due`, `quiet`, `generated`, `failed(reason)`; a `scheduled_runs` row holding the collection time, failed sources, and Juya omitted count.
 - **Acceptance:**
@@ -163,6 +167,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T5 — Channel contract and dispatch rules
 
 - [ ] **Do:** Define what a channel returns and decide when each channel may send, retry, or stop.
+- **Category:** backend — delivery contract + dispatch
 - **Consumes:** T1 `delivery_channels`, `delivery_records`; T2 `can_start`.
 - **Produces:**
   - `SendResult`: `accepted(message_id | None)`, `retryable(retry_after | None)`, `permanent`, or `unknown`, plus a redacted error and an `auth_rejected` flag.
@@ -177,6 +182,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T6 — Message renderers
 
 - [ ] **Do:** Turn a saved digest, or the fixed sample, into each channel's message.
+- **Category:** backend — per-channel message rendering
 - **Consumes:** saved digest entries with display ranks; T1 `scheduled_runs` times, failed sources, and omitted count.
 - **Produces:** `render_email` (HTML and plain text), `render_wecom`, `render_whatsapp` (template variables), `sample_message(channel)`, and the constant `WECOM_MARKDOWN_MAX_BYTES`.
 - **Acceptance:** Email holds the full digest. Compact messages take one headline per source before a second from any source and keep saved ranks. WeCom stays within its limit in UTF-8 bytes, including Chinese text, drops whole items only, and keeps source links. Entries left out for size are counted separately from stories left out by the Juya cap (15 and 14 in spec scenario 11). HTML and Markdown characters from sources appear as plain text and cannot add links. Partial digests name the failed sources. The scheduled date and collection time are distinct. WhatsApp carries no link.
@@ -188,6 +194,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T7 — Delivery credentials
 
 - [ ] **Do:** Store the four delivery secrets and report their health.
+- **Category:** backend — credentials + health
 - **Consumes:** `CredentialsProvider`, `CredentialHealthStore`; T1 `delivery_channels`.
 - **Produces:** `DELIVERY_CREDENTIAL_NAMES` (`SMTP_PASSWORD`, `WECOM_WEBHOOK_URL`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`); health sources `smtp`, `wecom`, and `twilio`; an SMTP password authorization tied to host and port.
 - **Acceptance:** Each secret saves, resolves, and deletes like existing ones. An unreadable secret blocks only its own channel. An SMTP password saved for one host and port is not used with another until it is entered again. An authentication rejection marks health; a timeout does not.
@@ -200,6 +207,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T8a — Email channel
 
 - [ ] **Do:** Send email through the owner's SMTP server over verified TLS.
+- **Category:** backend — SMTP transport
 - **Consumes:** T5 `DeliveryChannel`, `SendResult`; T6 `render_email`; T7 `SMTP_PASSWORD` and its authorization.
 - **Produces:** `EmailChannel`, registered as `email`. Settings: host, port, TLS mode, username, sender, and one recipient.
 - **Acceptance:** Implicit TLS and required STARTTLS both work. Plaintext, a server without STARTTLS, and an invalid certificate are refused before the password is sent. A fake server covers acceptance, temporary and permanent rejection, authentication rejection, and a connection lost after the message was submitted (`unknown`). Header values from source content cannot add headers.
@@ -211,6 +219,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T8b — WeCom channel
 
 - [ ] **Do:** Post the compact message to the WeCom group bot webhook.
+- **Category:** backend — webhook transport
 - **Consumes:** T5 `DeliveryChannel`, `SendResult`; T6 `render_wecom`; T7 `WECOM_WEBHOOK_URL`.
 - **Produces:** `WeComChannel`, registered as `wecom`.
 - **Acceptance:** Success is read from the response body, not only the HTTP status. A fake server covers acceptance, rate limiting, an invalid webhook, a malformed response, and a timeout after sending (`unknown`). A webhook URL that is not HTTPS on the WeCom host is refused. The webhook key never appears in an error or log, including `httpx` request logs. The stored destination fingerprint changes when the webhook changes.
@@ -222,6 +231,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T8c — WhatsApp channel
 
 - [ ] **Do:** Send the approved Twilio template, and stay **Not ready** until one is configured and its sample confirmed.
+- **Category:** backend — Twilio template transport
 - **Consumes:** T5 `DeliveryChannel`, `SendResult`; T6 `render_whatsapp`; T7 Twilio secrets.
 - **Produces:** `WhatsAppChannel`, registered as `whatsapp`. Settings: sender, template identifier, and one destination number.
 - **Acceptance:** Without a template, the channel is **Not ready**, sends nothing on schedule, and has no free-form fallback. A sandbox sender does not unlock scheduled sends. A fake server covers acceptance with a message identifier, a provider wait, permanent and authentication rejection, and a timeout after sending (`unknown`).
@@ -233,6 +243,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T9 — Delivery in `scheduled-run`
 
 - [ ] **Do:** Deliver after the digest is saved, and pick up pending deliveries on later checks.
+- **Category:** backend — CLI dispatch + exit codes
 - **Consumes:** T4 `run_scheduled_check`, `CheckOutcome`; T5 `dispatch_scheduled`; the channel registry.
 - **Produces:** the complete command; exit code 0 when nothing was due, every attempted channel was accepted, or the day was quiet, and non-zero when generation failed, a channel ended failed or `Unknown`, or configuration was invalid.
 - **Acceptance:** One digest produces one message per confirmed channel across repeated checks. A temporary email rejection is retried by a later check without regenerating or resending to WeCom. A digest saved just before a crash is delivered by the next check on that date. No send starts after the 30-minute limit. With no active channel, the digest is still saved. A quiet later check does not erase an earlier delivery failure.
@@ -248,6 +259,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T10 — Schedule API and local-only rule
 
 - [ ] **Do:** Expose schedule, channel, test, status, and script controls to local clients only.
+- **Category:** mixed — API + auth + generated client
 - **Consumes:** T1 `ScheduleStore`; T2 `next_due`, `apply_schedule_edit`; T3 dry-run result; T5 `readiness`, `send_test`, `confirm_test`; T7 credentials; T11 `generate_setup_script`.
 - **Produces:** routes under `/api/v1/schedule` for the schedule and its next-due preview, channel settings, write-only secrets, send test, confirm test, status, records, dry run, and setup script. Status keeps last check, last delivery outcome, and a stale-check flag separate. Refusals are 403, invalid input is 400, and a missing encryption key is 409, matching existing Settings routes. The frontend client is regenerated.
 - **Acceptance:**
@@ -265,6 +277,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T11 — Windows setup script
 
 - [ ] **Do:** Generate an inspectable PowerShell script that registers the 15-minute task, and document setup in the README.
+- **Category:** other — PowerShell setup script + docs
 - **Consumes:** T3 command contract.
 - **Produces:** `generate_setup_script(executable, working_directory, db_path) -> str`.
 - **Acceptance:** The task runs for the current user while signed in or locked, without elevation or wake timers. It recovers missed starts, stops after 30 minutes, and sets the working directory. Running the script again does nothing when the task is identical, shows differences and asks before updating its own task, and refuses to replace an unrelated one. Paths with spaces, quotes, or `$` cannot change the command. The script contains no secret. The README covers setup, removal, and where failures appear.
@@ -277,6 +290,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T12 — Scheduled chat and digest details
 
 - [ ] **Do:** Let the owner start or continue one chat per scheduled digest, and expose its scheduled tag and times.
+- **Category:** mixed — API + history/session services + generated client
 - **Consumes:** T1 `scheduled_chats` and marker; `SqliteUnitOfWork`; `SessionStore`; `resolve_session_entry`.
 - **Produces:** `POST /api/v1/history/digests/{digest_id}/chat -> {session_id, created}`, with 404 for an unknown digest and 409 for one that is not scheduled; `scheduled` and `scheduled_chat_id` on history results; `scheduled_for` and `collected_at` on digest views. The frontend client is regenerated.
 - **Acceptance:** The first call creates one conversation from saved evidence with original ranks and no collection. Later or simultaneous calls return the same one. Deep dive and Ask about this then work on the scheduled digest, including after a newer digest joins the conversation, while untargeted questions use the newer one. Deleting the chat offers Start chat again. CLI follow-up context never changes.
@@ -293,6 +307,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T13 — Schedule store
 
 - [ ] **Do:** Load and change schedule data through the generated client.
+- **Category:** frontend — state + view model
 - **Consumes:** T10 routes and types.
 - **Produces:** `ScheduleVm`, `toScheduleVm`, `useScheduleStore`.
 - **Acceptance:** Secrets are write-only and show only whether they are set. A destination edit warns that today's pending delivery will be cancelled. A remote client is read-only. Last check and last delivery outcome stay separate. Each delivery status has its own label, using "Accepted by provider". Failed saves keep the owner's input and show the reason.
@@ -304,6 +319,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T14 — Schedule tab
 
 - [ ] **Do:** Build the Schedule tab in Settings from the prototype, without its demo controls.
+- **Category:** frontend — UI state + layout
 - **Consumes:** T13 store; the `SettingsDialog.vue` tab pattern.
 - **Produces:** the tab and its channel cards, using these prototype anchors:
   - Schedule: `settings-tab-schedule`, `settings-schedule`, `schedule-form`, `schedule-enabled`, `schedule-time`, `schedule-timezone`, `schedule-sources`, `schedule-topic`, `schedule-juya-cap`, `schedule-next-due`, `schedule-save`
@@ -320,6 +336,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T15 — Scheduled digests in history and chat
 
 - [ ] **Do:** Tag scheduled results, open their chat, and show which digest each kind of question uses.
+- **Category:** frontend — history/thread UI + state
 - **Consumes:** T12 route and fields.
 - **Produces:** the history and thread flow, using prototype anchors `history-scheduled-tag`, `history-start-chat`, `history-continue-chat`, `digest-scheduled-meta`, `scheduled-digest-highlight`, and `latest-context-notice`.
 - **Acceptance:** **Start chat** becomes **Continue chat** once a chat exists. Continuing scrolls to and highlights the original digest, without motion when reduced motion is on. When the conversation holds a newer digest, a notice names the one untargeted questions use, while entry buttons still target the scheduled digest. If the chat was deleted elsewhere, the panel recovers and offers **Start chat**. The header shows scheduled and collection times separately when they differ.
@@ -336,6 +353,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 #### T16 — Windows and provider verification
 
 - [ ] **Do:** Run the generated script on the owner's PC and send real messages to the owner's own accounts, with the owner's go-ahead for each provider.
+- **Category:** other — live manual verification
 - **Consumes:** the integrated app.
 - **Produces:** results recorded under the spec's "To verify before live release", and measured WeCom and Twilio limits applied to T6's settings.
 - **Acceptance:** The task runs while locked, catches up after sleep, stops a hung run at 30 minutes, and loads the same `.env` and `.key` as the service. Running the script again behaves as in T11. Real email and WeCom messages are accepted with working links. WhatsApp stays **Not ready** unless a template is approved. No secret appears in logs or the task definition.
