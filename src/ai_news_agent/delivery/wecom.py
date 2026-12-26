@@ -66,6 +66,8 @@ _TRANSPORT_LOG_SILENCED: ContextVar[bool] = ContextVar(
     "wecom_transport_log_silenced", default=False
 )
 _LOG_FILTER_LOCK = threading.Lock()
+_LOG_FILTER_DEPTH = 0
+_LOG_FILTER_INSTALLED_NAMES: set[str] = set()
 
 
 class _DropTransportLogRecord(logging.Filter):
@@ -85,21 +87,36 @@ def _install_drop_filters() -> None:
             name.startswith("httpx.") or name.startswith("httpcore.")
         ):
             names.add(name)
-    with _LOG_FILTER_LOCK:
-        for name in names:
-            logger = logging.getLogger(name)
-            if _DROP_TRANSPORT_LOG_RECORD not in logger.filters:
-                logger.addFilter(_DROP_TRANSPORT_LOG_RECORD)
+    for name in names:
+        logger = logging.getLogger(name)
+        if _DROP_TRANSPORT_LOG_RECORD not in logger.filters:
+            logger.addFilter(_DROP_TRANSPORT_LOG_RECORD)
+        _LOG_FILTER_INSTALLED_NAMES.add(name)
+
+
+def _remove_drop_filters() -> None:
+    for name in list(_LOG_FILTER_INSTALLED_NAMES):
+        logging.getLogger(name).removeFilter(_DROP_TRANSPORT_LOG_RECORD)
+    _LOG_FILTER_INSTALLED_NAMES.clear()
 
 
 @contextmanager
 def _suppress_transport_logs() -> Iterator[None]:
-    _install_drop_filters()
+    global _LOG_FILTER_DEPTH
     token = _TRANSPORT_LOG_SILENCED.set(True)
+    with _LOG_FILTER_LOCK:
+        _install_drop_filters()
+        _LOG_FILTER_DEPTH += 1
     try:
         yield
     finally:
-        _TRANSPORT_LOG_SILENCED.reset(token)
+        try:
+            with _LOG_FILTER_LOCK:
+                _LOG_FILTER_DEPTH -= 1
+                if _LOG_FILTER_DEPTH == 0:
+                    _remove_drop_filters()
+        finally:
+            _TRANSPORT_LOG_SILENCED.reset(token)
 
 
 def _canonicalize_webhook_url(raw: object) -> str:
