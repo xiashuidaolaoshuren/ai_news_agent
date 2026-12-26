@@ -52,17 +52,130 @@ def _foreign_keys(db_path: Path, table: str) -> list[sqlite3.Row]:
         con.close()
 
 
+_V3_SCHEMA_SQL = """
+CREATE TABLE schema_meta (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT,
+  connector_names TEXT,
+  items_per_source INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  requested_at TEXT NOT NULL,
+  timeframe TEXT,
+  request_topics_json TEXT NOT NULL,
+  connector_names_json TEXT NOT NULL,
+  session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL
+);
+CREATE TABLE news_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  published_at TEXT,
+  collected_at TEXT NOT NULL,
+  author TEXT,
+  stars_or_views INTEGER,
+  language TEXT,
+  metadata_completeness REAL NOT NULL,
+  raw_snippet TEXT,
+  tags_json TEXT NOT NULL,
+  topic_matches_json TEXT NOT NULL,
+  content_confidence TEXT,
+  raw_payload_json TEXT NOT NULL,
+  UNIQUE (run_id, source, source_id)
+);
+CREATE TABLE ranked_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  news_item_id INTEGER NOT NULL REFERENCES news_items(id) ON DELETE CASCADE,
+  score_total REAL NOT NULL,
+  selected INTEGER NOT NULL,
+  selection_reason TEXT NOT NULL,
+  score_breakdown_json TEXT NOT NULL
+);
+CREATE TABLE digests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  generated_at TEXT NOT NULL,
+  topics_json TEXT NOT NULL,
+  timeframe TEXT
+);
+CREATE TABLE digest_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  digest_id INTEGER NOT NULL REFERENCES digests(id) ON DELETE CASCADE,
+  source_kind TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  why_it_matters TEXT NOT NULL,
+  background_knowledge TEXT NOT NULL,
+  follow_up_action TEXT NOT NULL,
+  confidence_caveat TEXT
+);
+CREATE TABLE connector_warnings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  connector TEXT NOT NULL,
+  code TEXT NOT NULL,
+  message TEXT NOT NULL,
+  detail TEXT
+);
+CREATE TABLE session_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  sequence INTEGER NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+  content TEXT NOT NULL,
+  run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (session_id, sequence)
+);
+CREATE TABLE session_requests (
+  id TEXT NOT NULL,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (
+    status IN ('active', 'succeeded', 'failed', 'cancelled', 'interrupted')
+  ),
+  user_message_id INTEGER NOT NULL REFERENCES session_messages(id) ON DELETE RESTRICT,
+  assistant_message_id INTEGER REFERENCES session_messages(id) ON DELETE RESTRICT,
+  run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+  correlation_id TEXT NOT NULL,
+  error_code TEXT,
+  error_message TEXT,
+  interpretation_json TEXT,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  PRIMARY KEY (session_id, id)
+);
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3');
+"""
+
+
 def _seed_v4_database(db_path: Path) -> tuple[str, str]:
-    """Build a real schema-4 database, then expose it as awaiting migration."""
-    store = DigestStore(db_path)
-    store.init_schema()
-    with sqlite3.connect(db_path) as con:
-        con.execute("DROP TABLE research_records")
-        con.execute(
-            "UPDATE schema_meta SET value = '4' WHERE key = 'schema_version'"
-        )
+    """Build a genuine schema-4 database using the v3 fixture and v4 DDL."""
+    con = sqlite3.connect(db_path)
+    try:
+        con.executescript(_V3_SCHEMA_SQL)
+        store = DigestStore(db_path)
+        store._apply_v4_ddl(con)
+        con.execute("UPDATE schema_meta SET value = '4' WHERE key = 'schema_version'")
+        con.commit()
+    finally:
+        con.close()
     assert _stored_schema_version(db_path) == "4"
     assert "research_records" not in _table_names(db_path)
+    assert "digest_schedule" not in _table_names(db_path)
     session_id = "sess-v4"
     sessions = SessionStore(db_path)
     sessions.create_session(session_id, title="Kept session")
@@ -82,8 +195,8 @@ def test_fresh_and_v4_databases_gain_research_records(tmp_path: Path) -> None:
     DigestStore(upgraded).init_schema()
 
     for db_path in (fresh, upgraded):
-        assert SCHEMA_VERSION == "5"
-        assert _stored_schema_version(db_path) == "5"
+        assert SCHEMA_VERSION == "6"
+        assert _stored_schema_version(db_path) == "6"
         assert "research_records" in _table_names(db_path)
         keys = _foreign_keys(db_path, "research_records")
         assert any(
@@ -95,7 +208,7 @@ def test_fresh_and_v4_databases_gain_research_records(tmp_path: Path) -> None:
     assert kept is not None
     assert kept.status == "active"
     DigestStore(upgraded).init_schema()
-    assert _stored_schema_version(upgraded) == "5"
+    assert _stored_schema_version(upgraded) == "6"
 
 
 class _FailingV5Store(DigestStore):
@@ -144,7 +257,7 @@ def test_failed_v5_migration_leaves_database_usable_at_v4(tmp_path: Path) -> Non
         kept = SessionStore(db_path).get_request("sess-v4", "req-v4")
         assert kept is not None
         DigestStore(db_path).init_schema()
-        assert _stored_schema_version(db_path) == "5"
+        assert _stored_schema_version(db_path) == "6"
         assert "research_records" in _table_names(db_path)
 
 

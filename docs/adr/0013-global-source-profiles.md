@@ -1,6 +1,6 @@
 # Global source profiles replace the session item-count stepper
 
-Status: accepted
+Status: accepted. **Supersedes** decision 2 of [ADR-0010](0010-web-story-mode-and-session-source-preferences.md).
 
 ADR-0010 decision 2 stored one item count on each browser conversation because the composer showed a shared stepper. Per-source settings need different counts, and the command-line digest uses the same database. A count saved on one conversation cannot honestly become the count for every conversation, or for the command line.
 

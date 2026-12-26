@@ -1,6 +1,6 @@
 # Remove the Gradio UI and the OpenClaw integration
 
-Status: accepted
+Status: accepted. **Supersedes** [ADR-0008](0008-session-scoped-followup-context-and-web-api.md) on keeping the Gradio interface and the unversioned OpenClaw routes.
 
 ADR-0008 kept Gradio as a transitional interface and retained the unversioned OpenClaw `/health`, `/digest`, and `/followup` routes alongside `/api/v1`. Milestone 8B has since delivered the Vue application on the session API, so both surfaces are now duplicate entrypoints that maintain their own routing, fallbacks, and tests while the browser UI is the supported chat interface.
 

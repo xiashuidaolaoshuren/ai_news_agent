@@ -3,7 +3,7 @@
 Status: agreed; not implemented
 Date: 2026-10-29
 Review: agreed through the agent-loop and research grilling session on 2026-10-29.
-Vocabulary: [CONTEXT.md](../../../CONTEXT.md).
+Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md).
 Decision: [ADR-0016](../../adr/0016-hybrid-agent-loop-and-separate-research-records.md).
 Related: [Targeted follow-ups](2026-10-20-targeted-followups-design.md), [ADR-0006](../../adr/0006-huggingface-live-model-card-on-rank-followup.md), and [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md).
 

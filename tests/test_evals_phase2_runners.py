@@ -210,7 +210,7 @@ def test_summarize_suite_and_diff_phase2_and_phase1_baseline_compat() -> None:
     assert any("tool_agent" in msg for msg in diff.hard_failures)
 
 
-def test_cli_fake_all_four_suites_pass(tmp_path: Path) -> None:
+def test_cli_fake_all_five_suites_pass(tmp_path: Path) -> None:
     out_dir = tmp_path / "runs"
     code = evals_main(
         [
@@ -227,6 +227,14 @@ def test_cli_fake_all_four_suites_pass(tmp_path: Path) -> None:
     reports = list(out_dir.glob("*.json"))
     assert len(reports) == 1
     payload = json.loads(reports[0].read_text(encoding="utf-8"))
-    assert set(payload["suites"].keys()) == {"routing", "digest", "tool_agent", "ask"}
+    assert set(payload["suites"].keys()) == {
+        "routing",
+        "digest",
+        "tool_agent",
+        "ask",
+        "research",
+    }
     assert payload["suites"]["digest"]["cases_total"] == 12
     assert payload["suites"]["tool_agent"]["cases_total"] == 12
+    assert payload["suites"]["research"]["cases_total"] == 12
+    assert payload["suites"]["research"]["cases_passed"] == 12

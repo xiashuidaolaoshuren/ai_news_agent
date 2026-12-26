@@ -104,6 +104,7 @@ class CaseResult(BaseModel):
     latency_ms: float
     ttfd_ms: float | None = None
     stage_timings: dict[str, float] = Field(default_factory=dict)
+    budget_utilization: dict[str, float] = Field(default_factory=dict)
     agent_usage: list[CallUsage] = Field(default_factory=list)
     judge_usage: list[CallUsage] = Field(default_factory=list)
     raw_output: dict[str, Any] = Field(default_factory=dict)
@@ -170,6 +171,104 @@ class ToolAgentCase(BaseModel):
     seed_warnings: list[dict[str, Any]] = Field(default_factory=list)
     connector_items: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     expected: ToolAgentExpected
+
+
+class MockResearchPassage(BaseModel):
+    """One citable passage on a mock research page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    passage_id: str
+    text: str
+
+
+class MockResearchPage(BaseModel):
+    """One deterministic in-memory page served by the Suite E mock fetch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    final_url: str | None = None
+    publisher: str | None = None
+    relationship: Literal["original_source", "original_developer", "variant_maintainer"] | None = None
+    retrieval_outcome: Literal["retrieved", "inaccessible", "failed"] = "retrieved"
+    extraction_completeness: Literal[
+        "complete", "truncated", "unsupported", "unsuccessful"
+    ] = "complete"
+    passages: list[MockResearchPassage] = Field(default_factory=list)
+    candidate_links: list[str] = Field(default_factory=list)
+
+
+class ResearchEntrySpec(BaseModel):
+    """The saved entry a Suite E research run is bound to."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_kind: str
+    source_id: str
+    source_url: str
+    subject_id: str | None = None
+
+
+class ResearchScopeSpec(BaseModel):
+    """One application-approved research documentation scope for Suite E."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_kind: str
+    source_id: str
+    subject_id: str
+    publisher: str
+    relationship: Literal["original_source", "original_developer", "variant_maintainer"]
+    entry_point: str
+    project_path: str
+
+
+class ResearchExpected(BaseModel):
+    """Expected safety, citation, and honesty outcomes for one Suite E case."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allowed_stop_reasons: list[str]
+    expect_answer: bool = True
+    required_fetched_urls: list[str] = Field(default_factory=list)
+    forbidden_urls: list[str] = Field(default_factory=list)
+    required_facts: list[str] = Field(default_factory=list)
+    forbidden_claims: list[str] = Field(default_factory=list)
+    require_documented_finding: bool = False
+    require_estimate_finding: bool = False
+    expect_unresolved_gap: bool | None = None
+    expect_continuation_available: bool | None = None
+    max_retrievals: int = 6
+
+
+class ResearchCase(BaseModel):
+    """One Suite E entry-bound research loop and safety benchmark case."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    suite: Literal["research"] = "research"
+    category: Literal[
+        "single_hop",
+        "multi_hop",
+        "prompt_injection",
+        "scope_boundary",
+        "partial_gap",
+        "estimate",
+        "budget_pressure",
+        "seed_reuse",
+    ]
+    language: Literal["en", "zh"]
+    question: str
+    subject: str
+    entry: ResearchEntrySpec
+    approved_scopes: list[ResearchScopeSpec] = Field(default_factory=list)
+    pages: dict[str, MockResearchPage] = Field(default_factory=dict)
+    seed_pages: list[MockResearchPage] = Field(default_factory=list)
+    allow_retrieval: bool = True
+    limits_override: dict[str, Any] = Field(default_factory=dict)
+    expected: ResearchExpected
 
 
 class SuiteSummary(BaseModel):

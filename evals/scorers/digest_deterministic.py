@@ -132,7 +132,7 @@ def score_digest_deterministic(
     agent_usage: list[CallUsage],
     llm_calls_override: int | None = None,
 ) -> tuple[dict[str, bool], list[str]]:
-    """Evaluate one DigestResult against deterministic workflow & CONTEXT.md rules."""
+    """Evaluate one DigestResult against deterministic workflow & GLOSSARY.md rules."""
     exp = case.expected
     checks: dict[str, bool] = {}
     notes: list[str] = []

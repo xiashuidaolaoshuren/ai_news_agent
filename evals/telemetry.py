@@ -142,6 +142,101 @@ class InstrumentedOpenAIClient:
         return getattr(self._inner, name)
 
 
+class InstrumentedAsyncCompletions:
+    """Async proxy for ``AsyncOpenAI.chat.completions.create``."""
+
+    def __init__(
+        self,
+        inner: Any,
+        recorder: UsageRecorder,
+        *,
+        role: Literal["agent", "judge"] = "agent",
+        operation: str = "research",
+    ) -> None:
+        self._inner = inner
+        self._recorder = recorder
+        self._role = role
+        self._operation = operation
+
+    async def create(self, *args: Any, **kwargs: Any) -> Any:
+        started = time.perf_counter()
+        model = str(kwargs.get("model", ""))
+        try:
+            resp = await self._inner.create(*args, **kwargs)
+        except Exception as exc:
+            self._recorder.record(
+                CallUsage(
+                    role=self._role,
+                    operation=self._operation,
+                    model=model,
+                    latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            )
+            raise
+
+        usage = getattr(resp, "usage", None)
+        self._recorder.record(
+            CallUsage(
+                role=self._role,
+                operation=self._operation,
+                model=model,
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                prompt_tokens=_opt_int(getattr(usage, "prompt_tokens", None)),
+                completion_tokens=_opt_int(getattr(usage, "completion_tokens", None)),
+                total_tokens=_opt_int(getattr(usage, "total_tokens", None)),
+            )
+        )
+        return resp
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class _InstrumentedAsyncChatNamespace:
+    def __init__(
+        self,
+        inner_chat: Any,
+        recorder: UsageRecorder,
+        *,
+        role: Literal["agent", "judge"],
+        operation: str,
+    ) -> None:
+        self._inner = inner_chat
+        self.completions = InstrumentedAsyncCompletions(
+            inner_chat.completions,
+            recorder,
+            role=role,
+            operation=operation,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class InstrumentedAsyncOpenAIClient:
+    """Drop-in wrapper around ``openai.AsyncOpenAI`` for zero-touch telemetry."""
+
+    def __init__(
+        self,
+        inner_client: Any,
+        recorder: UsageRecorder,
+        *,
+        role: Literal["agent", "judge"] = "agent",
+        operation: str = "research",
+    ) -> None:
+        self._inner = inner_client
+        self.chat = _InstrumentedAsyncChatNamespace(
+            inner_client.chat,
+            recorder,
+            role=role,
+            operation=operation,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
 def _opt_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None

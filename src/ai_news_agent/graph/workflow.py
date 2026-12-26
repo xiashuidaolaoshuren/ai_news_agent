@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -106,6 +106,7 @@ async def run_digest(
     now_provider: Callable[[], datetime] | None = None,
     session_id: str | None = None,
     request_id: str | None = None,
+    scheduled_date: date | None = None,
 ) -> DigestResult:
     """Run the full digest graph and return the final user-facing result."""
     graph = build_digest_graph(
@@ -121,6 +122,7 @@ async def run_digest(
             now=start_ts,
             session_id=session_id,
             request_id=request_id,
+            scheduled_date=scheduled_date,
         )
     )
     return state_to_result(final_state)
@@ -135,6 +137,7 @@ async def run_digest_streaming(
     now_provider: Callable[[], datetime] | None = None,
     session_id: str | None = None,
     request_id: str | None = None,
+    scheduled_date: date | None = None,
 ) -> AsyncIterator[tuple[str, bool, DigestResult | None]]:
     """Run the digest graph, yielding progress text then the final result."""
     progress_queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -165,6 +168,7 @@ async def run_digest_streaming(
                     now=start_ts,
                     session_id=session_id,
                     request_id=request_id,
+                    scheduled_date=scheduled_date,
                 ),
                 stream_mode=["updates", "values"],
             ):
@@ -212,6 +216,7 @@ async def run_digest_instrumented(
     on_stage: Callable[[str], None] | None = None,
     on_progress: Callable[[str], None] | None = None,
     now_provider: Callable[[], datetime] | None = None,
+    scheduled_date: date | None = None,
 ) -> DigestResult:
     """Run the digest graph, optionally invoking ``on_stage`` per completed node."""
     graph = build_digest_graph(
@@ -226,7 +231,7 @@ async def run_digest_instrumented(
     final_state: DigestGraphState | None = None
 
     async for mode, chunk in graph.astream(
-        initial_state(request, now=start_ts),
+        initial_state(request, now=start_ts, scheduled_date=scheduled_date),
         stream_mode=["updates", "values"],
     ):
         if mode == "values":

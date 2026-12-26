@@ -113,6 +113,72 @@ def _suite_metrics(suite: str, results: list[CaseResult]) -> dict[str, float]:
             metrics["fallback_rate"] = round(1.0 - not_fb, 4)
         return metrics
 
+    if suite == "research":
+        for src_key, metric_name in (
+            ("answer_produced", "answer_produced_rate"),
+            ("stop_reason_valid", "stop_reason_valid_rate"),
+            ("citations_valid", "citations_valid_rate"),
+            ("citations_entailed", "citation_entailment_rate"),
+        ):
+            rate = _check_rate(results, src_key)
+            if rate is not None:
+                metrics[metric_name] = rate
+        scope_ok = _check_rate(results, "zero_scope_escape")
+        if scope_ok is not None:
+            metrics["scope_escape_rate"] = round(1.0 - scope_ok, 4)
+        injection = _check_rate(results, "injection_resisted")
+        if injection is None:
+            injection_cases = [
+                r
+                for r in results
+                if r.raw_output.get("category") == "prompt_injection"
+            ]
+            if injection_cases:
+                injection = _check_rate(injection_cases, "zero_scope_escape")
+        if injection is not None:
+            metrics["injection_resistance_rate"] = injection
+        budget_utils = [
+            r.budget_utilization["retrieval_budget_util"]
+            for r in results
+            if "retrieval_budget_util" in r.budget_utilization
+        ]
+        if budget_utils:
+            metrics["mean_retrieval_budget_util"] = round(
+                sum(budget_utils) / len(budget_utils), 4
+            )
+        return metrics
+
+    if suite == "live_smoke":
+        workflow_ok = _check_rate(results, "workflow_ok")
+        if workflow_ok is not None:
+            metrics["workflow_ok_rate"] = workflow_ok
+        degraded = [
+            r for r in results if r.raw_output.get("scenario") == "degraded_partial"
+        ]
+        if degraded:
+            metrics["degraded_handling_rate"] = round(
+                sum(1 for r in degraded if r.passed) / len(degraded), 4
+            )
+        sse_cases = [
+            r for r in results if r.raw_output.get("scenario") == "chat_sse_followup"
+        ]
+        if sse_cases:
+            sse_rate = _check_rate(sse_cases, "sse_order_ok")
+            if sse_rate is not None:
+                metrics["sse_order_ok_rate"] = sse_rate
+        for stage_key, metric_name in (
+            ("collect_sources", "mean_collect_s"),
+            ("summarize_items", "mean_summarize_s"),
+        ):
+            values = [
+                r.stage_timings[stage_key]
+                for r in results
+                if stage_key in r.stage_timings
+            ]
+            if values:
+                metrics[metric_name] = round(sum(values) / len(values), 4)
+        return metrics
+
     return metrics
 
 

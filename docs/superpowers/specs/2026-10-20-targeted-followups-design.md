@@ -2,7 +2,7 @@
 
 Status: agreed
 Date: 2026-10-20
-Review: agreed 2026-10-20. Vocabulary: [CONTEXT.md](../../../CONTEXT.md). Decisions: [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md).
+Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Decisions: [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md).
 
 ## Goal
 

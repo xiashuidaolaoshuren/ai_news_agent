@@ -251,8 +251,8 @@ def test_fresh_schema_is_v5_with_settings_and_research_tables(tmp_path: Path) ->
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "5"
-    assert _stored_schema_version(db_path) == "5"
+    assert SCHEMA_VERSION == "6"
+    assert _stored_schema_version(db_path) == "6"
 
     names = _table_names(db_path)
     assert "source_settings" in names
@@ -263,7 +263,7 @@ def test_fresh_schema_is_v5_with_settings_and_research_tables(tmp_path: Path) ->
     assert "language" in _column_names(db_path, "digest_entries")
 
     store.init_schema()
-    assert _stored_schema_version(db_path) == "5"
+    assert _stored_schema_version(db_path) == "6"
     assert not _backup_path(db_path, "3").exists()
 
 
@@ -274,7 +274,7 @@ def test_v3_schema_migrates_to_v4_keeps_rows(tmp_path: Path) -> None:
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "5"
+    assert _stored_schema_version(db_path) == "6"
     assert "research_records" in _table_names(db_path)
     _assert_v4_settings_tables(db_path)
 
@@ -330,7 +330,7 @@ def test_v3_schema_migration_creates_backup_once(tmp_path: Path) -> None:
     assert backup.exists()
     assert _stored_schema_version(backup) == "3"
     assert "source_settings" not in _table_names(backup)
-    assert _stored_schema_version(db_path) == "5"
+    assert _stored_schema_version(db_path) == "6"
 
     store.init_schema()
     assert backup.exists()
@@ -751,3 +751,27 @@ def test_apply_forces_juya_stories_mode_when_profile_is_all(tmp_path: Path) -> N
     applied = service.apply(DigestRequest(connector_names=["juya"]))
     assert applied.juya_item_count_all is True
     assert applied.juya_item_mode == "stories"
+
+
+def test_juya_all_confirmation_skipped_only_for_enforced_selection_limit() -> None:
+    from ai_news_agent.request import DigestRequest
+    from ai_news_agent.source_settings import juya_all_confirmation
+
+    stories = _juya_story_items(34)
+    for limit in (1, 20):
+        enforced = DigestRequest(
+            connector_names=["juya"],
+            juya_item_count_all=True,
+            juya_all_selection_limit=limit,
+        )
+        assert juya_all_confirmation(enforced, stories) is None
+
+    for limit in (None, 0, 21):
+        unbounded = DigestRequest(
+            connector_names=["juya"],
+            juya_item_count_all=True,
+            juya_all_selection_limit=limit,
+        )
+        payload = juya_all_confirmation(unbounded, stories)
+        assert payload is not None
+        assert payload["story_count"] == 34

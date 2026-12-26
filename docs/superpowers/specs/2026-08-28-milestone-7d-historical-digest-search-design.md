@@ -9,7 +9,7 @@ Milestone 7 in the parent spec mixed four independent jobs: quality evaluation, 
 
 **7D.1** lets a user search saved digest entries by text, source, topic, and date, then reopen one historical item by a stable reference. Search is fully local and deterministic. Opening a hit does not change latest-digest follow-up context.
 
-Domain terms live in `CONTEXT.md`. The scan-versus-memory decision lives in `docs/adr/0007-historical-digest-search-without-vectors.md`. This design amends the Milestone 7 section of `2026-05-02-ai-news-research-agent-design.md`.
+Domain terms live in `GLOSSARY.md`. The scan-versus-memory decision lives in `docs/adr/0007-historical-digest-search-without-vectors.md`. This design amends the Milestone 7 section of `2026-05-02-ai-news-research-agent-design.md`.
 
 ## Milestone 7 Decomposition
 

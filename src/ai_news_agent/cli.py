@@ -12,10 +12,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+import time
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, TextIO
+from zoneinfo import ZoneInfoNotFoundError
 
 from ai_news_agent.digest_request_builder import (
     normalize_output_language_hint,
@@ -29,6 +31,17 @@ from ai_news_agent.history_search import search_digest_history, show_historical_
 from ai_news_agent.llm import build_chat_model
 from ai_news_agent.logging_setup import configure_logging, get_logger
 from ai_news_agent.request import DigestRequest, huggingface_fields_from_structured_sources, primary_source_from_names
+from ai_news_agent.scheduling import (
+    CheckOutcome,
+    ScheduleStore,
+    acquire_run_lock,
+    next_due,
+    run_scheduled_check,
+)
+from ai_news_agent.scheduling.preview import (
+    DryRunResult,
+    dry_run,
+)
 from ai_news_agent.sources import (
     DEFAULT_SOURCE_NAMES,
     FakeDigestModel,
@@ -172,6 +185,84 @@ async def _run_digest_async(
         await _aclose_connectors(connectors)
 
 
+class DigestSetupError(Exception):
+    """Safe, user-facing setup failure for the digest command."""
+
+
+def _resolve_digest_model(credentials: Any, *, fake: bool) -> Any:
+    """Resolve the model for a digest run without leaking credential values."""
+    if fake:
+        return FakeDigestModel()
+    llm = credentials.resolve_llm()
+    if llm.status == "unreadable":
+        raise DigestSetupError(
+            "Saved credentials cannot be read; restore the matching "
+            "<database>.key or set AI_NEWS_AGENT_SECRET_KEY."
+        )
+    if llm.status == "unset" or not llm.api_key:
+        raise DigestSetupError(
+            "Configure an LLM in Settings (API key) to generate digests."
+        )
+    try:
+        return build_chat_model(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+        )
+    except ValueError as e:
+        raise DigestSetupError(str(e)) from e
+
+
+def _compose_connectors_and_model(
+    db_path: Path,
+    *,
+    fake: bool,
+    names: Sequence[str],
+) -> tuple[Any, list[SourceConnector], Any]:
+    """Build credentials, connectors, and model shared by digest commands."""
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+
+    credentials = CredentialsProvider(
+        db_path, key_file=None if fake else key_file_path_for(db_path)
+    )
+    connectors = build_connectors(
+        fake=fake,
+        names=names,
+        credentials=None if fake else credentials,
+    )
+    model = _resolve_digest_model(credentials, fake=fake)
+    return credentials, connectors, model
+
+
+def compose_scheduled_runtime(
+    db_path: Path, request: DigestRequest
+) -> tuple[list[SourceConnector], Any]:
+    """Worker-side composition for scheduled generation (no secrets cross spawn)."""
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+    from ai_news_agent.scheduling.runner import ScheduledLlmUnavailable
+
+    credentials = CredentialsProvider(
+        Path(db_path), key_file=key_file_path_for(Path(db_path))
+    )
+    llm = credentials.resolve_llm()
+    if llm.status == "unreadable":
+        raise ScheduledLlmUnavailable("llm_unreadable")
+    if llm.status == "unset" or not llm.api_key or not llm.api_key.strip():
+        raise ScheduledLlmUnavailable("llm_unset")
+    names = list(request.connector_names or [])
+    connectors = build_connectors(
+        fake=False,
+        names=names,
+        credentials=credentials,
+    )
+    model = build_chat_model(
+        api_key=llm.api_key,
+        base_url=llm.base_url,
+        model=llm.model,
+    )
+    return connectors, model
+
+
 def _add_digest_parser(sub: Any) -> argparse.ArgumentParser:
     p = sub.add_parser("digest", help="Generate an AI news digest")
     p.add_argument(
@@ -272,6 +363,196 @@ def _add_demo_db_parser(sub: Any) -> argparse.ArgumentParser:
     return p
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _write_scheduled_result(
+    stdout: TextIO, result: DryRunResult, *, dry_run_mode: bool
+) -> None:
+    if result.reason == "no_schedule":
+        stdout.write("Not due: no schedule exists; no work\n")
+    elif result.reason == "disabled":
+        stdout.write("Not due: schedule disabled; no work\n")
+    elif result.reason == "not_due":
+        if result.next_due_at is not None:
+            next_at = result.next_due_at.astimezone(UTC).isoformat()
+            stdout.write(f"Not due: no eligible run now; next due {next_at}\n")
+        else:
+            stdout.write("Not due: no eligible run now; no work\n")
+    elif result.reason == "due":
+        if dry_run_mode:
+            stdout.write(
+                "Due: scheduled time reached; would run the scheduled check\n"
+            )
+        else:
+            stdout.write("Due: scheduled time reached\n")
+    else:
+        raise ValueError("unknown scheduled result reason")
+
+
+_CONFIG_ERRORS = (ValueError, ZoneInfoNotFoundError)
+
+
+def _run_scheduled_run_command(ns: argparse.Namespace, *, stdout: TextIO) -> int:
+    db_path: Path = ns.db_path
+    if ns.dry_run:
+        try:
+            result = dry_run(db_path, now=_utc_now())
+        except _CONFIG_ERRORS:
+            print(
+                "scheduled-run failed: invalid schedule configuration",
+                file=sys.stderr,
+            )
+            return 2
+        except Exception:  # noqa: BLE001 - CLI top-level error surface
+            logger.error("cli scheduled-run dry run failed")
+            print(
+                "scheduled-run failed: could not read the database",
+                file=sys.stderr,
+            )
+            return 1
+        _write_scheduled_result(stdout, result, dry_run_mode=True)
+        return 0
+    invocation_started = time.monotonic()
+    try:
+        with acquire_run_lock(db_path) as acquired:
+            if not acquired:
+                stdout.write("Skipped: another scheduled check is running\n")
+                return 0
+            return _run_locked_scheduled_check(
+                db_path, stdout=stdout, invocation_started=invocation_started
+            )
+    except Exception:  # noqa: BLE001 - CLI top-level error surface
+        logger.error("cli scheduled-run lock failed")
+        print(
+            "scheduled-run failed: could not update or read the database",
+            file=sys.stderr,
+        )
+        return 1
+
+
+_FAILED_CHECK_MESSAGES: dict[str, str] = {
+    "llm_unset": "scheduled-run failed: LLM is not configured (llm_unset)",
+    "llm_unreadable": (
+        "scheduled-run failed: saved LLM credentials cannot be read "
+        "(llm_unreadable)"
+    ),
+    "timeout": "scheduled-run failed: generation timed out (timeout)",
+    "worker_crashed": (
+        "scheduled-run failed: generation stopped unexpectedly (worker_crashed)"
+    ),
+    "source_failed": (
+        "scheduled-run failed: a source failure left no digest entries "
+        "(source_failed)"
+    ),
+    "summarize_failed": (
+        "scheduled-run failed: summarization failed (summarize_failed)"
+    ),
+    "persist_failed": (
+        "scheduled-run failed: could not save the digest (persist_failed)"
+    ),
+    "store_failed": (
+        "scheduled-run failed: could not record the generation outcome (store_failed)"
+    ),
+}
+
+
+def _write_check_outcome(
+    db_path: Path, *, now: datetime, outcome: CheckOutcome, stdout: TextIO
+) -> int:
+    if outcome.status == "not_due":
+        if outcome.reason == "no_schedule":
+            stdout.write("Not due: no schedule exists; no work\n")
+        elif outcome.reason == "disabled":
+            stdout.write("Not due: schedule disabled; no work\n")
+        elif outcome.reason == "attempts_exhausted":
+            day = (
+                outcome.scheduled_date.isoformat()
+                if outcome.scheduled_date
+                else "today"
+            )
+            stdout.write(
+                f"Not due: generation attempts exhausted for {day}; no work\n"
+            )
+        else:
+            next_at: datetime | None = None
+            try:
+                schedule_store = ScheduleStore(db_path)
+                schedule = schedule_store.get_schedule()
+                if schedule is not None:
+                    next_at = next_due(schedule, schedule_store.list_runs(), now)
+            except Exception:  # noqa: BLE001 - display-only fallback
+                next_at = None
+            if next_at is not None:
+                stdout.write(
+                    "Not due: no eligible run now; next due "
+                    f"{next_at.astimezone(UTC).isoformat()}\n"
+                )
+            else:
+                stdout.write("Not due: no eligible run now; no work\n")
+        return 0
+    if outcome.status == "quiet":
+        day = outcome.scheduled_date.isoformat() if outcome.scheduled_date else "today"
+        stdout.write(f"Quiet: no eligible items for {day}\n")
+        return 0
+    if outcome.status == "generated":
+        day = outcome.scheduled_date.isoformat() if outcome.scheduled_date else "today"
+        stdout.write(f"Generated: scheduled digest saved for {day}\n")
+        return 0
+    reason = outcome.reason or "generation_failed"
+    if reason == "config_invalid":
+        print("scheduled-run failed: invalid configuration", file=sys.stderr)
+        return 2
+    message = _FAILED_CHECK_MESSAGES.get(
+        reason, f"scheduled-run failed: generation failed ({reason})"
+    )
+    print(message, file=sys.stderr)
+    return 1
+
+
+def _run_locked_scheduled_check(
+    db_path: Path, *, stdout: TextIO, invocation_started: float
+) -> int:
+    try:
+        DigestStore(db_path).init_schema()
+        now = _utc_now()
+        store = ScheduleStore(db_path)
+        store.mark_checked(now)
+        outcome = _evaluate_scheduled_check(
+            db_path, now=now, invocation_started=invocation_started
+        )
+        return _write_check_outcome(
+            db_path, now=_utc_now(), outcome=outcome, stdout=stdout
+        )
+    except _CONFIG_ERRORS:
+        print(
+            "scheduled-run failed: invalid schedule configuration",
+            file=sys.stderr,
+        )
+        return 2
+    except Exception:  # noqa: BLE001 - CLI top-level error surface
+        logger.error("cli scheduled-run failed")
+        print(
+            "scheduled-run failed: could not update or read the database",
+            file=sys.stderr,
+        )
+        return 1
+
+
+def _evaluate_scheduled_check(
+    db_path: Path, *, now: datetime, invocation_started: float
+) -> CheckOutcome:
+    """Single in-lock seam: generate the due date's digest."""
+    return run_scheduled_check(
+        db_path,
+        now=now,
+        invocation_started=invocation_started,
+        composition=compose_scheduled_runtime,
+        now_fn=_utc_now,
+    )
+
+
 def _run_demo_db_command(ns: argparse.Namespace, *, stdout: TextIO) -> int:
     from ai_news_agent.dev.prototype_demo import write_prototype_demo
 
@@ -316,6 +597,43 @@ def _add_service_parser(sub: Any) -> argparse.ArgumentParser:
     return p
 
 
+def _parse_scheduled_db_path(value: str) -> Path:
+    raw = Path(value)
+    if not raw.is_absolute():
+        raise argparse.ArgumentTypeError("must be absolute")
+    try:
+        resolved = raw.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(
+            "must point to an existing database file"
+        ) from exc
+    if not resolved.is_file():
+        raise argparse.ArgumentTypeError(
+            "must point to an existing database file"
+        )
+    return resolved
+
+
+def _add_scheduled_run_parser(sub: Any) -> argparse.ArgumentParser:
+    p = sub.add_parser(
+        "scheduled-run",
+        help="Run one scheduled digest check",
+        allow_abbrev=False,
+    )
+    p.add_argument(
+        "--db-path",
+        type=_parse_scheduled_db_path,
+        required=True,
+        help="Absolute path to the existing SQLite database",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report whether a scheduled check is due without changing anything",
+    )
+    return p
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ai-news-agent")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -323,6 +641,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     _add_history_search_parser(sub)
     _add_history_show_parser(sub)
     _add_demo_db_parser(sub)
+    _add_scheduled_run_parser(sub)
     _add_service_parser(sub)
     return parser
 
@@ -346,43 +665,15 @@ def _run_digest_command(ns: argparse.Namespace, *, stdout: TextIO) -> int:
         print(str(e), file=sys.stderr)
         return 2
 
-    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
-
-    credentials = CredentialsProvider(
-        db_path, key_file=None if ns.fake else key_file_path_for(db_path)
-    )
-    connectors = build_connectors(
-        fake=ns.fake,
-        names=names,
-        credentials=None if ns.fake else credentials,
-    )
-
-    if ns.fake:
-        model: Any = FakeDigestModel()
-    else:
-        llm = credentials.resolve_llm()
-        if llm.status == "unreadable":
-            print(
-                "Saved credentials cannot be read; restore the matching "
-                "<database>.key or set AI_NEWS_AGENT_SECRET_KEY.",
-                file=sys.stderr,
-            )
-            return 2
-        if llm.status == "unset" or not llm.api_key:
-            print(
-                "Configure an LLM in Settings (API key) to generate digests.",
-                file=sys.stderr,
-            )
-            return 2
-        try:
-            model = build_chat_model(
-                api_key=llm.api_key,
-                base_url=llm.base_url,
-                model=llm.model,
-            )
-        except ValueError as e:
-            print(str(e), file=sys.stderr)
-            return 2
+    try:
+        credentials, connectors, model = _compose_connectors_and_model(
+            db_path,
+            fake=ns.fake,
+            names=names,
+        )
+    except DigestSetupError as e:
+        print(str(e), file=sys.stderr)
+        return 2
 
     async def _go():
         return await _run_digest_async(req, store=store, connectors=connectors, model=model)
@@ -514,6 +805,9 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None) -> int:
 
     if ns.command == "demo-db":
         return _run_demo_db_command(ns, stdout=out)
+
+    if ns.command == "scheduled-run":
+        return _run_scheduled_run_command(ns, stdout=out)
 
     handler = getattr(ns, "_handler", None)
     if handler is None:

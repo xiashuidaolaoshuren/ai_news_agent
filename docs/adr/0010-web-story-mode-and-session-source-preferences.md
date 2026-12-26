@@ -1,6 +1,6 @@
 # Web client always uses Juya story mode; composer sources are session preferences
 
-Status: accepted; decision 2 superseded by ADR-0013
+Status: accepted. Decision 2 **Superseded by** [ADR-0013](0013-global-source-profiles.md).
 
 The approved prototype shows a Juya issue cover followed by numbered stories, and its composer shows source checkboxes and a per-source count as if they applied to each message. The 8A.1 backend stores sources and count as sticky session preferences (`PATCH /sessions/{id}`, count 1-20), and accepts `juya_item_mode` per message (ADR-0009).
 

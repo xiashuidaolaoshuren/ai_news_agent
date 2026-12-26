@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -29,7 +31,9 @@ from ai_news_agent.models import (
 )
 
 
-SCHEMA_VERSION = "5"
+SCHEMA_VERSION = "6"
+
+_MIGRATION_BUSY_TIMEOUT_MS = 60_000
 
 
 class ResearchRecord(BaseModel):
@@ -101,42 +105,35 @@ class DigestStore:
     def _backup_path_for_version(self, version: str) -> Path:
         return self.db_path.with_name(f"{self.db_path.name}.v{version}.bak")
 
-    def _v1_backup_path(self) -> Path:
-        return self._backup_path_for_version("1")
-
     def _ensure_backup(self, version: str) -> None:
         backup_path = self._backup_path_for_version(version)
-        if backup_path.exists():
-            return
-        source = sqlite3.connect(self.db_path)
+        fd, raw_tmp = tempfile.mkstemp(
+            dir=backup_path.parent,
+            prefix=f".{self.db_path.name}.v{version}.",
+            suffix=".bak.tmp",
+        )
+        os.close(fd)
+        tmp_path = Path(raw_tmp)
+        source: sqlite3.Connection | None = None
+        destination: sqlite3.Connection | None = None
         try:
-            destination = sqlite3.connect(backup_path)
-            try:
-                source.backup(destination)
-            finally:
+            source = sqlite3.connect(self.db_path, timeout=_MIGRATION_BUSY_TIMEOUT_MS / 1000)
+            destination = sqlite3.connect(tmp_path)
+            source.backup(destination)
+        except BaseException:
+            if destination is not None:
                 destination.close()
-        finally:
-            source.close()
-
-    def _ensure_v1_backup(self) -> None:
-        self._ensure_backup("1")
-
-    def _restore_backup(self, version: str) -> None:
-        backup_path = self._backup_path_for_version(version)
-        if not backup_path.exists():
-            return
-        source = sqlite3.connect(backup_path)
+            if source is not None:
+                source.close()
+            tmp_path.unlink(missing_ok=True)
+            raise
+        destination.close()
+        source.close()
         try:
-            destination = sqlite3.connect(self.db_path)
-            try:
-                source.backup(destination)
-            finally:
-                destination.close()
-        finally:
-            source.close()
-
-    def _restore_v1_backup(self) -> None:
-        self._restore_backup("1")
+            os.replace(tmp_path, backup_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     def _apply_v2_ddl(self, conn: sqlite3.Connection) -> None:
         statements = (
@@ -282,6 +279,276 @@ class DigestStore:
             """
         )
 
+    def _apply_v6_ddl(self, conn: sqlite3.Connection) -> None:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        if "scheduled_date" not in columns:
+            conn.execute(
+                """
+                ALTER TABLE runs ADD COLUMN scheduled_date TEXT CHECK (
+                  scheduled_date IS NULL OR (
+                    session_id IS NULL
+                    AND date(scheduled_date, '+0 days') IS scheduled_date
+                  )
+                )
+                """
+            )
+        statements = (
+            """
+            CREATE INDEX IF NOT EXISTS idx_runs_scheduled_date_id
+              ON runs(scheduled_date, id DESC) WHERE scheduled_date IS NOT NULL
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS digest_schedule (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+              time_of_day TEXT NOT NULL,
+              timezone TEXT NOT NULL,
+              sources_json TEXT NOT NULL,
+              topic TEXT,
+              active_from TEXT,
+              last_checked_at TEXT
+            )
+            """,
+            """
+            INSERT OR IGNORE INTO digest_schedule (
+              id, enabled, time_of_day, timezone, sources_json, topic,
+              active_from, last_checked_at
+            ) VALUES (1, 0, '08:00', 'UTC', '["juya"]', NULL, NULL, NULL)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS delivery_channels (
+              channel TEXT PRIMARY KEY CHECK (channel IN ('email', 'wecom', 'whatsapp')),
+              enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+              settings_json TEXT NOT NULL,
+              destination_fingerprint TEXT,
+              confirmed_at TEXT,
+              CHECK (confirmed_at IS NULL OR destination_fingerprint IS NOT NULL)
+            )
+            """,
+            """
+            INSERT OR IGNORE INTO delivery_channels (
+              channel, enabled, settings_json, destination_fingerprint, confirmed_at
+            ) VALUES
+              ('email', 0, '{}', NULL, NULL),
+              ('wecom', 0, '{}', NULL, NULL),
+              ('whatsapp', 0, '{}', NULL, NULL)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS scheduled_runs (
+              scheduled_date TEXT PRIMARY KEY,
+              status TEXT NOT NULL CHECK (
+                status IN ('pending', 'generating', 'failed', 'quiet', 'generated', 'missed')
+              ),
+              generation_attempts INTEGER NOT NULL DEFAULT 0 CHECK (
+                generation_attempts BETWEEN 0 AND 2
+              ),
+              run_id INTEGER UNIQUE REFERENCES runs(id),
+              scheduled_for TEXT,
+              collected_at TEXT,
+              failed_sources_json TEXT NOT NULL DEFAULT '[]',
+              juya_omitted_count INTEGER NOT NULL DEFAULT 0 CHECK (juya_omitted_count >= 0),
+              reason TEXT
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS delivery_records (
+              id INTEGER PRIMARY KEY,
+              kind TEXT NOT NULL CHECK (kind IN ('scheduled', 'test')),
+              scheduled_date TEXT REFERENCES scheduled_runs(scheduled_date),
+              channel TEXT NOT NULL REFERENCES delivery_channels(channel),
+              digest_id INTEGER REFERENCES digests(id),
+              destination_fingerprint TEXT,
+              status TEXT NOT NULL CHECK (
+                status IN (
+                  'pending', 'submitting', 'accepted', 'retryable',
+                  'failed', 'unknown', 'cancelled', 'skipped'
+                )
+              ),
+              attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 3),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              last_attempt_at TEXT,
+              next_attempt_at TEXT,
+              provider_message_id TEXT,
+              error_summary TEXT,
+              CHECK (
+                (kind = 'scheduled' AND scheduled_date IS NOT NULL AND digest_id IS NOT NULL)
+                OR (
+                  kind = 'test' AND scheduled_date IS NULL AND digest_id IS NULL
+                  AND attempt_count <= 1
+                )
+              )
+            )
+            """,
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_records_scheduled_slot
+              ON delivery_records(scheduled_date, channel) WHERE kind = 'scheduled'
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_delivery_records_updated
+              ON delivery_records(updated_at DESC, id DESC)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS scheduled_chats (
+              run_id INTEGER PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+              session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE
+            )
+            """,
+        )
+        for statement in statements:
+            conn.execute(statement)
+
+    def _apply_base_ddl(self, conn: sqlite3.Connection) -> None:
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+              id TEXT PRIMARY KEY NOT NULL,
+              title TEXT,
+              connector_names TEXT,
+              items_per_source INTEGER,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS runs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              requested_at TEXT NOT NULL,
+              timeframe TEXT,
+              request_topics_json TEXT NOT NULL,
+              connector_names_json TEXT NOT NULL,
+              session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS news_items (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+              source TEXT NOT NULL,
+              source_id TEXT NOT NULL,
+              url TEXT NOT NULL,
+              title TEXT NOT NULL,
+              published_at TEXT,
+              collected_at TEXT NOT NULL,
+              author TEXT,
+              stars_or_views INTEGER,
+              language TEXT,
+              metadata_completeness REAL NOT NULL,
+              raw_snippet TEXT,
+              tags_json TEXT NOT NULL,
+              topic_matches_json TEXT NOT NULL,
+              content_confidence TEXT,
+              raw_payload_json TEXT NOT NULL,
+              UNIQUE (run_id, source, source_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS ranked_items (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+              news_item_id INTEGER NOT NULL REFERENCES news_items(id) ON DELETE CASCADE,
+              score_total REAL NOT NULL,
+              selected INTEGER NOT NULL,
+              selection_reason TEXT NOT NULL,
+              score_breakdown_json TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS digests (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+              generated_at TEXT NOT NULL,
+              topics_json TEXT NOT NULL,
+              timeframe TEXT
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS digest_entries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              digest_id INTEGER NOT NULL REFERENCES digests(id) ON DELETE CASCADE,
+              source_kind TEXT NOT NULL,
+              source_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              source_name TEXT NOT NULL,
+              source_url TEXT NOT NULL,
+              summary TEXT NOT NULL,
+              why_it_matters TEXT NOT NULL,
+              background_knowledge TEXT NOT NULL,
+              follow_up_action TEXT NOT NULL,
+              confidence_caveat TEXT,
+              language TEXT
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS connector_warnings (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+              connector TEXT NOT NULL,
+              code TEXT NOT NULL,
+              message TEXT NOT NULL,
+              detail TEXT
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS session_messages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+              sequence INTEGER NOT NULL,
+              role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+              content TEXT NOT NULL,
+              run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+              created_at TEXT NOT NULL,
+              UNIQUE (session_id, sequence)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS session_requests (
+              id TEXT NOT NULL,
+              session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+              status TEXT NOT NULL CHECK (
+                status IN ('active', 'succeeded', 'failed', 'cancelled', 'interrupted')
+              ),
+              user_message_id INTEGER NOT NULL REFERENCES session_messages(id) ON DELETE RESTRICT,
+              assistant_message_id INTEGER REFERENCES session_messages(id) ON DELETE RESTRICT,
+              run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
+              correlation_id TEXT NOT NULL,
+              error_code TEXT,
+              error_message TEXT,
+              interpretation_json TEXT,
+              started_at TEXT NOT NULL,
+              completed_at TEXT,
+              PRIMARY KEY (session_id, id)
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_news_items_run ON news_items(run_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_ranked_run ON ranked_items(run_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_digest_run ON digests(run_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_warnings_run ON connector_warnings(run_id)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_runs_session_id_id ON runs(session_id, id DESC)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_session_messages_session_sequence
+              ON session_messages(session_id, sequence)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_session_requests_session_started
+              ON session_requests(session_id, started_at DESC)
+            """,
+        )
+        for statement in statements:
+            conn.execute(statement)
+
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
         if self._bound_conn is not None:
@@ -301,182 +568,80 @@ class DigestStore:
             conn.close()
 
     def init_schema(self) -> None:
-        with self._conn() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS schema_meta (
-                  key TEXT PRIMARY KEY NOT NULL,
-                  value TEXT NOT NULL
-                );
-                """
-            )
-            cur = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'")
-            row = cur.fetchone()
-            stored_version = row["value"] if row is not None else None
-
-        if stored_version == SCHEMA_VERSION:
-            return
-
-        if stored_version is not None and stored_version not in ("1", "2", "3", "4"):
-            raise RuntimeError(
-                f"Unsupported DB schema version {stored_version!r}; expected {SCHEMA_VERSION!r}"
-            )
-
-        if stored_version in ("1", "2", "3", "4"):
-            if stored_version in ("1", "3"):
-                self._ensure_backup(stored_version)
+        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute(f"PRAGMA busy_timeout = {_MIGRATION_BUSY_TIMEOUT_MS}")
+            conn.execute("BEGIN IMMEDIATE")
             try:
-                with self._conn() as conn:
-                    conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS schema_meta (
+                      key TEXT PRIMARY KEY NOT NULL,
+                      value TEXT NOT NULL
+                    )
+                    """
+                )
+                row = conn.execute(
+                    "SELECT value FROM schema_meta WHERE key = 'schema_version'"
+                ).fetchone()
+                stored_version = row["value"] if row is not None else None
+
+                if stored_version == SCHEMA_VERSION:
+                    conn.execute("COMMIT")
+                    return
+
+                if stored_version is not None and stored_version not in (
+                    "1",
+                    "2",
+                    "3",
+                    "4",
+                    "5",
+                ):
+                    raise RuntimeError(
+                        f"Unsupported DB schema version {stored_version!r}; "
+                        f"expected {SCHEMA_VERSION!r}"
+                    )
+
+                if stored_version is None:
+                    self._apply_base_ddl(conn)
+                    self._apply_v4_ddl(conn)
+                    self._apply_v5_ddl(conn)
+                    self._apply_v6_ddl(conn)
+                else:
+                    self._ensure_backup(stored_version)
                     if stored_version == "1":
                         self._apply_v2_ddl(conn)
                     if stored_version in ("1", "2"):
                         self._apply_v3_ddl(conn)
                     if stored_version in ("1", "2", "3"):
                         self._apply_v4_ddl(conn)
-                    self._apply_v5_ddl(conn)
+                    if stored_version in ("1", "2", "3", "4"):
+                        self._apply_v5_ddl(conn)
+                    self._apply_v6_ddl(conn)
                     conn.execute(
-                        "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
+                        """
+                        INSERT OR REPLACE INTO schema_meta (key, value)
+                        VALUES ('schema_version', ?)
+                        """,
                         (SCHEMA_VERSION,),
                     )
-            except Exception:
-                if stored_version in ("1", "3"):
-                    self._restore_backup(stored_version)
+                if stored_version is None:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO schema_meta (key, value)
+                        VALUES ('schema_version', ?)
+                        """,
+                        (SCHEMA_VERSION,),
+                    )
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            return
-
-        with self._conn() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS sessions (
-                  id TEXT PRIMARY KEY NOT NULL,
-                  title TEXT,
-                  connector_names TEXT,
-                  items_per_source INTEGER,
-                  created_at TEXT NOT NULL,
-                  updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS runs (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  requested_at TEXT NOT NULL,
-                  timeframe TEXT,
-                  request_topics_json TEXT NOT NULL,
-                  connector_names_json TEXT NOT NULL,
-                  session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS news_items (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-                  source TEXT NOT NULL,
-                  source_id TEXT NOT NULL,
-                  url TEXT NOT NULL,
-                  title TEXT NOT NULL,
-                  published_at TEXT,
-                  collected_at TEXT NOT NULL,
-                  author TEXT,
-                  stars_or_views INTEGER,
-                  language TEXT,
-                  metadata_completeness REAL NOT NULL,
-                  raw_snippet TEXT,
-                  tags_json TEXT NOT NULL,
-                  topic_matches_json TEXT NOT NULL,
-                  content_confidence TEXT,
-                  raw_payload_json TEXT NOT NULL,
-                  UNIQUE (run_id, source, source_id)
-                );
-
-                CREATE TABLE IF NOT EXISTS ranked_items (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-                  news_item_id INTEGER NOT NULL REFERENCES news_items(id) ON DELETE CASCADE,
-                  score_total REAL NOT NULL,
-                  selected INTEGER NOT NULL,
-                  selection_reason TEXT NOT NULL,
-                  score_breakdown_json TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS digests (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-                  generated_at TEXT NOT NULL,
-                  topics_json TEXT NOT NULL,
-                  timeframe TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS digest_entries (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  digest_id INTEGER NOT NULL REFERENCES digests(id) ON DELETE CASCADE,
-                  source_kind TEXT NOT NULL,
-                  source_id TEXT NOT NULL,
-                  title TEXT NOT NULL,
-                  source_name TEXT NOT NULL,
-                  source_url TEXT NOT NULL,
-                  summary TEXT NOT NULL,
-                  why_it_matters TEXT NOT NULL,
-                  background_knowledge TEXT NOT NULL,
-                  follow_up_action TEXT NOT NULL,
-                  confidence_caveat TEXT,
-                  language TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS connector_warnings (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-                  connector TEXT NOT NULL,
-                  code TEXT NOT NULL,
-                  message TEXT NOT NULL,
-                  detail TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS session_messages (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                  sequence INTEGER NOT NULL,
-                  role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-                  content TEXT NOT NULL,
-                  run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
-                  created_at TEXT NOT NULL,
-                  UNIQUE (session_id, sequence)
-                );
-
-                CREATE TABLE IF NOT EXISTS session_requests (
-                  id TEXT NOT NULL,
-                  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                  status TEXT NOT NULL CHECK (
-                    status IN ('active', 'succeeded', 'failed', 'cancelled', 'interrupted')
-                  ),
-                  user_message_id INTEGER NOT NULL REFERENCES session_messages(id) ON DELETE RESTRICT,
-                  assistant_message_id INTEGER REFERENCES session_messages(id) ON DELETE RESTRICT,
-                  run_id INTEGER REFERENCES runs(id) ON DELETE SET NULL,
-                  correlation_id TEXT NOT NULL,
-                  error_code TEXT,
-                  error_message TEXT,
-                  interpretation_json TEXT,
-                  started_at TEXT NOT NULL,
-                  completed_at TEXT,
-                  PRIMARY KEY (session_id, id)
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_news_items_run ON news_items(run_id);
-                CREATE INDEX IF NOT EXISTS idx_ranked_run ON ranked_items(run_id);
-                CREATE INDEX IF NOT EXISTS idx_digest_run ON digests(run_id);
-                CREATE INDEX IF NOT EXISTS idx_warnings_run ON connector_warnings(run_id);
-                CREATE INDEX IF NOT EXISTS idx_runs_session_id_id ON runs(session_id, id DESC);
-                CREATE INDEX IF NOT EXISTS idx_session_messages_session_sequence
-                  ON session_messages(session_id, sequence);
-                CREATE INDEX IF NOT EXISTS idx_session_requests_session_started
-                  ON session_requests(session_id, started_at DESC);
-                """
-            )
-            self._apply_v4_ddl(conn)
-            conn.execute("BEGIN IMMEDIATE")
-            self._apply_v5_ddl(conn)
-            conn.execute(
-                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)",
-                (SCHEMA_VERSION,),
-            )
+        finally:
+            conn.close()
 
     def save_research_record(self, record: ResearchRecord) -> None:
         """Insert one record during the transaction that completes its request."""
@@ -617,9 +782,10 @@ class DigestStore:
         topics: list[str],
         connector_names: list[str],
         session_id: str | None = None,
+        scheduled_date: date | None = None,
     ) -> int:
         ts = requested_at if requested_at is not None else utcnow()
-        payload = (
+        payload: tuple[object, ...] = (
             ts.isoformat(),
             timeframe,
             json.dumps(topics),
@@ -627,15 +793,27 @@ class DigestStore:
             session_id,
         )
         with self._conn() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO runs (
-                  requested_at, timeframe, request_topics_json, connector_names_json, session_id
+            if scheduled_date is None:
+                cur = conn.execute(
+                    """
+                    INSERT INTO runs (
+                      requested_at, timeframe, request_topics_json, connector_names_json, session_id
+                    )
+                    VALUES (?,?,?,?,?)
+                    """,
+                    payload,
                 )
-                VALUES (?,?,?,?,?)
-                """,
-                payload,
-            )
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO runs (
+                      requested_at, timeframe, request_topics_json, connector_names_json,
+                      session_id, scheduled_date
+                    )
+                    VALUES (?,?,?,?,?,?)
+                    """,
+                    (*payload, scheduled_date.isoformat()),
+                )
             return int(cur.lastrowid)
 
     def save_connector_result(self, run_id: int, result: ConnectorResult) -> None:
@@ -829,6 +1007,7 @@ class DigestStore:
         digest: Digest,
         session_id: str | None = None,
         request_id: str | None = None,
+        scheduled_date: date | None = None,
     ) -> int:
         """Persist a complete digest bundle in one SQLite transaction."""
         with self._conn() as conn:
@@ -839,7 +1018,28 @@ class DigestStore:
                 topics=topics,
                 connector_names=connector_names,
                 session_id=session_id,
+                scheduled_date=scheduled_date,
             )
+            if scheduled_date is not None and digest.entries:
+                duplicate = conn.execute(
+                    """
+                    SELECT r.id
+                    FROM runs r
+                    JOIN digests d ON d.run_id = r.id
+                    WHERE r.scheduled_date = ?
+                      AND EXISTS (
+                        SELECT 1 FROM digest_entries de WHERE de.digest_id = d.id
+                      )
+                    ORDER BY r.id DESC
+                    LIMIT 1
+                    """,
+                    (scheduled_date.isoformat(),),
+                ).fetchone()
+                if duplicate is not None:
+                    raise ValueError(
+                        "a usable scheduled digest already exists for "
+                        f"{scheduled_date.isoformat()}"
+                    )
             bound.save_connector_result(
                 run_id,
                 ConnectorResult(
@@ -871,14 +1071,26 @@ class DigestStore:
             return None
         return self._digest_from_row(row)
 
+    @staticmethod
+    def _runs_supports_scheduled_date(conn: sqlite3.Connection) -> bool:
+        return any(
+            row[1] == "scheduled_date"
+            for row in conn.execute("PRAGMA table_info(runs)").fetchall()
+        )
+
     def _latest_digest_row(self) -> sqlite3.Row | None:
         with self._conn() as conn:
+            scheduled_filter = (
+                " AND r.scheduled_date IS NULL"
+                if self._runs_supports_scheduled_date(conn)
+                else ""
+            )
             return conn.execute(
-                """
+                f"""
                 SELECT d.*
                 FROM digests d
                 JOIN runs r ON r.id = d.run_id
-                WHERE r.session_id IS NULL
+                WHERE r.session_id IS NULL{scheduled_filter}
                 ORDER BY d.id DESC
                 LIMIT 1
                 """
@@ -946,10 +1158,15 @@ class DigestStore:
 
     def _latest_run_id(self) -> int | None:
         with self._conn() as conn:
+            scheduled_filter = (
+                " AND scheduled_date IS NULL"
+                if self._runs_supports_scheduled_date(conn)
+                else ""
+            )
             row = conn.execute(
-                """
+                f"""
                 SELECT id FROM runs
-                WHERE session_id IS NULL
+                WHERE session_id IS NULL{scheduled_filter}
                 ORDER BY id DESC
                 LIMIT 1
                 """

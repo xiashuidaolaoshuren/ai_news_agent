@@ -64,6 +64,7 @@ def make_persist_results_node(store: DigestStore):
                 digest=digest,
                 session_id=state.get("session_id"),
                 request_id=state.get("request_id"),
+                scheduled_date=state.get("scheduled_date"),
             )
         except Exception as exc:  # noqa: BLE001 - surface as workflow error
             return {

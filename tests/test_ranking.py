@@ -1343,3 +1343,64 @@ def test_default_ranking_keeps_older_items_eligible() -> None:
     ranked = rank_items([stale], top_n=5, now=now, timeframe="last_7_days")
 
     assert len(ranked) == 1
+
+
+def test_rank_items_juya_all_selection_limit_caps_selected_stories() -> None:
+    from ai_news_agent.ranking import JUYA_ALL_CAP_SELECTION_REASON, rank_items
+
+    now = datetime(2026, 6, 16, 12, 0, 0, tzinfo=UTC)
+    juya_items = [
+        NewsItem(
+            source=SourceKind.JUYA,
+            source_id=f"juya-story-issue-1-{i}",
+            url=f"https://daily.juya.uk/2026/06/16/#story-{i}",
+            title=f"story {i}",
+            collected_at=now,
+            source_evidence={
+                "juya_item_type": "story",
+                "story_number": i,
+                "issue_id": "juya-rss-issue-1",
+            },
+        )
+        for i in range(1, 35)
+    ]
+    github_items = [
+        NewsItem(
+            source=SourceKind.GITHUB,
+            source_id=f"g{i}",
+            url=f"https://github.com/a/g{i}",
+            title=f"g{i}",
+            collected_at=now,
+        )
+        for i in range(1, 5)
+    ]
+
+    ranked = rank_items(
+        juya_items + github_items,
+        top_n=10,
+        source_item_counts={"github": 2},
+        juya_item_count_all=True,
+        juya_all_selection_limit=20,
+        now=now,
+    )
+
+    juya_rows = [row for row in ranked if row.item.source is SourceKind.JUYA]
+    selected_juya = [row for row in juya_rows if row.selected]
+    omitted_juya = [row for row in juya_rows if not row.selected]
+    assert len(juya_rows) == 34
+    assert len(selected_juya) == 20
+    assert len(omitted_juya) == 14
+    assert all(
+        row.selection_reason == JUYA_ALL_CAP_SELECTION_REASON for row in omitted_juya
+    )
+    assert all(
+        row.selection_reason != JUYA_ALL_CAP_SELECTION_REASON
+        for row in selected_juya
+    )
+    assert [row.item.source_id for row in selected_juya] == [
+        row.item.source_id for row in juya_rows[:20]
+    ]
+    selected_github = [
+        row for row in ranked if row.selected and row.item.source is SourceKind.GITHUB
+    ]
+    assert len(selected_github) == 2

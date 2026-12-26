@@ -1,6 +1,6 @@
 # Session-scoped follow-up context and FastAPI web API
 
-Status: accepted
+Status: accepted. **Superseded by** [ADR-0011](0011-remove-gradio-ui-and-openclaw-integration.md) for the Gradio interface and the unversioned OpenClaw routes.
 
 The existing local interfaces resolve structured follow-ups from one global latest saved digest. That is acceptable for a single local workflow, but incorrect for a browser application with concurrent conversations: a digest generated in one tab can silently change the follow-up context in another. Letting browser-created runs become the global latest would also make CLI, Gradio, and OpenClaw inspect an unrelated browser conversation.
 
