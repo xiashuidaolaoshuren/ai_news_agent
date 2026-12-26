@@ -219,7 +219,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T8b — WeCom channel
 
-- [ ] **Do:** Post the compact message to the WeCom group bot webhook.
+- [x] **Do:** Post the compact message to the WeCom group bot webhook.
 - **Category:** backend — webhook transport
 - **Consumes:** T5 `DeliveryChannel`, `SendResult`; T6 `render_wecom`; T7 `WECOM_WEBHOOK_URL`.
 - **Produces:** `WeComChannel`, registered as `wecom`.
