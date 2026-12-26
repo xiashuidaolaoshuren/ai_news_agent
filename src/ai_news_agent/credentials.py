@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import getpass
 import hashlib
+import json
 import os
 import sqlite3
 import stat
@@ -44,9 +45,21 @@ LLM_ENV_NAMES: tuple[str, ...] = (
     "OPENAI_MODEL",
 )
 
-_ALL_KNOWN_NAMES: frozenset[str] = frozenset(CREDENTIAL_ENV_NAMES) | frozenset(LLM_ENV_NAMES)
+DELIVERY_CREDENTIAL_NAMES: tuple[str, ...] = (
+    "SMTP_PASSWORD",
+    "WECOM_WEBHOOK_URL",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+)
+
+_ALL_KNOWN_NAMES: frozenset[str] = (
+    frozenset(CREDENTIAL_ENV_NAMES)
+    | frozenset(LLM_ENV_NAMES)
+    | frozenset(DELIVERY_CREDENTIAL_NAMES)
+)
 
 _SECRET_KEY_ENV = "AI_NEWS_AGENT_SECRET_KEY"
+_SMTP_AUTH_USED_KEY = "smtp_password_authorization_used"
 
 
 def key_file_path_for(db_path: Path | str) -> Path:
@@ -152,6 +165,100 @@ class CredentialStatusRow:
     status: CredentialStatus
     last4: str | None
     version: str | None
+
+
+DeliverySecretStatus = Literal["set", "unset", "unreadable"]
+
+
+@dataclass(frozen=True)
+class DeliveryCredentialStatus:
+    name: str
+    status: DeliverySecretStatus
+
+
+SmtpPasswordStatus = Literal["ok", "unset", "unreadable", "unauthorized"]
+SmtpPasswordSource = Literal["saved", "environment"]
+
+
+@dataclass(frozen=True)
+class ResolvedSmtpPassword:
+    """Immutable SMTP password resolution tied to a persisted server endpoint."""
+
+    status: SmtpPasswordStatus
+    value: str | None
+    version: str
+    source: SmtpPasswordSource | None
+    authorized_host: str | None
+    authorized_port: int | None
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
+def _normalize_host(host: str | None) -> str:
+    return host.strip().casefold() if isinstance(host, str) else ""
+
+
+def _same_endpoint(
+    host_a: str | None,
+    port_a: int | None,
+    host_b: str | None,
+    port_b: int | None,
+) -> bool:
+    normalized_a = _normalize_host(host_a)
+    return (
+        bool(normalized_a)
+        and normalized_a == _normalize_host(host_b)
+        and port_a is not None
+        and port_a == port_b
+    )
+
+
+def _smtp_auth_used(conn: sqlite3.Connection) -> bool:
+    if not _table_exists(conn, "app_settings"):
+        return False
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?",
+        (_SMTP_AUTH_USED_KEY,),
+    ).fetchone()
+    if row is None:
+        return False
+    value = row["value"] if isinstance(row, sqlite3.Row) else row[0]
+    return str(value).strip() == "1"
+
+
+def _mark_smtp_auth_used(conn: sqlite3.Connection) -> None:
+    if not _table_exists(conn, "app_settings"):
+        return
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value)
+        VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (_SMTP_AUTH_USED_KEY, "1"),
+    )
+
+
+def _smtp_auth_state(
+    authorized_host: str | None,
+    authorized_port: int | None,
+    used: bool,
+) -> Literal["bound", "revoked", "never"]:
+    if (
+        isinstance(authorized_host, str)
+        and authorized_host.strip() != ""
+        and authorized_port is not None
+    ):
+        return "bound"
+    if used or authorized_host is not None or authorized_port is not None:
+        return "revoked"
+    return "never"
 
 
 def _version_from_ciphertext(ciphertext: str) -> str:
@@ -267,12 +374,280 @@ class CredentialsProvider:
         self._validate_name(name)
         fernet = self._require_fernet()
         ciphertext = fernet.encrypt(value.encode("utf-8")).decode("utf-8")
-        self._upsert_row(name, ciphertext)
+        if name != "SMTP_PASSWORD":
+            self._upsert_row(name, ciphertext)
+            return
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            self._upsert_row(name, ciphertext, conn=conn)
+            self._revoke_smtp_authorization(conn)
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def delete(self, name: str) -> None:
         self._validate_name(name)
-        with sqlite3.connect(self._db_path) as conn:
+        if name != "SMTP_PASSWORD":
+            with sqlite3.connect(self._db_path) as conn:
+                conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
+            return
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
+            self._revoke_smtp_authorization(conn)
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _revoke_smtp_authorization(self, conn: sqlite3.Connection) -> None:
+        """Invalidate a persisted SMTP endpoint binding after a raw secret change."""
+        from ai_news_agent.scheduling.models import EmailSettings
+
+        if not _table_exists(conn, "delivery_channels"):
+            return
+        row = conn.execute(
+            "SELECT settings_json FROM delivery_channels WHERE channel = 'email'"
+        ).fetchone()
+        if row is None:
+            return
+        settings_json = row["settings_json"] if isinstance(row, sqlite3.Row) else row[0]
+        try:
+            settings = EmailSettings.model_validate(json.loads(settings_json))
+        except (ValueError, TypeError):
+            return
+        if settings.authorized_host is None and settings.authorized_port is None:
+            # Never authorized: raw storage alone does not create authorization history.
+            return
+        updated = settings.model_copy(
+            update={"authorized_host": None, "authorized_port": None}
+        )
+        conn.execute(
+            "UPDATE delivery_channels SET settings_json = ? WHERE channel = 'email'",
+            (updated.model_dump_json(exclude_none=True),),
+        )
+        _mark_smtp_auth_used(conn)
+
+    def save_smtp_config(
+        self,
+        config: Any,
+        *,
+        password: str | None = None,
+    ) -> Any:
+        """Save email channel config, binding SMTP authorization on explicit setup."""
+        from ai_news_agent.scheduling.models import ChannelConfig, EmailSettings
+        from ai_news_agent.scheduling.store import ScheduleStore
+
+        if not isinstance(config, ChannelConfig):
+            raise TypeError("config must be a ChannelConfig")
+        if config.channel != "email" or not isinstance(config.settings, EmailSettings):
+            raise ValueError("save_smtp_config requires an email channel config")
+        settings = config.settings
+        host_value = (
+            settings.host.strip()
+            if isinstance(settings.host, str) and settings.host.strip()
+            else None
+        )
+        port = settings.port
+        complete = host_value is not None and port is not None
+
+        ciphertext: str | None = None
+        if password is not None:
+            if not isinstance(password, str) or not password.strip():
+                raise ValueError("SMTP password must not be blank")
+            if not complete:
+                raise ValueError("SMTP host and port are required to authorize a password")
+            fernet = self._require_fernet()
+            ciphertext = fernet.encrypt(password.encode("utf-8")).decode("utf-8")
+
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if not _table_exists(conn, "delivery_channels"):
+                raise RuntimeError("delivery_channels table is missing")
+            store = ScheduleStore(self._db_path, conn=conn)
+            existing = store.get_channel("email")
+            existing_settings = (
+                existing.settings
+                if existing is not None and isinstance(existing.settings, EmailSettings)
+                else None
+            )
+            prev_host = existing_settings.host if existing_settings is not None else None
+            prev_port = existing_settings.port if existing_settings is not None else None
+            prev_auth_host = (
+                existing_settings.authorized_host if existing_settings is not None else None
+            )
+            prev_auth_port = (
+                existing_settings.authorized_port if existing_settings is not None else None
+            )
+            marker_used = _smtp_auth_used(conn)
+            state = _smtp_auth_state(prev_auth_host, prev_auth_port, marker_used)
+            secret_row = self._fetch_row("SMTP_PASSWORD", conn=conn)
+            has_env = bool(self._environ.get("SMTP_PASSWORD"))
+            has_secret = secret_row is not None or has_env
+
+            new_auth_host: str | None
+            new_auth_port: int | None
+            if password is not None:
+                new_auth_host = host_value
+                new_auth_port = port
+                _mark_smtp_auth_used(conn)
+            elif not complete:
+                # Draft edits keep the authorization record, so clearing the
+                # endpoint cannot be used to retarget it without a password.
+                new_auth_host = prev_auth_host
+                new_auth_port = prev_auth_port
+            elif state == "bound":
+                if _same_endpoint(prev_auth_host, prev_auth_port, host_value, port):
+                    new_auth_host = host_value
+                    new_auth_port = port
+                    _mark_smtp_auth_used(conn)
+                else:
+                    raise ValueError(
+                        "SMTP host or port changed; re-enter the SMTP password "
+                        "to authorize it"
+                    )
+            elif state == "revoked":
+                same_prior = _same_endpoint(prev_host, prev_port, host_value, port)
+                if not has_secret or same_prior:
+                    new_auth_host = None
+                    new_auth_port = None
+                else:
+                    raise ValueError(
+                        "SMTP host or port changed; re-enter the SMTP password "
+                        "to authorize it"
+                    )
+            else:
+                if secret_row is None and has_env:
+                    # First explicit local setup binds the env password without
+                    # copying it into SQLite.
+                    new_auth_host = host_value
+                    new_auth_port = port
+                    _mark_smtp_auth_used(conn)
+                else:
+                    new_auth_host = None
+                    new_auth_port = None
+
+            updated_settings = settings.model_copy(
+                update={
+                    "host": host_value,
+                    "authorized_host": new_auth_host,
+                    "authorized_port": new_auth_port,
+                }
+            )
+            updated_config = config.model_copy(update={"settings": updated_settings})
+            if ciphertext is not None:
+                self._upsert_row("SMTP_PASSWORD", ciphertext, conn=conn)
+            store.save_channel(updated_config)
+            conn.commit()
+            return updated_config
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def resolve_smtp_password(self, *, host: str, port: int) -> ResolvedSmtpPassword:
+        """Resolve the SMTP password and its host/port authorization in one snapshot."""
+        from ai_news_agent.scheduling.models import EmailSettings
+
+        conn = sqlite3.connect(self._db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN")
+            row = self._fetch_row("SMTP_PASSWORD", conn=conn)
+            settings_json: str | None = None
+            if _table_exists(conn, "delivery_channels"):
+                channel_row = conn.execute(
+                    "SELECT settings_json FROM delivery_channels WHERE channel = 'email'"
+                ).fetchone()
+                if channel_row is not None:
+                    settings_json = channel_row["settings_json"]
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
+            conn.close()
+
+        settings: EmailSettings | None = None
+        if settings_json is not None:
+            try:
+                settings = EmailSettings.model_validate(json.loads(settings_json))
+            except (ValueError, TypeError):
+                settings = None
+        authorized_host = settings.authorized_host if settings is not None else None
+        authorized_port = settings.authorized_port if settings is not None else None
+
+        if row is not None:
+            ciphertext = row["ciphertext"]
+            version = _version_from_ciphertext(ciphertext)
+            plain = self._decrypt(ciphertext)
+            if plain is None:
+                return ResolvedSmtpPassword(
+                    status="unreadable",
+                    value=None,
+                    version=version,
+                    source="saved",
+                    authorized_host=authorized_host,
+                    authorized_port=authorized_port,
+                )
+            source: SmtpPasswordSource = "saved"
+            value = plain
+        else:
+            env_val = self._environ.get("SMTP_PASSWORD")
+            if not env_val:
+                return ResolvedSmtpPassword(
+                    status="unset",
+                    value=None,
+                    version="unset",
+                    source=None,
+                    authorized_host=authorized_host,
+                    authorized_port=authorized_port,
+                )
+            version = "env"
+            source = "environment"
+            value = env_val
+
+        target_host = _normalize_host(host)
+        authorized = (
+            settings is not None
+            and target_host != ""
+            and authorized_port is not None
+            and authorized_port == port
+            and settings.port == authorized_port
+            and isinstance(authorized_host, str)
+            and _normalize_host(authorized_host) == target_host
+            and _normalize_host(settings.host) == target_host
+        )
+        if not authorized:
+            return ResolvedSmtpPassword(
+                status="unauthorized",
+                value=None,
+                version=version,
+                source=source,
+                authorized_host=authorized_host,
+                authorized_port=authorized_port,
+            )
+        return ResolvedSmtpPassword(
+            status="ok",
+            value=value,
+            version=version,
+            source=source,
+            authorized_host=authorized_host,
+            authorized_port=authorized_port,
+        )
 
     def save_llm(
         self,
@@ -410,6 +785,20 @@ class CredentialsProvider:
         )
         return rows
 
+    def delivery_statuses(self) -> list[DeliveryCredentialStatus]:
+        """Report delivery credential presence without values, tails, or errors."""
+        rows: list[DeliveryCredentialStatus] = []
+        for name in DELIVERY_CREDENTIAL_NAMES:
+            resolved = self.resolve(name)
+            if resolved.status == "unreadable":
+                status: DeliverySecretStatus = "unreadable"
+            elif resolved.status in ("ui", "env"):
+                status = "set"
+            else:
+                status = "unset"
+            rows.append(DeliveryCredentialStatus(name=name, status=status))
+        return rows
+
     def _llm_version(self, parts: dict[str, ResolvedCredential]) -> str | None:
         versions: list[str] = []
         for name in LLM_ENV_NAMES:
@@ -473,42 +862,67 @@ class CredentialsProvider:
         except InvalidToken:
             return None
 
-    def _fetch_row(self, name: str) -> dict[str, Any] | None:
-        with sqlite3.connect(self._db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(
+    def _fetch_row(
+        self,
+        name: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> dict[str, Any] | None:
+        def _select(connection: sqlite3.Connection) -> Any | None:
+            return connection.execute(
                 "SELECT name, ciphertext, updated_at FROM secrets WHERE name = ?",
                 (name,),
             ).fetchone()
+
+        if conn is not None:
+            row = _select(conn)
+        else:
+            with sqlite3.connect(self._db_path) as owned:
+                row = _select(owned)
         if row is None:
             return None
-        return dict(row)
+        if isinstance(row, sqlite3.Row):
+            return dict(row)
+        return {"name": row[0], "ciphertext": row[1], "updated_at": row[2]}
 
-    def _upsert_row(self, name: str, ciphertext: str) -> None:
+    def _upsert_row(
+        self,
+        name: str,
+        ciphertext: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> None:
         now = datetime.now(UTC).isoformat()
-        with sqlite3.connect(self._db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO secrets (name, ciphertext, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
-                  ciphertext = excluded.ciphertext,
-                  updated_at = excluded.updated_at
-                """,
-                (name, ciphertext, now),
-            )
-            conn.commit()
+        statement = """
+            INSERT INTO secrets (name, ciphertext, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+              ciphertext = excluded.ciphertext,
+              updated_at = excluded.updated_at
+        """
+        if conn is not None:
+            conn.execute(statement, (name, ciphertext, now))
+            return
+        with sqlite3.connect(self._db_path) as owned:
+            owned.execute(statement, (name, ciphertext, now))
+            owned.commit()
 
 
 __all__ = [
     "CREDENTIAL_ENV_NAMES",
+    "DELIVERY_CREDENTIAL_NAMES",
     "LLM_ENV_NAMES",
     "CredentialStatusRow",
+    "DeliveryCredentialStatus",
+    "DeliverySecretStatus",
     "CredentialsProvider",
     "KeyFileStatus",
     "MissingSecretKeyError",
     "key_file_path_for",
     "ResolvedCredential",
     "ResolvedLlmConfig",
+    "ResolvedSmtpPassword",
+    "SmtpPasswordSource",
+    "SmtpPasswordStatus",
     "UnknownCredentialNameError",
 ]
