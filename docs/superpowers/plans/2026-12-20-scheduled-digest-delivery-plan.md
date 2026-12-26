@@ -207,7 +207,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T8a — Email channel
 
-- [ ] **Do:** Send email through the owner's SMTP server over verified TLS.
+- [x] **Do:** Send email through the owner's SMTP server over verified TLS.
 - **Category:** backend — SMTP transport
 - **Consumes:** T5 `DeliveryChannel`, `SendResult`; T6 `render_email`; T7 `SMTP_PASSWORD` and its authorization.
 - **Produces:** `EmailChannel`, registered as `email`. Settings: host, port, TLS mode, username, sender, and one recipient.
