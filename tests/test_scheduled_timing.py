@@ -619,17 +619,17 @@ def test_time_change_to_later_while_owed_keeps_todays_owed_digest_only() -> None
     now = datetime(2026, 6, 15, 1, 0, tzinfo=UTC)  # 09:00 Shanghai, owed
     later = old.model_copy(update={"time_of_day": time(18, 0)})
     result = apply_schedule_edit(old, later, {}, now)
+    # The activation floor is the owed digest's own instant so a materialized
+    # pending or failed(1) row still satisfies it and stays immediately due.
     assert result == ScheduleEditResult(
-        active_from=datetime(2026, 6, 16, 10, 0, tzinfo=UTC),  # Jun 16 18:00 Shanghai
+        active_from=datetime(2026, 6, 15, 0, 0, tzinfo=UTC),  # owed digest instant
         owed_date=date(2026, 6, 15),
         owed_scheduled_for=datetime(2026, 6, 15, 0, 0, tzinfo=UTC),
     )
     edited = _with_active(later, result.active_from)
-    # Before materialising the owed row, next_due skips today's new 18:00 slot
-    # (10:00 UTC) because today is already owed and counts as its only digest.
+    # With no row materialized yet, the next slot is today's new 18:00.
     assert due_target(edited, {}, now) is None
-    assert next_due(edited, {}, now) == result.active_from
-    assert next_due(edited, {}, now) != datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+    assert next_due(edited, {}, now) == datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
     # The caller records the owed date as a pending row carrying the old instant.
     owed_row = _run(
         result.owed_date,
@@ -642,16 +642,22 @@ def test_time_change_to_later_while_owed_keeps_todays_owed_digest_only() -> None
     )
     assert is_due(edited, runs, now)
     assert next_due(edited, runs, now) == datetime(2026, 6, 15, 0, 0, tzinfo=UTC)
-    # Once that digest is saved, the next digest is tomorrow at the new 18:00.
-    done = {
-        result.owed_date: _run(
-            result.owed_date,
-            status="generated",
-            scheduled_for=result.owed_scheduled_for,
+    # Once that digest completes, today is blocked and the next digest is
+    # tomorrow at the new 18:00, not today's later 18:00 slot.
+    at_new_time = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+    for status, attempts in (("generated", 0), ("quiet", 0), ("failed", 2)):
+        done = {
+            result.owed_date: _run(
+                result.owed_date,
+                status=status,
+                generation_attempts=attempts,
+                scheduled_for=result.owed_scheduled_for,
+            )
+        }
+        assert not is_due(edited, done, at_new_time)
+        assert next_due(edited, done, at_new_time) == datetime(
+            2026, 6, 16, 10, 0, tzinfo=UTC
         )
-    }
-    assert not is_due(edited, done, now)
-    assert next_due(edited, done, now) == datetime(2026, 6, 16, 10, 0, tzinfo=UTC)
 
 
 def test_time_change_to_earlier_while_owed_keeps_todays_owed_digest() -> None:
@@ -660,7 +666,7 @@ def test_time_change_to_earlier_while_owed_keeps_todays_owed_digest() -> None:
     earlier = old.model_copy(update={"time_of_day": time(7, 0)})
     result = apply_schedule_edit(old, earlier, {}, now)
     assert result == ScheduleEditResult(
-        active_from=datetime(2026, 6, 15, 23, 0, tzinfo=UTC),  # Jun 16 07:00 Shanghai
+        active_from=datetime(2026, 6, 15, 0, 0, tzinfo=UTC),  # owed digest instant
         owed_date=date(2026, 6, 15),
         owed_scheduled_for=datetime(2026, 6, 15, 0, 0, tzinfo=UTC),
     )
@@ -672,7 +678,7 @@ def test_timezone_change_when_owed_same_new_local_date_carries_owed_date() -> No
     new = old.model_copy(update={"timezone": TOKYO})
     result = apply_schedule_edit(old, new, {}, now)
     assert result == ScheduleEditResult(
-        active_from=datetime(2026, 6, 15, 23, 0, tzinfo=UTC),  # Jun 16 08:00 JST
+        active_from=datetime(2026, 6, 15, 0, 0, tzinfo=UTC),  # owed digest instant
         owed_date=date(2026, 6, 15),
         owed_scheduled_for=datetime(2026, 6, 15, 0, 0, tzinfo=UTC),
     )
@@ -685,6 +691,16 @@ def test_timezone_change_when_owed_same_new_local_date_carries_owed_date() -> No
     assert due_target(edited, {result.owed_date: owed_row}, now) == DueTarget(
         date(2026, 6, 15), datetime(2026, 6, 15, 0, 0, tzinfo=UTC)
     )
+    # Once completed, today's Tokyo 08:00 slot is blocked; next is Jun 16 08:00 JST.
+    done = {
+        result.owed_date: _run(
+            result.owed_date,
+            status="generated",
+            scheduled_for=result.owed_scheduled_for,
+        )
+    }
+    assert not is_due(edited, done, now)
+    assert next_due(edited, done, now) == datetime(2026, 6, 15, 23, 0, tzinfo=UTC)
 
 
 def test_timezone_change_when_owed_crosses_midnight_does_not_run_retroactively() -> None:
@@ -758,6 +774,131 @@ def test_disabling_stops_owed_work() -> None:
     assert not is_due(disabled, runs, now)
     assert next_due(disabled, runs, now) is None
     assert not can_start(disabled, today, now)
+
+
+@pytest.mark.parametrize(
+    "status,attempts",
+    [("failed", 1), ("pending", 0)],
+    ids=["failed_retry", "pending"],
+)
+def test_reenabling_same_time_after_disable_does_not_revive_superseded_obligation(
+    status: str, attempts: int
+) -> None:
+    old = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI)
+    today = date(2026, 6, 15)
+    stored = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)  # 08:00 Shanghai
+    runs = {
+        today: _run(
+            today,
+            status=status,
+            generation_attempts=attempts,
+            scheduled_for=stored,
+        )
+    }
+    now = datetime(2026, 6, 15, 5, 0, tzinfo=UTC)  # 13:00 Shanghai
+    disabled = old.model_copy(update={"enabled": False, "active_from": None})
+    disable_result = apply_schedule_edit(old, disabled, runs, now)
+    assert disable_result == ScheduleEditResult(
+        active_from=None, owed_date=None, owed_scheduled_for=None
+    )
+    reenabled = old.model_copy(update={"enabled": True, "active_from": None})
+    result = apply_schedule_edit(disabled, reenabled, runs, now)
+    assert result == ScheduleEditResult(
+        active_from=datetime(2026, 6, 16, 0, 0, tzinfo=UTC),  # Jun 16 08:00 Shanghai
+        owed_date=None,
+        owed_scheduled_for=None,
+    )
+    enabled = _with_active(reenabled, result.active_from)
+    # Disabling cancelled the pre-activation obligation; re-enabling after 08:00
+    # must not make it due now.
+    assert due_target(enabled, runs, now) is None
+    assert not is_due(enabled, runs, now)
+    assert next_due(enabled, runs, now) == datetime(2026, 6, 16, 0, 0, tzinfo=UTC)
+    # Next day the cancelled obligation is not reported as missed.
+    next_day = datetime(2026, 6, 16, 0, 5, tzinfo=UTC)  # 08:05 Shanghai Jun 16
+    assert missed_dates(enabled, runs, next_day) == ()
+    assert due_target(enabled, runs, next_day) == DueTarget(
+        date(2026, 6, 16), datetime(2026, 6, 16, 0, 0, tzinfo=UTC)
+    )
+
+
+def test_reenabling_at_later_time_after_disable_ignores_superseded_retry() -> None:
+    old = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI)
+    today = date(2026, 6, 15)
+    stored = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)  # 08:00 Shanghai
+    runs = {
+        today: _run(
+            today,
+            status="failed",
+            generation_attempts=1,
+            scheduled_for=stored,
+        )
+    }
+    now = datetime(2026, 6, 15, 5, 0, tzinfo=UTC)  # 13:00 Shanghai
+    disabled = old.model_copy(update={"enabled": False, "active_from": None})
+    reenabled = _schedule(time_of_day=time(18, 0), timezone=SHANGHAI)
+    result = apply_schedule_edit(disabled, reenabled, runs, now)
+    assert result == ScheduleEditResult(
+        active_from=datetime(2026, 6, 15, 10, 0, tzinfo=UTC),  # today 18:00 Shanghai
+        owed_date=None,
+        owed_scheduled_for=None,
+    )
+    edited = _with_active(reenabled, result.active_from)
+    at_1305 = datetime(2026, 6, 15, 5, 5, tzinfo=UTC)
+    assert not is_due(edited, runs, at_1305)
+    assert due_target(edited, runs, at_1305) is None
+    assert next_due(edited, runs, at_1305) == datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+    at_1800 = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+    assert is_due(edited, runs, at_1800)
+    assert due_target(edited, runs, at_1800) == DueTarget(today, at_1800)
+    assert next_due(edited, runs, at_1800) == at_1800
+
+
+@pytest.mark.parametrize(
+    "status,attempts",
+    [("generated", 0), ("quiet", 0), ("failed", 2)],
+    ids=["generated", "quiet", "failed_two_attempts"],
+)
+def test_time_change_while_failed_retry_owed_stays_due_and_blocks_new_slot(
+    status: str, attempts: int
+) -> None:
+    old = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI)
+    today = date(2026, 6, 15)
+    stored = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)  # 08:00 Shanghai
+    runs = {
+        today: _run(
+            today,
+            status="failed",
+            generation_attempts=1,
+            scheduled_for=stored,
+        )
+    }
+    now = datetime(2026, 6, 15, 1, 0, tzinfo=UTC)  # 09:00 Shanghai
+    later = old.model_copy(update={"time_of_day": time(18, 0)})
+    result = apply_schedule_edit(old, later, runs, now)
+    assert result == ScheduleEditResult(
+        active_from=stored,
+        owed_date=today,
+        owed_scheduled_for=stored,
+    )
+    edited = _with_active(later, result.active_from)
+    at_0905 = datetime(2026, 6, 15, 1, 5, tzinfo=UTC)
+    assert due_target(edited, runs, at_0905) == DueTarget(today, stored)
+    assert is_due(edited, runs, at_0905)
+    assert next_due(edited, runs, at_0905) == stored
+    # Once the carried obligation completes, today is spent and its later
+    # 18:00 slot must not run a second digest.
+    done = {
+        today: _run(
+            today,
+            status=status,
+            generation_attempts=attempts,
+            scheduled_for=stored,
+        )
+    }
+    at_1800 = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+    assert not is_due(edited, done, at_1800)
+    assert next_due(edited, done, at_1800) == datetime(2026, 6, 16, 10, 0, tzinfo=UTC)
 
 
 # --- timezone independence ---
