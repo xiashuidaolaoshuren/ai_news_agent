@@ -16,7 +16,7 @@ Propagation rules
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from operator import add
 from typing import Annotated, TypedDict
 
@@ -67,6 +67,7 @@ class DigestGraphState(TypedDict, total=False):
     run_id: int | None
     session_id: str | None
     request_id: str | None
+    scheduled_date: date | None
     markdown: str | None
     text: str | None
 
@@ -77,6 +78,7 @@ def initial_state(
     now: datetime | None = None,
     session_id: str | None = None,
     request_id: str | None = None,
+    scheduled_date: date | None = None,
 ) -> DigestGraphState:
     """Build starting state with empty list accumulators and ``started_at`` set."""
     ts = now if now is not None else utcnow()
@@ -92,6 +94,8 @@ def initial_state(
         state["session_id"] = session_id
     if request_id is not None:
         state["request_id"] = request_id
+    if scheduled_date is not None:
+        state["scheduled_date"] = scheduled_date
     return state
 
 
