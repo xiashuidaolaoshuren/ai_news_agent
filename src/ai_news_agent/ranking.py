@@ -28,6 +28,9 @@ _ZHIHU_BASE = 0.90
 _OPENROUTER_BASE = 0.95
 _MAX_ENGAGEMENT_REF = 50_000.0
 
+#: Stable reason tag for Juya stories left unselected by an enforced cap.
+JUYA_ALL_CAP_SELECTION_REASON = "excluded by Juya all selection cap"
+
 
 def rank_items(
     items: list[NewsItem],
@@ -38,6 +41,7 @@ def rank_items(
     items_per_source: int | None = None,
     source_item_counts: dict[str, int] | None = None,
     juya_item_count_all: bool = False,
+    juya_all_selection_limit: int | None = None,
     strict_timeframe: bool = False,
 ) -> list[RankedItem]:
     """Score, deduplicate, and mark top-N candidates.
@@ -94,6 +98,7 @@ def rank_items(
             ranked,
             source_item_counts=source_item_counts or {},
             juya_item_count_all=juya_item_count_all,
+            juya_all_selection_limit=juya_all_selection_limit,
             timeframe=timeframe,
             reference=reference,
         )
@@ -129,6 +134,7 @@ def _apply_per_source_selection_map(
     *,
     source_item_counts: dict[str, int],
     juya_item_count_all: bool = False,
+    juya_all_selection_limit: int | None = None,
     timeframe: str | None,
     reference: datetime,
 ) -> None:
@@ -138,11 +144,21 @@ def _apply_per_source_selection_map(
 
     for kind, rows in by_kind.items():
         if kind is SourceKind.JUYA and juya_item_count_all:
+            enforced_limit = (
+                juya_all_selection_limit
+                if juya_all_selection_limit is not None
+                and juya_all_selection_limit > 0
+                else None
+            )
             for index, row in enumerate(rows):
-                row.selected = True
-                row.selection_reason = (
-                    f"rank #{index + 1} of {len(rows)} in {kind.value} by score_total"
-                )
+                if enforced_limit is not None and index >= enforced_limit:
+                    row.selected = False
+                    row.selection_reason = JUYA_ALL_CAP_SELECTION_REASON
+                else:
+                    row.selected = True
+                    row.selection_reason = (
+                        f"rank #{index + 1} of {len(rows)} in {kind.value} by score_total"
+                    )
             continue
         cap = source_item_counts.get(kind.value)
         if cap is None:

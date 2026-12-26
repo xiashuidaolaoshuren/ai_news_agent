@@ -67,6 +67,8 @@ class DigestRequest:
     audience: str | None = None
     #: OpenRouter listing: keep only models with zero prompt and completion pricing.
     free_only: bool = False
+    #: Scheduled runs cap an uncapped Juya-all collection to this many selected stories.
+    juya_all_selection_limit: int | None = None
 
     def __post_init__(self) -> None:
         if self.max_items_per_source < 1:

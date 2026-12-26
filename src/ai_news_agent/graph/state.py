@@ -21,7 +21,14 @@ from operator import add
 from typing import Annotated, TypedDict
 
 from ai_news_agent.connectors.base import ConnectorRequest
-from ai_news_agent.models import ConnectorWarning, Digest, NewsItem, RankedItem, utcnow
+from ai_news_agent.models import (
+    ConnectorWarning,
+    Digest,
+    NewsItem,
+    RankedItem,
+    SourceKind,
+    utcnow,
+)
 from ai_news_agent.request import DigestRequest
 
 
@@ -32,6 +39,7 @@ class WorkflowError:
     stage: str
     message: str
     detail: str | None = None
+    connector: SourceKind | None = None
 
 
 @dataclass(frozen=True)

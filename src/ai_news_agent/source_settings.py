@@ -501,6 +501,12 @@ def juya_all_confirmation(
     """Return confirmation payload when Juya-all exceeds the story threshold."""
     if not request.juya_item_count_all or request.juya_all_confirmed:
         return None
+    selection_limit = request.juya_all_selection_limit
+    if (
+        selection_limit is not None
+        and 1 <= selection_limit <= JUYA_ALL_CONFIRMATION_THRESHOLD
+    ):
+        return None
     stories = [
         item
         for item in items

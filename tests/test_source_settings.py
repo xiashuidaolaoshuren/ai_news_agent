@@ -751,3 +751,27 @@ def test_apply_forces_juya_stories_mode_when_profile_is_all(tmp_path: Path) -> N
     applied = service.apply(DigestRequest(connector_names=["juya"]))
     assert applied.juya_item_count_all is True
     assert applied.juya_item_mode == "stories"
+
+
+def test_juya_all_confirmation_skipped_only_for_enforced_selection_limit() -> None:
+    from ai_news_agent.request import DigestRequest
+    from ai_news_agent.source_settings import juya_all_confirmation
+
+    stories = _juya_story_items(34)
+    for limit in (1, 20):
+        enforced = DigestRequest(
+            connector_names=["juya"],
+            juya_item_count_all=True,
+            juya_all_selection_limit=limit,
+        )
+        assert juya_all_confirmation(enforced, stories) is None
+
+    for limit in (None, 0, 21):
+        unbounded = DigestRequest(
+            connector_names=["juya"],
+            juya_item_count_all=True,
+            juya_all_selection_limit=limit,
+        )
+        payload = juya_all_confirmation(unbounded, stories)
+        assert payload is not None
+        assert payload["story_count"] == 34
