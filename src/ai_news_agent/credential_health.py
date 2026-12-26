@@ -245,7 +245,11 @@ def record_connector_health_from_digest(
     for source in connector_names:
         if source not in _HEALTH_SOURCES:
             continue
-        if credential_versions is not None and source in credential_versions:
+        if credential_versions is not None:
+            if source not in credential_versions:
+                # A snapshot was captured before generation; never fall back
+                # to live (post-generation) credentials for a missing source.
+                continue
             version = credential_versions[source]
         else:
             version = health_version_for_source(provider, source)

@@ -1111,6 +1111,107 @@ def test_post_commit_recovery_falls_back_to_digest_generated_at(
     assert row.juya_omitted_count == 14
 
 
+@pytest.mark.parametrize(
+    ("status", "attempts"),
+    [("failed", 1), ("pending", 0)],
+)
+def test_non_terminal_row_with_committed_digest_is_reconciled_without_regenerating(
+    tmp_path: Path, monkeypatch, status: str, attempts: int
+) -> None:
+    from ai_news_agent.scheduling import DigestSchedule, ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    schedule_store = ScheduleStore(db_path)
+    schedule_store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB, SourceKind.JUYA),
+        )
+    )
+    _persist_committed_bundle(db_path, day=day)
+    marker_run_id = schedule_store.find_usable_run_id(day)
+    assert marker_run_id is not None
+    collected_at = datetime(2026, 12, 26, 8, 0, 30, tzinfo=UTC)
+    schedule_store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status=status,  # type: ignore[arg-type]
+            generation_attempts=attempts,
+            run_id=None,
+            scheduled_for=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+            collected_at=collected_at,
+            reason="store_failed" if status == "failed" else None,
+        )
+    )
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.scheduled_date == day
+    assert outcome.run_id == marker_run_id
+    assert _read_counter(db_path, "collect") == 0
+    row = schedule_store.get_run(day)
+    assert row is not None
+    assert row.status == "generated"
+    assert row.generation_attempts == attempts
+    assert row.run_id == marker_run_id
+    assert row.reason is None
+    assert row.collected_at == collected_at
+    assert row.failed_sources == (SourceKind.GITHUB, SourceKind.JUYA)
+    assert row.juya_omitted_count == 14
+
+
+def test_usable_digest_without_run_row_is_reconciled_before_generation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import DigestSchedule, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    schedule_store = ScheduleStore(db_path)
+    schedule_store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB, SourceKind.JUYA),
+        )
+    )
+    _persist_committed_bundle(db_path, day=day)
+    marker_run_id = schedule_store.find_usable_run_id(day)
+    assert marker_run_id is not None
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.scheduled_date == day
+    assert outcome.run_id == marker_run_id
+    assert _read_counter(db_path, "collect") == 0
+    row = schedule_store.get_run(day)
+    assert row is not None
+    assert row.status == "generated"
+    assert row.run_id == marker_run_id
+    assert row.failed_sources == (SourceKind.GITHUB, SourceKind.JUYA)
+    assert row.juya_omitted_count == 14
+
+
 def after_midnight_composition(db_path, request):  # noqa: ANN001
     import ai_news_agent.graph.workflow as workflow_module
 
@@ -1671,9 +1772,11 @@ def test_expired_invocation_budget_is_not_reset_and_does_not_collect(
     assert _read_counter(db_path, "collect") == 0
     row = ScheduleStore(db_path).get_run(day)
     assert row is not None
-    assert row.status == "failed"
+    # The deadline was already gone, so cleanup must not touch the store:
+    # the committed generating row is left for the next check to reconcile.
+    assert row.status == "generating"
     assert row.generation_attempts == 1
-    assert row.reason == "timeout"
+    assert row.reason is None
 
 
 def _kill_pid(pid: int) -> None:
@@ -2198,6 +2301,111 @@ def test_fresh_clock_after_midnight_blocks_previous_date_attempt(
     assert store.get_run(date(2026, 12, 27)) is None
 
 
+def test_midnight_crossing_during_llm_preflight_marks_day_missed_without_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(23, 0))
+    day = date(2026, 12, 26)
+    clock = iter(
+        [
+            datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC),
+            datetime(2026, 12, 27, 0, 0, 1, tzinfo=UTC),
+        ]
+    )
+    last = datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC)
+
+    def fake_now() -> datetime:
+        nonlocal last
+        try:
+            last = next(clock)
+        except StopIteration:
+            pass
+        return last
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC),
+        now_fn=fake_now,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "not_due"
+    assert outcome.reason == "not_due"
+    assert outcome.scheduled_date is None
+    assert _read_counter(db_path, "collect") == 0
+    store = ScheduleStore(db_path)
+    row = store.get_run(day)
+    assert row is not None
+    assert row.status == "missed"
+    assert row.generation_attempts == 0
+    assert store.get_run(date(2026, 12, 27)) is None
+
+
+@pytest.mark.parametrize("existing_attempts", [None, 1])
+def test_midnight_crossing_before_admission_does_not_start_or_consume_attempt(
+    tmp_path: Path, monkeypatch, existing_attempts: int | None
+) -> None:
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(23, 0))
+    day = date(2026, 12, 26)
+    store = ScheduleStore(db_path)
+    if existing_attempts is not None:
+        store.save_run(
+            ScheduledRun(
+                scheduled_date=day,
+                status="failed",
+                generation_attempts=existing_attempts,
+                run_id=None,
+                scheduled_for=datetime(2026, 12, 26, 23, 0, tzinfo=UTC),
+                collected_at=datetime(2026, 12, 26, 23, 0, 5, tzinfo=UTC),
+                reason="timeout",
+            )
+        )
+    clock = iter(
+        [
+            datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC),
+            datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC),
+            datetime(2026, 12, 27, 0, 0, 1, tzinfo=UTC),
+        ]
+    )
+    last = datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC)
+
+    def fake_now() -> datetime:
+        nonlocal last
+        try:
+            last = next(clock)
+        except StopIteration:
+            pass
+        return last
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC),
+        now_fn=fake_now,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "not_due"
+    assert outcome.reason == "not_due"
+    assert _read_counter(db_path, "collect") == 0
+    row = store.get_run(day)
+    assert row is not None
+    assert row.status == "missed"
+    assert row.generation_attempts == (existing_attempts or 0)
+    assert store.find_usable_run_id(day) is None
+
+
 def test_fresh_clock_instant_is_recorded_as_collected_at(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -2338,8 +2546,135 @@ def test_classification_fallback_skips_db_work_after_deadline(
 
     elapsed = _time.monotonic() - started
     assert outcome.status == "failed"
-    assert outcome.reason == "store_failed"
+    assert outcome.reason == "timeout"
     assert elapsed < 0.25
+
+
+def test_classification_fails_closed_without_db_work_when_deadline_expired(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    calls: list[str] = []
+
+    class _RecordingStore:
+        def __init__(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+            calls.append("init")
+
+        def find_usable_run_id(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            calls.append("find_usable_run_id")
+            return None
+
+        def get_run(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            calls.append("get_run")
+            return None
+
+        def save_run(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+            calls.append("save_run")
+
+    monkeypatch.setattr(runner_module, "ScheduleStore", _RecordingStore)
+    started = _time.monotonic()
+
+    outcome = runner_module._classify_or_recover(
+        db_path,
+        day,
+        None,
+        process_failed=True,
+        timed_out=True,
+        deadline=started - 0.1,
+    )
+
+    elapsed = _time.monotonic() - started
+    assert calls == []
+    assert outcome.status == "failed"
+    assert outcome.reason == "timeout"
+    assert outcome.scheduled_date == day
+    assert elapsed < 0.25
+
+
+def test_classification_bounds_store_timeout_to_remaining_cleanup_budget(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    timeouts: list[float | None] = []
+
+    class _BoundedStore:
+        def __init__(self, *args, timeout: float | None = None, **kwargs) -> None:  # noqa: ANN002, ANN003
+            timeouts.append(timeout)
+
+        def find_usable_run_id(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            return None
+
+        def get_run(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            return None
+
+        def save_run(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+            return None
+
+    monkeypatch.setattr(runner_module, "ScheduleStore", _BoundedStore)
+    deadline = _time.monotonic() + 2.0
+
+    outcome = runner_module._classify_or_recover(
+        db_path,
+        day,
+        None,
+        process_failed=True,
+        timed_out=True,
+        deadline=deadline,
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.reason == "timeout"
+    assert timeouts
+    assert all(
+        timeout is not None and 0 < timeout <= 0.25 for timeout in timeouts
+    )
+
+
+def test_schedule_store_timeout_option_bounds_locked_connection_wait(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+    import time as _time
+
+    from ai_news_agent.scheduling import DigestSchedule, ScheduleStore
+
+    db_path = _db_with_schema(tmp_path)
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    locker = sqlite3.connect(db_path)
+    try:
+        locker.execute("BEGIN EXCLUSIVE")
+        started = _time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            ScheduleStore(db_path, timeout=0.1).save_schedule(
+                DigestSchedule(
+                    enabled=True,
+                    time_of_day=time(8, 50),
+                    timezone="UTC",
+                    sources=(SourceKind.GITHUB,),
+                )
+            )
+        elapsed = _time.monotonic() - started
+    finally:
+        locker.rollback()
+        locker.close()
+    assert elapsed < 1.0
 
 
 class _RotatingCredentialModel(_StubModel):
@@ -2373,6 +2708,53 @@ def rotating_credential_composition(db_path, request):  # noqa: ANN001
         db_path=str(db),
     )
     return [connector], _RotatingCredentialModel(str(db))
+
+
+def rotating_in_composition(db_path, request):  # noqa: ANN001
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+
+    db = Path(db_path)
+    CredentialsProvider(db, key_file=key_file_path_for(db)).save(
+        "GITHUB_TOKEN", "rotated-token"
+    )
+    name = (request.connector_names or ["github"])[0]
+    connector = _StubConnector(
+        name,
+        items=[_github_item()],
+        counter_label="collect",
+        db_path=str(db),
+    )
+    return [connector], _StubDigestModel()
+
+
+def test_record_connector_health_skips_sources_missing_from_snapshot(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.credential_health import (
+        CredentialHealthStore,
+        health_version_for_source,
+        record_connector_health_from_digest,
+    )
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+
+    db_path = _db_with_schema(tmp_path)
+    key_file = key_file_path_for(db_path)
+    provider = CredentialsProvider(db_path, environ={}, key_file=key_file)
+    assert provider.bootstrap_key_file() == "created"
+    provider.save("GITHUB_TOKEN", "original-token")
+    live_version = health_version_for_source(provider, "github")
+
+    health_store = CredentialHealthStore(db_path)
+    record_connector_health_from_digest(
+        store=health_store,
+        provider=provider,
+        warnings=[],
+        connector_names={"github"},
+        credential_versions={},
+    )
+
+    assert health_store.has_any_for_source("github") is False
+    assert health_store.latest_for_version("github", live_version) is None
 
 
 def test_record_connector_health_uses_supplied_credential_version(
@@ -2453,6 +2835,111 @@ def test_scheduled_worker_binds_health_to_credential_version_used_before_generat
     assert recorded.result == "ok"
     assert recorded.credential_version == original_version
     assert health_store.latest_for_version("github", rotated_version) is None
+
+
+def test_scheduled_worker_snapshots_credential_version_before_composition(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from cryptography.fernet import Fernet
+
+    from ai_news_agent.credential_health import (
+        CredentialHealthStore,
+        health_version_for_source,
+    )
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    monkeypatch.setenv("AI_NEWS_AGENT_SECRET_KEY", Fernet.generate_key().decode())
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    key_file = key_file_path_for(db_path)
+    provider = CredentialsProvider(db_path, key_file=key_file)
+    provider.save("GITHUB_TOKEN", "original-token")
+    original_version = health_version_for_source(provider, "github")
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=rotating_in_composition,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.scheduled_date == day
+    rotated_version = health_version_for_source(
+        CredentialsProvider(db_path, key_file=key_file), "github"
+    )
+    assert rotated_version != original_version
+    health_store = CredentialHealthStore(db_path)
+    recorded = health_store.latest_for_version("github", original_version)
+    assert recorded is not None
+    assert recorded.result == "ok"
+    assert recorded.credential_version == original_version
+    assert health_store.latest_for_version("github", rotated_version) is None
+
+
+def test_scheduled_worker_skips_health_when_credential_snapshot_capture_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import logging
+
+    from ai_news_agent import credential_health as health_module
+    from ai_news_agent.credential_health import CredentialHealthStore
+    from ai_news_agent.scheduling import runner as runner_module
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    real_version = health_module.health_version_for_source
+    calls: list[str] = []
+
+    def flaky_version(provider, source):  # noqa: ANN001
+        calls.append(source)
+        if len(calls) == 1:
+            raise RuntimeError("credential snapshot unavailable")
+        return real_version(provider, source)
+
+    monkeypatch.setattr(health_module, "health_version_for_source", flaky_version)
+
+    class _FakeRecv:
+        def recv_bytes(self, _size: int) -> bytes:
+            return b"1"
+
+        def close(self) -> None:
+            return None
+
+    class _FakeSend:
+        def __init__(self) -> None:
+            self.messages: list[dict[str, object]] = []
+            self.closed = False
+
+        def send(self, payload: dict[str, object]) -> None:
+            self.messages.append(payload)
+
+        def close(self) -> None:
+            self.closed = True
+
+    result_send = _FakeSend()
+    previous_level = logging.root.manager.disable
+    try:
+        runner_module._scheduled_worker_main(
+            str(db_path),
+            day,
+            github_digest_composition,
+            result_send,
+            _FakeRecv(),
+        )
+    finally:
+        logging.disable(previous_level)
+
+    assert result_send.messages
+    assert result_send.messages[0]["outcome"] == "done"
+    assert calls == ["github"]
+    assert CredentialHealthStore(db_path).has_any_for_source("github") is False
 
 
 def test_scheduling_package_reexports_runner_and_request_api() -> None:

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import sqlite3
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -303,6 +304,29 @@ def _scheduled_worker_main(
         else:
             settings = SourceSettingsService(db_path)
             request = build_scheduled_request(schedule, settings)
+            from ai_news_agent.credential_health import (
+                CredentialHealthStore,
+                health_version_for_source,
+                record_connector_health_from_digest,
+            )
+
+            # Snapshot credential versions before composition builds any
+            # connector, so health observations bind to the version the
+            # connectors were actually built with. A capture failure records
+            # nothing instead of falling back to post-generation lookups.
+            credential_versions: dict[str, str] = {}
+            health_provider: CredentialsProvider | None = None
+            try:
+                health_provider = CredentialsProvider(
+                    db_path, key_file=key_file_path_for(Path(db_path))
+                )
+                credential_versions = {
+                    source: health_version_for_source(health_provider, source)
+                    for source in set(request.connector_names or [])
+                }
+            except Exception:
+                health_provider = None
+                credential_versions = {}
             compose = composition or default_scheduled_composition
             llm_unavailable: str | None = None
             try:
@@ -316,24 +340,6 @@ def _scheduled_worker_main(
                     "reason": llm_unavailable,
                 }
             else:
-                from ai_news_agent.credential_health import (
-                    CredentialHealthStore,
-                    health_version_for_source,
-                    record_connector_health_from_digest,
-                )
-
-                credential_versions: dict[str, str] | None = None
-                health_provider: CredentialsProvider | None = None
-                try:
-                    health_provider = CredentialsProvider(
-                        db_path, key_file=key_file_path_for(Path(db_path))
-                    )
-                    credential_versions = {
-                        source: health_version_for_source(health_provider, source)
-                        for source in set(request.connector_names or [])
-                    }
-                except Exception:
-                    credential_versions = None
                 result = asyncio.run(
                     _execute_digest(request, connectors, model, db_path, scheduled_date)
                 )
@@ -474,12 +480,45 @@ def _llm_failure_row(
     )
 
 
-def _load_persisted_context(db_path: Path, run_id: int) -> Any | None:
-    digest_store = DigestStore(db_path)
-    digest_id = digest_store.get_digest_id_for_run(run_id)
-    if digest_id is None:
-        return None
-    return digest_store.get_followup_context_for_digest(digest_id)
+_CLEANUP_DB_TIMEOUT_SECONDS = 0.25
+
+
+def _bounded_store(db_path: Path, deadline: float | None) -> ScheduleStore:
+    """Build a cleanup store whose SQLite busy wait cannot outlive ``deadline``."""
+    if deadline is None:
+        return ScheduleStore(db_path)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("cleanup deadline exceeded")
+    return ScheduleStore(
+        db_path, timeout=min(_CLEANUP_DB_TIMEOUT_SECONDS, remaining)
+    )
+
+
+def _load_persisted_context(
+    db_path: Path, run_id: int, *, deadline: float | None = None
+) -> Any | None:
+    if deadline is None:
+        digest_store = DigestStore(db_path)
+        digest_id = digest_store.get_digest_id_for_run(run_id)
+        if digest_id is None:
+            return None
+        return digest_store.get_followup_context_for_digest(digest_id)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("cleanup deadline exceeded")
+    conn = sqlite3.connect(
+        db_path, timeout=min(_CLEANUP_DB_TIMEOUT_SECONDS, remaining)
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        digest_store = DigestStore(db_path, conn=conn)
+        digest_id = digest_store.get_digest_id_for_run(run_id)
+        if digest_id is None:
+            return None
+        return digest_store.get_followup_context_for_digest(digest_id)
+    finally:
+        conn.close()
 
 
 _STAGE_FAILURE_REASONS: tuple[tuple[str, str], ...] = (
@@ -500,6 +539,32 @@ def _failure_reason(
         if stage in error_stages:
             return reason
     return "generation_failed"
+
+
+def _revert_unstarted_attempt(
+    db_path: Path,
+    day: date,
+    existing: ScheduledRun | None,
+    scheduled_for: datetime | None,
+) -> None:
+    """Undo a generating row written for a worker that was never admitted."""
+    store = ScheduleStore(db_path)
+    if existing is not None:
+        store.save_run(existing.model_copy(update={"status": "missed"}))
+        return
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="missed",
+            generation_attempts=0,
+            run_id=None,
+            scheduled_for=scheduled_for,
+            collected_at=None,
+            failed_sources=(),
+            juya_omitted_count=0,
+            reason=None,
+        )
+    )
 
 
 def _finish_failed(
@@ -536,11 +601,11 @@ def _reconcile_marker_and_finish(
     previous_row: ScheduledRun | None = None,
     deadline: float | None = None,
 ) -> CheckOutcome:
-    store = ScheduleStore(db_path)
+    store = _bounded_store(db_path, deadline)
     marker = store.find_usable_run_id(day)
     row = store.get_run(day)
     if marker is not None:
-        _save_generated_from_marker(db_path, day, row, marker)
+        _save_generated_from_marker(db_path, day, row, marker, deadline=deadline)
         return CheckOutcome("generated", scheduled_date=day, run_id=marker)
 
     if timed_out:
@@ -625,7 +690,7 @@ def _reconcile_marker_and_finish(
             run_id = raw_run_id
 
     context = (
-        _load_persisted_context(db_path, run_id)
+        _load_persisted_context(db_path, run_id, deadline=deadline)
         if run_id is not None and _has_budget(deadline)
         else None
     )
@@ -713,6 +778,12 @@ def _classify_or_recover(
     previous_row: ScheduledRun | None = None,
     deadline: float | None = None,
 ) -> CheckOutcome:
+    if deadline is not None and time.monotonic() >= deadline:
+        return CheckOutcome(
+            "failed",
+            reason="timeout" if timed_out else "store_failed",
+            scheduled_date=day,
+        )
     try:
         return _reconcile_marker_and_finish(
             db_path,
@@ -727,22 +798,25 @@ def _classify_or_recover(
         marker: int | None = None
         if _has_budget(deadline):
             try:
-                marker = ScheduleStore(db_path).find_usable_run_id(day)
+                marker = _bounded_store(db_path, deadline).find_usable_run_id(day)
             except Exception:
                 marker = None
         if marker is not None:
             if _has_budget(deadline):
                 try:
-                    row = ScheduleStore(db_path).get_run(day)
-                    _save_generated_from_marker(db_path, day, row, marker)
+                    row = _bounded_store(db_path, deadline).get_run(day)
+                    _save_generated_from_marker(
+                        db_path, day, row, marker, deadline=deadline
+                    )
                 except Exception:
                     pass
             return CheckOutcome("generated", scheduled_date=day, run_id=marker)
         if _has_budget(deadline):
             try:
-                row = ScheduleStore(db_path).get_run(day)
+                bounded = _bounded_store(db_path, deadline)
+                row = bounded.get_run(day)
                 if row is not None:
-                    ScheduleStore(db_path).save_run(
+                    bounded.save_run(
                         row.model_copy(
                             update={
                                 "status": "failed",
@@ -753,14 +827,23 @@ def _classify_or_recover(
                     )
             except Exception:
                 pass
-        return CheckOutcome("failed", reason="store_failed", scheduled_date=day)
+        if timed_out and not _has_budget(deadline):
+            reason = "timeout"
+        else:
+            reason = "store_failed"
+        return CheckOutcome("failed", reason=reason, scheduled_date=day)
 
 
 def _save_generated_from_marker(
-    db_path: Path, day: date, row: ScheduledRun | None, marker: int
+    db_path: Path,
+    day: date,
+    row: ScheduledRun | None,
+    marker: int,
+    *,
+    deadline: float | None = None,
 ) -> ScheduledRun:
-    store = ScheduleStore(db_path)
-    context = _load_persisted_context(db_path, marker)
+    store = _bounded_store(db_path, deadline)
+    context = _load_persisted_context(db_path, marker, deadline=deadline)
     failed_sources: tuple[SourceKind, ...] = ()
     omitted = 0
     collected_at = row.collected_at if row is not None else None
@@ -805,13 +888,15 @@ def _reconcile_generating_rows(
     runs = store.list_runs()
     recovered: dict[date, ScheduledRun] = {}
     for run_day, run in list(runs.items()):
-        if run.status != "generating":
+        if run.status not in ("generating", "failed", "pending"):
             continue
         marker = store.find_usable_run_id(run_day)
         if marker is not None:
             updated = _save_generated_from_marker(db_path, run_day, run, marker)
             runs[run_day] = updated
             recovered[run_day] = updated
+            continue
+        if run.status != "generating":
             continue
         attempts = max(
             1, min(DEFAULT_SCHEDULED_ATTEMPTS, run.generation_attempts)
@@ -965,6 +1050,10 @@ def run_scheduled_check(
         return CheckOutcome("not_due", reason="not_due")
 
     existing = runs.get(day)
+    usable_marker = schedule_store.find_usable_run_id(day)
+    if usable_marker is not None:
+        _save_generated_from_marker(db, day, existing, usable_marker)
+        return CheckOutcome("generated", scheduled_date=day, run_id=usable_marker)
     llm_reason = _llm_unavailable_reason(db)
     if llm_reason is not None:
         ScheduleStore(db).save_run(
@@ -977,6 +1066,22 @@ def run_scheduled_check(
         )
         return CheckOutcome("failed", reason=llm_reason, scheduled_date=day)
 
+    # Re-sample after the credential preflight so a slow lookup that crosses
+    # midnight cannot write a generating row for the previous local date.
+    start_now = _require_aware(now_fn() if now_fn is not None else now)
+    if not can_start(schedule, day, start_now):
+        missed_runs = dict(runs)
+        if day not in missed_runs:
+            missed_runs[day] = ScheduledRun(
+                scheduled_date=day,
+                status="pending",
+                generation_attempts=0,
+                scheduled_for=target.scheduled_for,
+            )
+        _mark_missed_dates(db, schedule, missed_runs, start_now)
+        return CheckOutcome("not_due", reason="not_due")
+    now_utc = start_now
+
     attempts = (existing.generation_attempts if existing is not None else 0) + 1
     ScheduleStore(db).save_run(
         ScheduledRun(
@@ -985,7 +1090,7 @@ def run_scheduled_check(
             generation_attempts=attempts,
             run_id=None,
             scheduled_for=target.scheduled_for,
-            collected_at=now_utc,
+            collected_at=start_now,
             failed_sources=(),
             juya_omitted_count=0,
             reason=None,
@@ -1041,6 +1146,19 @@ def run_scheduled_check(
                 previous_row=existing,
                 deadline=deadline,
             )
+        admit_now = _require_aware(now_fn() if now_fn is not None else now)
+        if not can_start(schedule, day, admit_now):
+            try:
+                admit_send.close()
+            except Exception:
+                pass
+            _stop_worker(proc, deadline=stop_deadline)
+            try:
+                result_recv.close()
+            except Exception:
+                pass
+            _revert_unstarted_attempt(db, day, existing, target.scheduled_for)
+            return CheckOutcome("not_due", reason="not_due")
         try:
             admit_send.send_bytes(b"1")
         except OSError:

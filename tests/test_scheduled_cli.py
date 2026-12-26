@@ -1251,6 +1251,45 @@ def test_preview_reports_not_due_for_generating_run_at_attempt_limit_without_mar
     )
 
 
+def test_preview_respects_active_from_for_crashed_generating_run(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.preview import DryRunResult, dry_run
+
+    db_path = tmp_path / "generating-superseded.db"
+    active_from = datetime(2026, 12, 27, 8, 0, tzinfo=UTC)
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        active_from=active_from,
+        sources=(SourceKind.GITHUB,),
+        runs=(
+            (
+                date(2026, 12, 26),
+                {
+                    "status": "generating",
+                    "generation_attempts": 1,
+                    "scheduled_for": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                    "collected_at": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                },
+            ),
+        ),
+    )
+    before = _file_state(tmp_path)
+
+    result = dry_run(db_path, now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC))
+
+    assert result == DryRunResult(
+        due=False,
+        reason="not_due",
+        action="none",
+        next_due_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+    )
+    assert _file_state(tmp_path) == before
+
+
 def test_preview_reports_not_due_for_generating_run_with_usable_digest(
     tmp_path: Path,
 ) -> None:
