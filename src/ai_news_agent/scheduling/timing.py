@@ -242,8 +242,9 @@ def missed_dates(
 
     - a stored ``pending`` row, or a ``failed`` row with attempts left (< 2),
       unless its due instant predates ``active_from`` (superseded);
-    - a date at or after ``active_from`` with no run row at all (no check ever
-      happened before midnight).
+    - a date at or after ``active_from`` with no run row at all, or whose only
+      row is a superseded pre-activation obligation (the replacement slot was
+      never checked before midnight).
 
     Terminal rows (``generated``, ``quiet``, ``missed``, exhausted ``failed``
     with 2 attempts, and in-flight ``generating`` rows which the runner
@@ -267,7 +268,11 @@ def missed_dates(
     if active_from is not None:
         candidate = active_from.astimezone(tz).date() - timedelta(days=1)
         while candidate < today:
-            if candidate not in runs and (
+            run = runs.get(candidate)
+            superseded_only = run is None or _is_superseded(
+                schedule, run, candidate, active_from
+            )
+            if superseded_only and (
                 effective_due_instant(schedule, candidate) >= active_from
             ):
                 missed.add(candidate)

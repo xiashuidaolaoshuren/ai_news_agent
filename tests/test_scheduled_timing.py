@@ -856,6 +856,68 @@ def test_reenabling_at_later_time_after_disable_ignores_superseded_retry() -> No
 
 @pytest.mark.parametrize(
     "status,attempts",
+    [("failed", 1), ("pending", 0)],
+    ids=["failed_retry", "pending"],
+)
+def test_reenabling_at_later_time_reports_superseded_date_as_missed_after_midnight(
+    status: str, attempts: int
+) -> None:
+    old = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI)
+    today = date(2026, 6, 15)
+    stored = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)  # 08:00 Shanghai
+    runs = {
+        today: _run(
+            today,
+            status=status,
+            generation_attempts=attempts,
+            scheduled_for=stored,
+        )
+    }
+    now = datetime(2026, 6, 15, 5, 0, tzinfo=UTC)  # 13:00 Shanghai
+    disabled = old.model_copy(update={"enabled": False, "active_from": None})
+    reenabled = _schedule(time_of_day=time(18, 0), timezone=SHANGHAI)
+    result = apply_schedule_edit(disabled, reenabled, runs, now)
+    active_from = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)  # today 18:00 Shanghai
+    assert result == ScheduleEditResult(
+        active_from=active_from,
+        owed_date=None,
+        owed_scheduled_for=None,
+    )
+    edited = _with_active(reenabled, result.active_from)
+    # The PC slept past midnight with no check at or after 18:00: the superseded
+    # 08:00 row must not hide Jun 15's replacement 18:00 slot from missed_dates.
+    next_day = datetime(2026, 6, 16, 1, 0, tzinfo=UTC)  # 09:00 Shanghai Jun 16
+    assert missed_dates(edited, runs, next_day) == (date(2026, 6, 15),)
+
+
+def test_reenabling_at_earlier_time_does_not_report_cancelled_date_as_missed() -> None:
+    old = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI)
+    today = date(2026, 6, 15)
+    stored = datetime(2026, 6, 15, 0, 0, tzinfo=UTC)  # 08:00 Shanghai
+    runs = {
+        today: _run(
+            today,
+            status="failed",
+            generation_attempts=1,
+            scheduled_for=stored,
+        )
+    }
+    now = datetime(2026, 6, 15, 5, 0, tzinfo=UTC)  # 13:00 Shanghai
+    disabled = old.model_copy(update={"enabled": False, "active_from": None})
+    reenabled = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI)
+    result = apply_schedule_edit(disabled, reenabled, runs, now)
+    assert result == ScheduleEditResult(
+        active_from=datetime(2026, 6, 16, 0, 0, tzinfo=UTC),  # Jun 16 08:00 Shanghai
+        owed_date=None,
+        owed_scheduled_for=None,
+    )
+    edited = _with_active(reenabled, result.active_from)
+    next_day = datetime(2026, 6, 16, 0, 5, tzinfo=UTC)  # 08:05 Shanghai Jun 16
+    assert missed_dates(edited, runs, next_day) == ()
+
+
+@pytest.mark.parametrize(
+    "status,attempts",
     [("generated", 0), ("quiet", 0), ("failed", 2)],
     ids=["generated", "quiet", "failed_two_attempts"],
 )
