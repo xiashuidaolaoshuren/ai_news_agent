@@ -57,10 +57,10 @@ Python paths are under `src/ai_news_agent/`. Existing paths were read on 2026-12
 | T1 | `tests/test_scheduled_store.py` | create | Store and isolation tests |
 | T2 | `scheduling/timing.py`, `tests/test_scheduled_timing.py` | create | Due rules |
 | T2, T3 | `pyproject.toml`, `uv.lock` | modify | Direct `tzdata` (T2) and `filelock` (T3) dependencies |
-| T3 | `scheduling/lock.py`, `tests/test_scheduled_lock.py`, `tests/test_scheduled_cli.py` | create | `acquire_run_lock`; command contract tests |
+| T3 | `scheduling/lock.py`, `scheduling/preview.py`, `tests/test_scheduled_lock.py`, `tests/test_scheduled_cli.py` | create | `acquire_run_lock`, `dry_run` / `DryRunResult`; command contract tests |
 | T3, T4 | `cli.py` | modify | `scheduled-run` (T3); composition helper extracted from `_run_digest_command` (T4) |
 | T4 | `scheduling/request.py`, `scheduling/runner.py`, `tests/test_scheduled_runner.py` | create | `build_scheduled_request`, `run_scheduled_check` |
-| T4 | `request.py`, `ranking.py`, `graph/nodes/rank.py` | modify | Select a capped number of Juya stories from an uncapped collection |
+| T4 | `request.py`, `ranking.py`, `source_settings.py`, `graph/nodes/rank.py`, `graph/state.py`, `graph/nodes/collect.py` | modify | Select a capped number of Juya stories from an uncapped collection (skipping interactive confirmation only for enforced caps); preserve sanitized scheduled connector failure identity |
 | T5 | `delivery/channel.py`, `delivery/dispatch.py`, `tests/test_delivery_dispatch.py` | create | Channel contract, dispatch, and tests |
 | T6 | `delivery/render.py`, `tests/test_delivery_render.py` | create | Per-channel renderers |
 | T7 | `credentials.py`, `credential_health.py` | modify | Delivery secrets and their health |
@@ -85,7 +85,7 @@ Python paths are under `src/ai_news_agent/`. Existing paths were read on 2026-12
 ## Blast radius
 
 - `repositories/digest_store.py`: a failed upgrade must leave the version 5 database usable and never restore an older backup over newer data. The service and a scheduled check may both try to upgrade at once.
-- `graph/` and `ranking.py`: shared by every digest. New inputs are optional and default to current behavior.
+- `graph/`, `ranking.py`, and `source_settings.py`: shared by every digest. New inputs are optional and default to current behavior; interactive Juya-all confirmation and non-scheduled error/warning behavior stay unchanged.
 - `cli.py`: `digest` keeps its flags, messages, and exit codes through the extraction.
 - `credentials.py`: adding names to the shared known-name set must not make them writable through `/settings/credentials/{name}`, which a remote token holder can use.
 - `api/auth.py`: the new rule adds a restriction and never relaxes an existing one (ADR-0014).
@@ -100,7 +100,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T1 — Schedule storage and scheduled marker
 
-- [ ] **Do:** Upgrade the database to schema 6, store the schedule and its records, and mark scheduled runs so they never become CLI follow-up context.
+- [x] **Do:** Upgrade the database to schema 6, store the schedule and its records, and mark scheduled runs so they never become CLI follow-up context.
 - **Consumes:** `DigestStore.init_schema`, `save_digest_bundle`, `run_digest`.
 - **Produces:**
   - `runs.scheduled_date` (NULL for every other run), written in the bundle transaction through `run_digest(..., scheduled_date=None)`.
@@ -115,7 +115,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T2 — Due-time rules
 
-- [ ] **Do:** Compute when a date is due, when the next digest is due, and whether work may start.
+- [x] **Do:** Compute when a date is due, when the next digest is due, and whether work may start.
 - **Consumes:** T1 `DigestSchedule`, `ScheduledRun`.
 - **Produces:** `effective_due_instant(schedule, local_date)`, `is_due(schedule, runs, now)`, `next_due(schedule, runs, now)`, `can_start(schedule, scheduled_date, now)`, and `apply_schedule_edit(old, new, runs, now)`, which returns the new `active_from` and any date still owed.
 - **Acceptance:** A spring-forward gap uses the first valid instant after it; a fall-back repeat uses the first occurrence; a date never runs twice. Enabling a schedule, or changing its time or timezone, never makes an already-past time due. A date already owed before a time or timezone edit is still caught up on the same date, and counts as that date's only digest even if the new time is later that day; `next_due` reflects this. Disabling stops owed work. A date with no check before midnight becomes missed. The saved timezone wins over the Windows timezone.
@@ -126,9 +126,9 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T3 — `scheduled-run` command and run lock
 
-- [ ] **Do:** Add the command, its argument checks, dry run, and the single-invocation lock.
+- [x] **Do:** Add the command, its argument checks, dry run, and the single-invocation lock.
 - **Consumes:** T1 `ScheduleStore`; T2 `is_due`, `next_due`.
-- **Produces:** `ai-news-agent scheduled-run --db-path <absolute-path> [--dry-run]`; `acquire_run_lock(db_path)`, nonblocking and held for the whole invocation; `last_checked_at` updated by every real check that gets the lock.
+- **Produces:** `ai-news-agent scheduled-run --db-path <absolute-path> [--dry-run]`; `acquire_run_lock(db_path)`, nonblocking and held for the whole invocation; `dry_run(db_path, *, now) -> DryRunResult` in `scheduling/preview.py` (reused by T10); `last_checked_at` updated by every real check that gets the lock.
 - **Acceptance:** A second overlapping invocation exits 0 without doing work. Killing the holder releases the lock while the file stays on disk. A missing, relative, or nonexistent `--db-path` exits non-zero with a clear message and creates no database. Not due or disabled exits 0. `--dry-run` takes no lock, leaves the database unchanged, and says whether a run is due and why; on a database from before schema 6 it reports that no schedule exists and does not upgrade it. There is no `--force`.
 - **Compatibility:** other commands are unchanged.
 - **Blocked by:** T1, T2
@@ -138,7 +138,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T4 — Scheduled generation
 
-- [ ] **Do:** Generate and save the due date's digest within the attempt and time limits.
+- [x] **Do:** Generate and save the due date's digest within the attempt and time limits.
 - **Consumes:** T1 store and marker; T2 `can_start`; T3 lock and command; live `SourceSettingsService` profiles and language.
 - **Produces:** `build_scheduled_request` (schedule sources and topic, live counts and language, Juya stories); `run_scheduled_check(...) -> CheckOutcome` with one of `not_due`, `quiet`, `generated`, `failed(reason)`; a `scheduled_runs` row holding the collection time, failed sources, and Juya omitted count.
 - **Acceptance:**
@@ -356,3 +356,5 @@ Backend first, because its recovery rules limit what the UI can promise.
 | 2026-12-21 | A missing or unreadable LLM does not use a generation attempt (agreed; the spec is silent) | Material |
 | 2026-12-21 | Assigned code findings to tasks: atomic scheduled marker (T1), upgrade-free dry run (T3), failure classification, Juya selection cap, and hard time limit (T4), `submitting` recovery (T5), local-proxy and cross-site refusal (T10), working directory (T11) (agreed) | Material |
 | 2026-12-21 | Settled `filelock`, `tzdata`, standard-library SMTP, and per-channel settings storage. Removed the reference to a nonexistent T17 | Equivalent |
+| 2026-12-26 | Located T3 dry-run result in `scheduling/preview.py` so T10 reuses the same read-only check without importing the CLI | Equivalent |
+| 2026-12-26 | T4 extends the Juya confirmation gate for enforced caps (`source_settings.py`), preserves sanitized connector failure identity across crash recovery (`graph/state.py`, `graph/nodes/collect.py`), and supervises scheduled work across a process boundary | Material |
