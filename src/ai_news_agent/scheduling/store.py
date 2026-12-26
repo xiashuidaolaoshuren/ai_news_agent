@@ -73,10 +73,15 @@ class ScheduleStore:
     """
 
     def __init__(
-        self, db_path: str | Path, *, conn: sqlite3.Connection | None = None
+        self,
+        db_path: str | Path,
+        *,
+        conn: sqlite3.Connection | None = None,
+        timeout: float | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self._bound_conn = conn
+        self._timeout = timeout
 
     @contextmanager
     def _conn(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -84,7 +89,10 @@ class ScheduleStore:
             yield self._bound_conn
             return
 
-        conn = sqlite3.connect(self.db_path)
+        if self._timeout is None:
+            conn = sqlite3.connect(self.db_path)
+        else:
+            conn = sqlite3.connect(self.db_path, timeout=self._timeout)
         conn.row_factory = sqlite3.Row
         if write:
             conn.execute("PRAGMA foreign_keys = ON")

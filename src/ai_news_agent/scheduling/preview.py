@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 
 from ai_news_agent.scheduling.store import ScheduleStore
 from ai_news_agent.scheduling.timing import (
-    effective_due_instant,
     is_due,
     next_due,
 )
@@ -25,7 +24,6 @@ DryRunAction = Literal["none", "run_scheduled_check"]
 
 _SQLITE_MAGIC = b"SQLite format 3\x00"
 _WAL_SNAPSHOT_ATTEMPTS = 5
-_MAX_GENERATION_ATTEMPTS = 2
 
 
 @dataclass(frozen=True)
@@ -55,23 +53,27 @@ def evaluate_schedule(store: ScheduleStore, now: datetime) -> DryRunResult:
     runs = store.list_runs()
     today = now_utc.astimezone(ZoneInfo(schedule.timezone)).date()
     today_run = runs.get(today)
-    if today_run is not None and today_run.status == "generating":
-        # A real check reconciles leftover "generating" rows first: reuse a
-        # usable digest if one was saved, otherwise retry while attempts remain.
-        if store.find_usable_run_id(today) is not None:
-            return DryRunResult(
-                False, "not_due", "none", next_due(schedule, runs, now_utc)
+    effective_runs = dict(runs)
+    if today_run is not None and today_run.status in (
+        "generating",
+        "failed",
+        "pending",
+    ):
+        # A real check reconciles non-terminal rows first: reuse a usable
+        # digest if one was saved, otherwise a leftover "generating" row
+        # becomes a retryable failure. Mirror that read-only so active_from,
+        # attempt limits, and replacement slots behave identically.
+        usable_run_id = store.find_usable_run_id(today)
+        if usable_run_id is not None:
+            effective_runs[today] = today_run.model_copy(
+                update={"status": "generated", "run_id": usable_run_id}
             )
-        if today_run.generation_attempts < _MAX_GENERATION_ATTEMPTS:
-            due_at = today_run.scheduled_for or effective_due_instant(
-                schedule, today
+        elif today_run.status == "generating":
+            effective_runs[today] = today_run.model_copy(
+                update={"status": "failed"}
             )
-            return DryRunResult(True, "due", "run_scheduled_check", due_at)
-        return DryRunResult(
-            False, "not_due", "none", next_due(schedule, runs, now_utc)
-        )
-    due_now = is_due(schedule, runs, now_utc)
-    next_at = next_due(schedule, runs, now_utc)
+    due_now = is_due(schedule, effective_runs, now_utc)
+    next_at = next_due(schedule, effective_runs, now_utc)
     if due_now:
         return DryRunResult(True, "due", "run_scheduled_check", next_at)
     return DryRunResult(False, "not_due", "none", next_at)
