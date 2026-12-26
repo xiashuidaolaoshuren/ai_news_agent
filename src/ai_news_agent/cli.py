@@ -239,15 +239,16 @@ def compose_scheduled_runtime(
 ) -> tuple[list[SourceConnector], Any]:
     """Worker-side composition for scheduled generation (no secrets cross spawn)."""
     from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+    from ai_news_agent.scheduling.runner import ScheduledLlmUnavailable
 
     credentials = CredentialsProvider(
         Path(db_path), key_file=key_file_path_for(Path(db_path))
     )
     llm = credentials.resolve_llm()
     if llm.status == "unreadable":
-        raise ValueError("saved credentials cannot be read")
+        raise ScheduledLlmUnavailable("llm_unreadable")
     if llm.status == "unset" or not llm.api_key or not llm.api_key.strip():
-        raise ValueError("LLM is not configured")
+        raise ScheduledLlmUnavailable("llm_unset")
     names = list(request.connector_names or [])
     connectors = build_connectors(
         fake=False,
@@ -441,10 +442,6 @@ _FAILED_CHECK_MESSAGES: dict[str, str] = {
     "worker_crashed": (
         "scheduled-run failed: generation stopped unexpectedly (worker_crashed)"
     ),
-    "attempts_exhausted": (
-        "scheduled-run failed: generation attempts exhausted for this date "
-        "(attempts_exhausted)"
-    ),
     "source_failed": (
         "scheduled-run failed: a source failure left no digest entries "
         "(source_failed)"
@@ -469,6 +466,15 @@ def _write_check_outcome(
             stdout.write("Not due: no schedule exists; no work\n")
         elif outcome.reason == "disabled":
             stdout.write("Not due: schedule disabled; no work\n")
+        elif outcome.reason == "attempts_exhausted":
+            day = (
+                outcome.scheduled_date.isoformat()
+                if outcome.scheduled_date
+                else "today"
+            )
+            stdout.write(
+                f"Not due: generation attempts exhausted for {day}; no work\n"
+            )
         else:
             next_at: datetime | None = None
             try:
@@ -516,7 +522,9 @@ def _run_locked_scheduled_check(
         outcome = _evaluate_scheduled_check(
             db_path, now=now, invocation_started=invocation_started
         )
-        return _write_check_outcome(db_path, now=now, outcome=outcome, stdout=stdout)
+        return _write_check_outcome(
+            db_path, now=_utc_now(), outcome=outcome, stdout=stdout
+        )
     except _CONFIG_ERRORS:
         print(
             "scheduled-run failed: invalid schedule configuration",
@@ -541,6 +549,7 @@ def _evaluate_scheduled_check(
         now=now,
         invocation_started=invocation_started,
         composition=compose_scheduled_runtime,
+        now_fn=_utc_now,
     )
 
 
