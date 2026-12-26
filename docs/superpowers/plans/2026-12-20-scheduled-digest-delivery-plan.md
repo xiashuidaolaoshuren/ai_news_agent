@@ -182,7 +182,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T6 — Message renderers
 
-- [ ] **Do:** Turn a saved digest, or the fixed sample, into each channel's message.
+- [x] **Do:** Turn a saved digest, or the fixed sample, into each channel's message.
 - **Category:** backend — per-channel message rendering
 - **Consumes:** saved digest entries with display ranks; T1 `scheduled_runs` times, failed sources, and omitted count.
 - **Produces:** `render_email` (HTML and plain text), `render_wecom`, `render_whatsapp` (template variables), `sample_message(channel)`, and the constant `WECOM_MARKDOWN_MAX_BYTES`.
