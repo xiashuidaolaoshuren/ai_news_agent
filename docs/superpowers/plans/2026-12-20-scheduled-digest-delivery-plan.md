@@ -61,7 +61,8 @@ Python paths are under `src/ai_news_agent/`. Existing paths were read on 2026-12
 | T3, T4 | `cli.py` | modify | `scheduled-run` (T3); composition helper extracted from `_run_digest_command` (T4) |
 | T4 | `scheduling/request.py`, `scheduling/runner.py`, `tests/test_scheduled_runner.py` | create | `build_scheduled_request`, `run_scheduled_check` |
 | T4 | `request.py`, `ranking.py`, `source_settings.py`, `graph/nodes/rank.py`, `graph/state.py`, `graph/nodes/collect.py` | modify | Select a capped number of Juya stories from an uncapped collection (skipping interactive confirmation only for enforced caps); preserve sanitized scheduled connector failure identity |
-| T5 | `delivery/channel.py`, `delivery/dispatch.py`, `tests/test_delivery_dispatch.py` | create | Channel contract, dispatch, and tests |
+| T5 | `delivery/__init__.py`, `delivery/channel.py`, `delivery/dispatch.py`, `tests/test_delivery_dispatch.py` | create | Channel contract, dispatch, and tests |
+| T5 | `scheduling/store.py` | modify | Atomic destination-change cancellation/confirmation reset and scoped delivery record queries |
 | T6 | `delivery/render.py`, `tests/test_delivery_render.py` | create | Per-channel renderers |
 | T7 | `credentials.py`, `credential_health.py` | modify | Delivery secrets and their health |
 | T7 | `tests/test_delivery_credentials.py` | create | Credential tests |
@@ -197,7 +198,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 - **Category:** backend — credentials + health
 - **Consumes:** `CredentialsProvider`, `CredentialHealthStore`; T1 `delivery_channels`.
 - **Produces:** `DELIVERY_CREDENTIAL_NAMES` (`SMTP_PASSWORD`, `WECOM_WEBHOOK_URL`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`); health sources `smtp`, `wecom`, and `twilio`; an SMTP password authorization tied to host and port.
-- **Acceptance:** Each secret saves, resolves, and deletes like existing ones. An unreadable secret blocks only its own channel. An SMTP password saved for one host and port is not used with another until it is entered again. An authentication rejection marks health; a timeout does not.
+- **Acceptance:** Each secret saves, resolves, and deletes like existing ones. An unreadable secret blocks only its own channel. An SMTP password saved for one host and port is not used with another until it is entered again. For an environment-supplied `SMTP_PASSWORD`, only the first explicit local setup with a complete `(host, port)` may bind it without copying it into SQLite; changing host or port requires an explicitly re-entered nonblank password in the same edit (saved as an encrypted override replacing the binding); deleting a saved override restores env resolution but invalidates the prior binding so an old env password cannot inherit a replacement server. An authentication rejection marks health; a timeout does not.
 - **Compatibility:** existing credential status output is unchanged, and `/settings/credentials/{name}` still answers 404 for the four new names.
 - **Blocked by:** T1
 - **TDD suitable:** yes
@@ -242,7 +243,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T9 — Delivery in `scheduled-run`
 
-- [ ] **Do:** Deliver after the digest is saved, and pick up pending deliveries on later checks.
+- [ ] **Do:** Deliver after the digest is saved, pick up pending deliveries on later checks, and reconcile interrupted `submitting` deliveries on every real locked check (even when no digest is newly generated or not due).
 - **Category:** backend — CLI dispatch + exit codes
 - **Consumes:** T4 `run_scheduled_check`, `CheckOutcome`; T5 `dispatch_scheduled`; the channel registry.
 - **Produces:** the complete command; exit code 0 when nothing was due, every attempted channel was accepted, or the day was quiet, and non-zero when generation failed, a channel ended failed or `Unknown`, or configuration was invalid.
@@ -267,7 +268,7 @@ Backend first, because its recovery rules limit what the UI can promise.
   - A missing or wrong token is still refused locally when a token is configured.
   - Another website open in the owner's browser cannot trigger a test or a change.
   - Unknown timezones, unknown sources, and invalid TLS settings are rejected. A channel cannot be enabled until it is complete and confirmed, but an incomplete one can be saved and tested.
-  - Changing a destination clears confirmation. Changing the SMTP host or port without a new password is refused.
+  - Changing a destination clears confirmation and cancels pending retries via the shared `ScheduleStore` edit path. Changing the SMTP host or port without a new password is refused (following T7's SMTP environment-password authorization rules).
 - **Compatibility:** existing routes keep their access rules, and CORS is unchanged.
 - **Blocked by:** T3, T5, T7, T11
 - **TDD suitable:** yes
@@ -376,3 +377,5 @@ Backend first, because its recovery rules limit what the UI can promise.
 | 2026-12-21 | Settled `filelock`, `tzdata`, standard-library SMTP, and per-channel settings storage. Removed the reference to a nonexistent T17 | Equivalent |
 | 2026-12-26 | Located T3 dry-run result in `scheduling/preview.py` so T10 reuses the same read-only check without importing the CLI | Equivalent |
 | 2026-12-26 | T4 extends the Juya confirmation gate for enforced caps (`source_settings.py`), preserves sanitized connector failure identity across crash recovery (`graph/state.py`, `graph/nodes/collect.py`), and supervises scheduled work across a process boundary | Material |
+| 2026-12-26 | T5 enforces destination-change cancellation in `ScheduleStore` shared by local edits; T9 reconciles interrupted submissions on every real locked check | Material |
+| 2026-12-26 | Clarified T7/T10 SMTP environment authorization: bind on first local setup only, re-enter on host or port changes, never inherit a deleted override's authorization | Material |
