@@ -906,7 +906,7 @@ def test_stale_generating_row_at_attempt_limit_does_not_collect(
         composition=github_digest_composition,
     )
 
-    assert outcome.status == "failed"
+    assert outcome.status == "not_due"
     assert outcome.reason == "attempts_exhausted"
     assert outcome.scheduled_date == day
     assert _read_counter(db_path, "collect") == 0
@@ -1394,7 +1394,7 @@ def test_empty_run_with_source_failure_retries_only_twice(
         invocation_started=_monotonic(),
         composition=failing_empty_composition,
     )
-    assert third.status == "failed"
+    assert third.status == "not_due"
     assert third.reason == "attempts_exhausted"
     assert third.scheduled_date == day
     assert _read_counter(db_path, "collect") == 2
@@ -1402,6 +1402,8 @@ def test_empty_run_with_source_failure_retries_only_twice(
     assert row is not None
     assert row.generation_attempts == 2
     assert row.status == "failed"
+    assert row.reason == "source_failed"
+    assert row.failed_sources == (SourceKind.GITHUB,)
     assert store.find_usable_run_id(day) is None
 
 
@@ -1907,6 +1909,550 @@ def test_classification_failure_still_reconciles_persisted_marker(
     assert row is not None
     assert row.status == "generated"
     assert row.generation_attempts == 1
+
+
+def bilibili_keyword_failed_composition(db_path, request):  # noqa: ANN001
+    from ai_news_agent.models import ConnectorWarning
+
+    db = Path(db_path)
+    name = (request.connector_names or ["bilibili"])[0]
+    connector = _StubConnector(
+        name,
+        items=[],
+        warnings=[
+            ConnectorWarning(
+                connector=name,
+                code="keyword_search_failed",
+                message="Bilibili keyword search failed",
+            )
+        ],
+        counter_label="collect",
+        db_path=str(db),
+    )
+    return [connector], _StubDigestModel()
+
+
+def bilibili_keyword_failed_partial_composition(db_path, request):  # noqa: ANN001
+    from ai_news_agent.models import ConnectorWarning
+
+    db = Path(db_path)
+    connectors = []
+    for name in request.connector_names or ["github"]:
+        if name == "bilibili":
+            connectors.append(
+                _StubConnector(
+                    "bilibili",
+                    items=[],
+                    warnings=[
+                        ConnectorWarning(
+                            connector="bilibili",
+                            code="keyword_search_failed",
+                            message="Bilibili keyword search failed",
+                        )
+                    ],
+                )
+            )
+        else:
+            connectors.append(
+                _StubConnector(
+                    name,
+                    items=[_github_item()],
+                    counter_label="collect",
+                    db_path=str(db),
+                )
+            )
+    return connectors, _StubDigestModel()
+
+
+def test_bilibili_keyword_search_failed_without_entries_is_transient_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, sources=(SourceKind.BILIBILI,))
+    day = date(2026, 12, 26)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=bilibili_keyword_failed_composition,
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.reason == "source_failed"
+    assert outcome.scheduled_date == day
+    assert _read_counter(db_path, "collect") == 1
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is not None
+    assert row.status == "failed"
+    assert row.generation_attempts == 1
+    assert row.failed_sources == (SourceKind.BILIBILI,)
+    assert row.reason == "source_failed"
+
+
+def test_partial_digest_names_bilibili_keyword_search_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, sources=(SourceKind.GITHUB, SourceKind.BILIBILI))
+    day = date(2026, 12, 26)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=bilibili_keyword_failed_partial_composition,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.scheduled_date == day
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is not None
+    assert row.status == "generated"
+    assert row.failed_sources == (SourceKind.BILIBILI,)
+
+
+def child_llm_unset_composition(db_path, request):  # noqa: ANN001
+    import os
+
+    os.environ.pop("OPENAI_API_KEY", None)
+    os.environ.pop("AI_NEWS_AGENT_SECRET_KEY", None)
+    from ai_news_agent.cli import compose_scheduled_runtime
+
+    return compose_scheduled_runtime(Path(db_path), request)
+
+
+def child_llm_unreadable_composition(db_path, request):  # noqa: ANN001
+    import os
+
+    os.environ.pop("AI_NEWS_AGENT_SECRET_KEY", None)
+    from ai_news_agent.cli import compose_scheduled_runtime
+
+    return compose_scheduled_runtime(Path(db_path), request)
+
+
+def test_child_llm_unset_rolls_back_attempt_and_records_zero_attempts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=child_llm_unset_composition,
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.reason == "llm_unset"
+    assert outcome.scheduled_date == day
+    assert outcome.run_id is None
+    assert _read_counter(db_path, "collect") == 0
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is not None
+    assert row.status == "failed"
+    assert row.generation_attempts == 0
+    assert row.reason == "llm_unset"
+    assert row.collected_at is None
+    con = __import__("sqlite3").connect(db_path)
+    try:
+        run_count = con.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+    finally:
+        con.close()
+    assert run_count == 0
+
+
+def test_child_llm_unreadable_rolls_back_attempt_and_records_zero_attempts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from cryptography.fernet import Fernet
+
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _clear_llm_env(monkeypatch)
+    secret_key = Fernet.generate_key().decode()
+    monkeypatch.setenv("AI_NEWS_AGENT_SECRET_KEY", secret_key)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    key_file = key_file_path_for(db_path)
+    CredentialsProvider(
+        db_path,
+        environ={"AI_NEWS_AGENT_SECRET_KEY": secret_key},
+        key_file=key_file,
+    ).save_llm(api_key="saved-secret-value", base_url=None, model=None)
+    assert not key_file.exists()
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=child_llm_unreadable_composition,
+    )
+
+    assert outcome.status == "failed"
+    assert outcome.reason == "llm_unreadable"
+    assert outcome.scheduled_date == day
+    assert _read_counter(db_path, "collect") == 0
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is not None
+    assert row.status == "failed"
+    assert row.generation_attempts == 0
+    assert row.reason == "llm_unreadable"
+    assert row.collected_at is None
+
+
+def test_child_llm_unavailable_restores_previous_attempt_count(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    store = ScheduleStore(db_path)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="failed",
+            generation_attempts=1,
+            scheduled_for=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+            collected_at=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+            reason="source_failed",
+        )
+    )
+
+    failed = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 15, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=child_llm_unset_composition,
+    )
+
+    assert failed.status == "failed"
+    assert failed.reason == "llm_unset"
+    assert failed.scheduled_date == day
+    row = store.get_run(day)
+    assert row is not None
+    assert row.status == "failed"
+    assert row.generation_attempts == 1
+    assert row.reason == "llm_unset"
+    assert _read_counter(db_path, "collect") == 0
+
+    repaired = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 25, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+    assert repaired.status == "generated"
+    assert repaired.scheduled_date == day
+    after = store.get_run(day)
+    assert after is not None
+    assert after.status == "generated"
+    assert after.generation_attempts == 2
+    assert _read_counter(db_path, "collect") == 1
+
+
+def test_fresh_clock_after_midnight_blocks_previous_date_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(23, 0))
+    store = ScheduleStore(db_path)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 23, 59, tzinfo=UTC),
+        now_fn=lambda: datetime(2026, 12, 27, 0, 1, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "not_due"
+    assert outcome.reason == "not_due"
+    assert _read_counter(db_path, "collect") == 0
+    assert store.get_run(date(2026, 12, 26)) is None
+    assert store.get_run(date(2026, 12, 27)) is None
+
+
+def test_fresh_clock_instant_is_recorded_as_collected_at(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0))
+    day = date(2026, 12, 26)
+    fresh = datetime(2026, 12, 26, 8, 12, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        now_fn=lambda: fresh,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.scheduled_date == day
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is not None
+    assert row.status == "generated"
+    assert row.collected_at == fresh
+
+
+def test_stop_worker_respects_deadline_when_reaping_slow_process() -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    class _SlowReapProcess:
+        def __init__(self) -> None:
+            self.kill_calls = 0
+
+        def is_alive(self) -> bool:
+            return True
+
+        def kill(self) -> None:
+            self.kill_calls += 1
+
+        def join(self, timeout=None) -> None:  # noqa: ANN001
+            if timeout:
+                _time.sleep(min(timeout, 0.05))
+
+    proc = _SlowReapProcess()
+    started = _time.monotonic()
+    runner_module._stop_worker(proc, deadline=started + 0.2)
+    elapsed = _time.monotonic() - started
+
+    assert proc.kill_calls >= 1
+    assert elapsed < 0.5
+
+
+def test_timeout_cleanup_passes_bounded_deadline_to_stop_worker(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    observed: list[float | None] = []
+    original = runner_module._stop_worker
+
+    def spy_stop(proc, *args, **kwargs):  # noqa: ANN002, ANN003
+        observed.append(kwargs.get("deadline"))
+        return original(proc, *args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "_stop_worker", spy_stop)
+    started = _time.monotonic()
+    timeout_seconds = 2.0
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        invocation_started=started,
+        timeout_seconds=timeout_seconds,
+        composition=hang_summary_composition,
+    )
+    elapsed = _time.monotonic() - started
+
+    assert outcome.status == "failed"
+    assert outcome.reason == "timeout"
+    assert observed, "stop worker was not invoked on timeout"
+    for deadline in observed:
+        assert deadline is not None
+        assert deadline <= started + timeout_seconds + 0.001
+    assert elapsed < timeout_seconds + 2.0
+
+
+def test_classification_fallback_skips_db_work_after_deadline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+
+    def broken_primary(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise RuntimeError("classification failed")
+
+    class _SlowStore:
+        def __init__(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            pass
+
+        def find_usable_run_id(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            _time.sleep(0.5)
+            return None
+
+        def get_run(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            _time.sleep(0.5)
+            return None
+
+        def save_run(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            _time.sleep(0.5)
+
+    monkeypatch.setattr(
+        runner_module, "_reconcile_marker_and_finish", broken_primary
+    )
+    monkeypatch.setattr(runner_module, "ScheduleStore", _SlowStore)
+    started = _time.monotonic()
+
+    outcome = runner_module._classify_or_recover(
+        db_path,
+        day,
+        None,
+        process_failed=True,
+        timed_out=True,
+        deadline=started - 0.1,
+    )
+
+    elapsed = _time.monotonic() - started
+    assert outcome.status == "failed"
+    assert outcome.reason == "store_failed"
+    assert elapsed < 0.25
+
+
+class _RotatingCredentialModel(_StubModel):
+    def __init__(self, db_path: str) -> None:
+        super().__init__()
+        self._db_path = db_path
+        self._rotated = False
+
+    def generate_entry_fields(self, context: dict) -> dict:
+        if not self._rotated:
+            from ai_news_agent.credentials import (
+                CredentialsProvider,
+                key_file_path_for,
+            )
+
+            db = Path(self._db_path)
+            CredentialsProvider(db, key_file=key_file_path_for(db)).save(
+                "GITHUB_TOKEN", "rotated-token"
+            )
+            self._rotated = True
+        return super().generate_entry_fields(context)
+
+
+def rotating_credential_composition(db_path, request):  # noqa: ANN001
+    db = Path(db_path)
+    name = (request.connector_names or ["github"])[0]
+    connector = _StubConnector(
+        name,
+        items=[_github_item()],
+        counter_label="collect",
+        db_path=str(db),
+    )
+    return [connector], _RotatingCredentialModel(str(db))
+
+
+def test_record_connector_health_uses_supplied_credential_version(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.credential_health import (
+        CredentialHealthStore,
+        health_version_for_source,
+        record_connector_health_from_digest,
+    )
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+
+    db_path = _db_with_schema(tmp_path)
+    key_file = key_file_path_for(db_path)
+    provider = CredentialsProvider(db_path, environ={}, key_file=key_file)
+    assert provider.bootstrap_key_file() == "created"
+    provider.save("GITHUB_TOKEN", "original-token")
+    original_version = health_version_for_source(provider, "github")
+    provider.save("GITHUB_TOKEN", "rotated-token")
+    rotated_version = health_version_for_source(provider, "github")
+    assert original_version != rotated_version
+
+    health_store = CredentialHealthStore(db_path)
+    record_connector_health_from_digest(
+        store=health_store,
+        provider=provider,
+        warnings=[],
+        connector_names={"github"},
+        credential_versions={"github": original_version},
+    )
+
+    recorded = health_store.latest_for_version("github", original_version)
+    assert recorded is not None
+    assert recorded.result == "ok"
+    assert recorded.credential_version == original_version
+    assert health_store.latest_for_version("github", rotated_version) is None
+
+
+def test_scheduled_worker_binds_health_to_credential_version_used_before_generation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from cryptography.fernet import Fernet
+
+    from ai_news_agent.credential_health import (
+        CredentialHealthStore,
+        health_version_for_source,
+    )
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    monkeypatch.setenv("AI_NEWS_AGENT_SECRET_KEY", Fernet.generate_key().decode())
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    key_file = key_file_path_for(db_path)
+    provider = CredentialsProvider(db_path, key_file=key_file)
+    provider.save("GITHUB_TOKEN", "original-token")
+    original_version = health_version_for_source(provider, "github")
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=rotating_credential_composition,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.scheduled_date == day
+    rotated_version = health_version_for_source(
+        CredentialsProvider(db_path, key_file=key_file), "github"
+    )
+    assert rotated_version != original_version
+    health_store = CredentialHealthStore(db_path)
+    recorded = health_store.latest_for_version("github", original_version)
+    assert recorded is not None
+    assert recorded.result == "ok"
+    assert recorded.credential_version == original_version
+    assert health_store.latest_for_version("github", rotated_version) is None
 
 
 def test_scheduling_package_reexports_runner_and_request_api() -> None:

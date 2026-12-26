@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -239,11 +240,15 @@ def record_connector_health_from_digest(
     provider: CredentialsProvider,
     warnings: list[ConnectorWarning],
     connector_names: set[str],
+    credential_versions: Mapping[str, str] | None = None,
 ) -> None:
     for source in connector_names:
         if source not in _HEALTH_SOURCES:
             continue
-        version = health_version_for_source(provider, source)
+        if credential_versions is not None and source in credential_versions:
+            version = credential_versions[source]
+        else:
+            version = health_version_for_source(provider, source)
         result = map_warnings_to_connector_result(source, warnings)
         store.record(
             source=source,

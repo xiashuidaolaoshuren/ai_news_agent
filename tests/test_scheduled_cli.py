@@ -1068,6 +1068,329 @@ def test_dry_run_database_failure_exits_one_with_fixed_safe_error(
     assert _file_state(case) == before
 
 
+def test_real_check_resamples_clock_after_midnight_for_admission(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.lock import acquire_run_lock
+
+    monkeypatch.setattr("ai_news_agent.cli.load_local_env", lambda **kwargs: None)
+    monkeypatch.delenv("AI_NEWS_AGENT_SECRET_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "ai_news_agent.cli.compose_scheduled_runtime", cli_fake_composition
+    )
+    db_path = tmp_path / "midnight-cli.db"
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(23, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+    )
+    clock = iter(
+        [
+            datetime(2026, 12, 26, 23, 59, tzinfo=UTC),
+            datetime(2026, 12, 27, 0, 1, tzinfo=UTC),
+            datetime(2026, 12, 27, 0, 1, tzinfo=UTC),
+        ]
+    )
+    monkeypatch.setattr("ai_news_agent.cli._utc_now", lambda: next(clock))
+
+    buf = io.StringIO()
+    code = main(["scheduled-run", "--db-path", str(db_path)], stdout=buf)
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.err == ""
+    assert buf.getvalue() == (
+        "Not due: no eligible run now; next due 2026-12-27T23:00:00+00:00\n"
+    )
+    store = ScheduleStore(db_path)
+    assert store.get_run(date(2026, 12, 26)) is None
+    assert store.get_run(date(2026, 12, 27)) is None
+    with acquire_run_lock(db_path) as reacquired:
+        assert reacquired is True
+
+
+def _persist_usable_scheduled_digest(db_path: Path, *, day: date) -> int:
+    from ai_news_agent.models import Digest, DigestEntry, FollowUpAction
+
+    generated_at = datetime(2026, 12, 26, 8, 1, tzinfo=UTC)
+    item = _cli_items()[0]
+    entry = DigestEntry(
+        source_kind=SourceKind.GITHUB,
+        source_id=item.source_id,
+        title=item.title,
+        source_name="GitHub",
+        source_url=item.url,
+        summary="Saved summary",
+        why_it_matters="Saved why",
+        background_knowledge="Saved bg",
+        follow_up_action=FollowUpAction.READ,
+    )
+    digest = Digest(
+        generated_at=generated_at,
+        entries=[entry],
+        topics=[],
+        timeframe=None,
+    )
+    return DigestStore(db_path).save_digest_bundle(
+        requested_at=generated_at,
+        timeframe=None,
+        topics=[],
+        connector_names=["github"],
+        items=[item],
+        warnings=[],
+        ranked=[],
+        digest=digest,
+        scheduled_date=day,
+    )
+
+
+def test_preview_reports_due_for_generating_run_without_marker_and_retryable_attempts(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.preview import DryRunResult, dry_run
+
+    db_path = tmp_path / "generating-no-marker.db"
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+        runs=(
+            (
+                date(2026, 12, 26),
+                {
+                    "status": "generating",
+                    "generation_attempts": 1,
+                    "scheduled_for": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                    "collected_at": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                },
+            ),
+        ),
+    )
+    before = _file_state(tmp_path)
+
+    result = dry_run(db_path, now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC))
+
+    assert result == DryRunResult(
+        due=True,
+        reason="due",
+        action="run_scheduled_check",
+        next_due_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+    )
+    assert _file_state(tmp_path) == before
+
+
+def test_preview_generating_run_without_stored_due_time_uses_effective_due(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.preview import DryRunResult, dry_run
+
+    db_path = tmp_path / "generating-no-due.db"
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+        runs=(
+            (
+                date(2026, 12, 26),
+                {"status": "generating", "generation_attempts": 1},
+            ),
+        ),
+    )
+
+    result = dry_run(db_path, now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC))
+
+    assert result == DryRunResult(
+        due=True,
+        reason="due",
+        action="run_scheduled_check",
+        next_due_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+    )
+
+
+def test_preview_reports_not_due_for_generating_run_at_attempt_limit_without_marker(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.preview import DryRunResult, dry_run
+
+    db_path = tmp_path / "generating-exhausted.db"
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+        runs=(
+            (
+                date(2026, 12, 26),
+                {
+                    "status": "generating",
+                    "generation_attempts": 2,
+                    "scheduled_for": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                },
+            ),
+        ),
+    )
+
+    result = dry_run(db_path, now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC))
+
+    assert result == DryRunResult(
+        due=False,
+        reason="not_due",
+        action="none",
+        next_due_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+    )
+
+
+def test_preview_reports_not_due_for_generating_run_with_usable_digest(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.preview import DryRunResult, dry_run
+
+    db_path = tmp_path / "generating-with-marker.db"
+    day = date(2026, 12, 26)
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+    )
+    usable_run_id = _persist_usable_scheduled_digest(db_path, day=day)
+    assert usable_run_id > 0
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+        runs=(
+            (
+                day,
+                {
+                    "status": "generating",
+                    "generation_attempts": 1,
+                    "scheduled_for": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                },
+            ),
+        ),
+    )
+
+    result = dry_run(db_path, now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC))
+
+    assert result == DryRunResult(
+        due=False,
+        reason="not_due",
+        action="none",
+        next_due_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+    )
+
+
+def test_cli_dry_run_generating_without_marker_reports_due_and_leaves_db_unchanged(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    db_path = tmp_path / "generating-dry-cli.db"
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+        runs=(
+            (
+                date(2026, 12, 26),
+                {
+                    "status": "generating",
+                    "generation_attempts": 1,
+                    "scheduled_for": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                    "collected_at": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                },
+            ),
+        ),
+    )
+    before = _file_state(tmp_path)
+    monkeypatch.setattr(
+        "ai_news_agent.cli._utc_now",
+        lambda: datetime(2026, 12, 26, 8, 30, tzinfo=UTC),
+    )
+
+    buf = io.StringIO()
+    code = main(["scheduled-run", "--db-path", str(db_path), "--dry-run"], stdout=buf)
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.err == ""
+    assert buf.getvalue() == (
+        "Due: scheduled time reached; would run the scheduled check\n"
+    )
+    assert _file_state(tmp_path) == before
+
+
+def test_real_check_after_exhausted_attempts_exits_zero_as_not_due(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.lock import acquire_run_lock
+
+    monkeypatch.setattr("ai_news_agent.cli.load_local_env", lambda **kwargs: None)
+    monkeypatch.delenv("AI_NEWS_AGENT_SECRET_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    db_path = tmp_path / "exhausted-cli.db"
+    collected_at = datetime(2026, 12, 26, 8, 1, tzinfo=UTC)
+    _seed_schedule(
+        db_path,
+        enabled=True,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB,),
+        runs=(
+            (
+                date(2026, 12, 26),
+                {
+                    "status": "failed",
+                    "generation_attempts": 2,
+                    "scheduled_for": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                    "collected_at": collected_at,
+                    "failed_sources": (SourceKind.GITHUB,),
+                    "reason": "source_failed",
+                },
+            ),
+        ),
+    )
+    fixed_now = datetime(2026, 12, 26, 8, 25, tzinfo=UTC)
+    monkeypatch.setattr("ai_news_agent.cli._utc_now", lambda: fixed_now)
+
+    buf = io.StringIO()
+    code = main(["scheduled-run", "--db-path", str(db_path)], stdout=buf)
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.err == ""
+    assert buf.getvalue() == (
+        "Not due: generation attempts exhausted for 2026-12-26; no work\n"
+    )
+    row = ScheduleStore(db_path).get_run(date(2026, 12, 26))
+    assert row is not None
+    assert row.status == "failed"
+    assert row.generation_attempts == 2
+    assert row.reason == "source_failed"
+    assert row.failed_sources == (SourceKind.GITHUB,)
+    assert row.collected_at == collected_at
+    with acquire_run_lock(db_path) as reacquired:
+        assert reacquired is True
+
+
 def test_real_check_lock_failure_exits_one_with_fixed_safe_stderr(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
