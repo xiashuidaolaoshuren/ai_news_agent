@@ -194,7 +194,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T7 — Delivery credentials
 
-- [ ] **Do:** Store the four delivery secrets and report their health.
+- [x] **Do:** Store the four delivery secrets and report their health.
 - **Category:** backend — credentials + health
 - **Consumes:** `CredentialsProvider`, `CredentialHealthStore`; T1 `delivery_channels`.
 - **Produces:** `DELIVERY_CREDENTIAL_NAMES` (`SMTP_PASSWORD`, `WECOM_WEBHOOK_URL`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`); health sources `smtp`, `wecom`, and `twilio`; an SMTP password authorization tied to host and port.
