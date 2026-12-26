@@ -167,7 +167,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T5 — Channel contract and dispatch rules
 
-- [ ] **Do:** Define what a channel returns and decide when each channel may send, retry, or stop.
+- [x] **Do:** Define what a channel returns and decide when each channel may send, retry, or stop.
 - **Category:** backend — delivery contract + dispatch
 - **Consumes:** T1 `delivery_channels`, `delivery_records`; T2 `can_start`.
 - **Produces:**
