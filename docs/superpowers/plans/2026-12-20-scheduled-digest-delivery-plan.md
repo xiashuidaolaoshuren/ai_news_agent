@@ -231,7 +231,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T8c — WhatsApp channel
 
-- [ ] **Do:** Send the approved Twilio template, and stay **Not ready** until one is configured and its sample confirmed.
+- [x] **Do:** Send the approved Twilio template, and stay **Not ready** until one is configured and its sample confirmed.
 - **Category:** backend — Twilio template transport
 - **Consumes:** T5 `DeliveryChannel`, `SendResult`; T6 `render_whatsapp`; T7 Twilio secrets.
 - **Produces:** `WhatsAppChannel`, registered as `whatsapp`. Settings: sender, template identifier, and one destination number.
