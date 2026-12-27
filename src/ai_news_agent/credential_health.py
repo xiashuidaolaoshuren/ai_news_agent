@@ -32,11 +32,22 @@ _CREDENTIAL_NAME_TO_SOURCE: dict[str, str] = {
     "BILIBILI_BILI_JCT": "bilibili",
     "BILIBILI_BUVID3": "bilibili",
     "llm": "llm",
+    "SMTP_PASSWORD": "smtp",
+    "WECOM_WEBHOOK_URL": "wecom",
+    "TWILIO_ACCOUNT_SID": "twilio",
+    "TWILIO_AUTH_TOKEN": "twilio",
 }
+
+_TWILIO_CREDENTIAL_NAMES: tuple[str, ...] = (
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+)
 
 _HEALTH_SOURCES: frozenset[str] = frozenset(
     {"github", "huggingface", "zhihu", "bilibili", "llm"}
 )
+
+_DELIVERY_HEALTH_SOURCES: frozenset[str] = frozenset({"smtp", "wecom", "twilio"})
 
 _AUTH_WARNING_CODES: frozenset[str] = frozenset(
     {
@@ -72,6 +83,33 @@ def credential_name_to_source(name: str) -> str | None:
     return _CREDENTIAL_NAME_TO_SOURCE.get(name)
 
 
+def _twilio_version(provider: CredentialsProvider) -> str:
+    """Aggregate both Twilio parts so changing or clearing either invalidates health."""
+    components: list[str] = []
+    unreadable_without_version = False
+    for name in _TWILIO_CREDENTIAL_NAMES:
+        resolved = provider.resolve(name)
+        if resolved.version is not None:
+            components.append(resolved.version)
+        elif resolved.status == "env":
+            components.append("env")
+        elif resolved.status == "unreadable":
+            components.append("unreadable")
+            unreadable_without_version = True
+        else:
+            components.append("unset")
+    if all(component == "unset" for component in components):
+        return "unset"
+    if all(component == "env" for component in components):
+        return "env"
+    if unreadable_without_version and all(
+        component == "unreadable" for component in components
+    ):
+        return "unreadable"
+    combined = "|".join(components)
+    return hashlib.sha256(combined.encode()).hexdigest()[:16]
+
+
 def health_version_for_source(provider: CredentialsProvider, source: str) -> str:
     if source == "llm":
         llm = provider.resolve_llm()
@@ -99,10 +137,15 @@ def health_version_for_source(provider: CredentialsProvider, source: str) -> str
             return "env"
         return "unset"
 
+    if source == "twilio":
+        return _twilio_version(provider)
+
     env_name = {
         "github": "GITHUB_TOKEN",
         "huggingface": "HUGGINGFACE_TOKEN",
         "zhihu": "ZHIHU_ACCESS_SECRET",
+        "smtp": "SMTP_PASSWORD",
+        "wecom": "WECOM_WEBHOOK_URL",
     }.get(source)
     if env_name is None:
         return "unset"
@@ -262,6 +305,38 @@ def record_connector_health_from_digest(
         )
 
 
+def record_delivery_health(
+    store: CredentialHealthStore,
+    *,
+    source: str,
+    credential_version: str,
+    kind: HealthKind,
+    accepted: bool,
+    auth_rejected: bool,
+) -> str | None:
+    """Record an explicit delivery auth rejection or acceptance for one version.
+
+    Timeouts, unknown outcomes, and transient failures pass both flags false and
+    leave any existing observation for the version intact.
+    """
+    if source not in _DELIVERY_HEALTH_SOURCES:
+        raise ValueError(f"unknown delivery health source: {source}")
+    if kind not in ("connector", "test"):
+        raise ValueError(f"invalid delivery health kind: {kind}")
+    if auth_rejected:
+        result = "auth_error"
+    elif accepted:
+        result = "ok"
+    else:
+        return None
+    return store.record(
+        source=source,
+        credential_version=credential_version,
+        kind=kind,
+        result=result,
+    )
+
+
 def juya_unchecked_summary() -> HealthSummary:
     return HealthSummary(
         current=None,
@@ -293,5 +368,6 @@ __all__ = [
     "health_version_for_source",
     "map_warnings_to_connector_result",
     "record_connector_health_from_digest",
+    "record_delivery_health",
     "summary_for_catalog_source",
 ]

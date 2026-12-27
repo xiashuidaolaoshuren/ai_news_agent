@@ -65,6 +65,46 @@ def _runs_has_scheduled_date(conn: sqlite3.Connection) -> bool:
     )
 
 
+_DESTINATION_VERSION_KEY_PREFIX = "delivery_channel_destination_version:"
+
+
+def _destination_version_key(channel: str) -> str:
+    return f"{_DESTINATION_VERSION_KEY_PREFIX}{channel}"
+
+
+def _read_destination_version(
+    conn: sqlite3.Connection, channel: str
+) -> int | None:
+    if not _table_exists(conn, "app_settings"):
+        return None
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?",
+        (_destination_version_key(channel),),
+    ).fetchone()
+    if row is None:
+        return None
+    value = row["value"] if isinstance(row, sqlite3.Row) else row[0]
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_destination_version(
+    conn: sqlite3.Connection, channel: str, version: int
+) -> None:
+    if not _table_exists(conn, "app_settings"):
+        return
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value)
+        VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (_destination_version_key(channel), str(int(version))),
+    )
+
+
 class ScheduleStore:
     """SQLite persistence for schedule configuration and scheduled-run records.
 
@@ -106,6 +146,47 @@ class ScheduleStore:
             raise
         finally:
             conn.close()
+
+    @contextmanager
+    def immediate_transaction(self) -> Iterator["ScheduleStore"]:
+        """Yield a bound store inside a short ``BEGIN IMMEDIATE`` transaction.
+
+        The yielded store owns the connection; the caller commits explicitly
+        with ``commit()`` (or ``rollback()``). If the block exits without
+        committing, the open transaction is rolled back. Never hold this
+        transaction across provider I/O.
+        """
+        if self._bound_conn is not None:
+            raise RuntimeError("immediate_transaction needs an unbound store")
+        timeout = self._timeout if self._timeout is not None else 30.0
+        conn = sqlite3.connect(self.db_path, timeout=timeout)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            bound = ScheduleStore(self.db_path, conn=conn, timeout=self._timeout)
+            try:
+                yield bound
+            except BaseException:
+                conn.rollback()
+                raise
+            else:
+                if conn.in_transaction:
+                    conn.rollback()
+        finally:
+            conn.close()
+
+    def commit(self) -> None:
+        """Commit the bound connection's transaction (caller-owned)."""
+        if self._bound_conn is None:
+            raise RuntimeError("commit requires a bound connection")
+        self._bound_conn.commit()
+
+    def rollback(self) -> None:
+        """Roll back the bound connection's transaction (caller-owned)."""
+        if self._bound_conn is None:
+            raise RuntimeError("rollback requires a bound connection")
+        self._bound_conn.rollback()
 
     # -- schedule ---------------------------------------------------------
 
@@ -236,8 +317,88 @@ class ScheduleStore:
             ).fetchall()
         return [ChannelConfig.from_row(row) for row in rows]
 
-    def save_channel(self, config: ChannelConfig) -> None:
+    def save_channel(self, config: ChannelConfig, *, at: datetime | None = None) -> None:
+        """Save a channel configuration atomically.
+
+        A changed destination fingerprint resets prior confirmation and cancels
+        pending/retryable scheduled deliveries for other destinations, across
+        dates, before any first attempt. Accepted, unknown, submitting, and
+        other terminal records are never mutated. Fingerprints stay opaque:
+        when only the identity is supplied, a per-change version is derived so
+        returning to an earlier destination cannot reuse old sample evidence.
+        """
+        from ai_news_agent.delivery.channel import (
+            _version_number,
+            destination_identity,
+        )
+
+        when = datetime.now(UTC) if at is None else at
+        if when.tzinfo is None or when.utcoffset() is None:
+            raise ValueError("at must be timezone-aware")
+        when = when.astimezone(UTC)
+        if self._bound_conn is None:
+            with self.immediate_transaction() as tx:
+                tx.save_channel(config, at=when)
+                tx.commit()
+            return
         with self._conn(write=True) as conn:
+            row = conn.execute(
+                """
+                SELECT destination_fingerprint, confirmed_at
+                FROM delivery_channels WHERE channel = ?
+                """,
+                (config.channel,),
+            ).fetchone()
+            old_fp = row["destination_fingerprint"] if row is not None else None
+            old_confirmed = row["confirmed_at"] if row is not None else None
+            counter = _read_destination_version(conn, config.channel)
+            new_fp = config.destination_fingerprint
+            new_version: int | None = counter
+            if new_fp is None:
+                stored_fp = None
+                changed = old_fp is not None
+                if old_fp is not None:
+                    new_version = max(
+                        counter or 0, _version_number(old_fp)
+                    )
+            elif old_fp is not None and (
+                new_fp == old_fp
+                or destination_identity(new_fp)
+                == destination_identity(old_fp)
+            ):
+                stored_fp = old_fp
+                changed = False
+                if counter is not None and old_fp is not None:
+                    new_version = max(counter, _version_number(old_fp))
+            elif old_fp is None and counter is None:
+                # Fresh channel: keep the unversioned identity and start history.
+                stored_fp = new_fp
+                changed = False
+                new_version = _version_number(new_fp)
+            else:
+                next_v = (
+                    max(counter or 0, _version_number(old_fp)) + 1
+                )
+                stored_fp = (
+                    f"v{next_v}:{destination_identity(new_fp)}"
+                )
+                changed = True
+                new_version = next_v
+            if new_version is not None and new_version != counter:
+                _write_destination_version(
+                    conn, config.channel, new_version
+                )
+
+            if changed:
+                confirmed_text = None
+            elif config.confirmed_at is not None:
+                confirmed_text = _format_instant(config.confirmed_at)
+            elif old_fp is not None and stored_fp == old_fp:
+                # An unchanged destination keeps its valid confirmation.
+                confirmed_text = old_confirmed
+            else:
+                confirmed_text = None
+
             conn.execute(
                 """
                 INSERT INTO delivery_channels (
@@ -253,10 +414,42 @@ class ScheduleStore:
                     config.channel,
                     int(config.enabled),
                     config.settings.model_dump_json(exclude_none=True),
-                    config.destination_fingerprint,
-                    _format_instant(config.confirmed_at),
+                    stored_fp,
+                    confirmed_text,
                 ),
             )
+
+            if _table_exists(conn, "delivery_records"):
+                if stored_fp is None:
+                    conn.execute(
+                        """
+                        UPDATE delivery_records SET
+                          status = 'cancelled',
+                          next_attempt_at = NULL,
+                          updated_at = ?,
+                          error_summary = COALESCE(NULLIF(error_summary, ''), 'destination_changed')
+                        WHERE kind = 'scheduled' AND channel = ?
+                          AND status IN ('pending', 'retryable')
+                        """,
+                        (_format_instant(when), config.channel),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE delivery_records SET
+                          status = 'cancelled',
+                          next_attempt_at = NULL,
+                          updated_at = ?,
+                          error_summary = COALESCE(NULLIF(error_summary, ''), 'destination_changed')
+                        WHERE kind = 'scheduled' AND channel = ?
+                          AND status IN ('pending', 'retryable')
+                          AND (
+                            destination_fingerprint IS NULL
+                            OR destination_fingerprint != ?
+                          )
+                        """,
+                        (_format_instant(when), config.channel, stored_fp),
+                    )
 
     # -- delivery records -------------------------------------------------
 
@@ -379,6 +572,100 @@ class ScheduleStore:
                 params,
             ).fetchall()
         return [DeliveryRecord.from_row(row) for row in rows]
+
+    def get_delivery(self, record_id: int) -> DeliveryRecord | None:
+        with self._conn() as conn:
+            if not _table_exists(conn, "delivery_records"):
+                return None
+            row = conn.execute(
+                "SELECT * FROM delivery_records WHERE id = ?",
+                (int(record_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return DeliveryRecord.from_row(row)
+
+    def delete_delivery(self, record_id: int) -> None:
+        with self._conn(write=True) as conn:
+            conn.execute(
+                "DELETE FROM delivery_records WHERE id = ?",
+                (int(record_id),),
+            )
+
+    def list_deliveries_by_status(
+        self,
+        statuses: tuple[str, ...] | list[str],
+        *,
+        kind: DeliveryKind | None = None,
+        channel: ChannelName | None = None,
+    ) -> list[DeliveryRecord]:
+        """Return every record in ``statuses`` (uncapped), oldest first."""
+        status_list = tuple(statuses)
+        if not status_list:
+            return []
+        with self._conn() as conn:
+            if not _table_exists(conn, "delivery_records"):
+                return []
+            clauses = [f"status IN ({', '.join('?' for _ in status_list)})"]
+            params: list[Any] = list(status_list)
+            if kind is not None:
+                clauses.append("kind = ?")
+                params.append(kind)
+            if channel is not None:
+                clauses.append("channel = ?")
+                params.append(channel)
+            where_sql = " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT * FROM delivery_records
+                WHERE {where_sql}
+                ORDER BY id ASC
+                """,
+                params,
+            ).fetchall()
+        return [DeliveryRecord.from_row(row) for row in rows]
+
+    def list_submitting_deliveries(
+        self,
+        *,
+        kind: DeliveryKind | None = None,
+        channel: ChannelName | None = None,
+    ) -> list[DeliveryRecord]:
+        return self.list_deliveries_by_status(
+            ["submitting"], kind=kind, channel=channel
+        )
+
+    def list_retryable_deliveries(
+        self,
+        *,
+        kind: DeliveryKind | None = None,
+        channel: ChannelName | None = None,
+    ) -> list[DeliveryRecord]:
+        return self.list_deliveries_by_status(
+            ["retryable"], kind=kind, channel=channel
+        )
+
+    def find_accepted_test_delivery(
+        self, channel: ChannelName, destination_fingerprint: str
+    ) -> DeliveryRecord | None:
+        """Return the latest accepted test for this exact destination fingerprint."""
+        with self._conn() as conn:
+            if not _table_exists(conn, "delivery_records"):
+                return None
+            row = conn.execute(
+                """
+                SELECT * FROM delivery_records
+                WHERE kind = 'test' AND channel = ?
+                  AND destination_fingerprint = ?
+                  AND status = 'accepted'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (channel, destination_fingerprint),
+            ).fetchone()
+        if row is None:
+            return None
+        return DeliveryRecord.from_row(row)
 
     # -- scheduled chats --------------------------------------------------
 

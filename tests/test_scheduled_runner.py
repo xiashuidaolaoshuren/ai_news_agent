@@ -2961,3 +2961,1572 @@ def test_scheduling_package_reexports_runner_and_request_api() -> None:
     assert CheckOutcome is RunnerOutcome
     assert build_scheduled_request is request_builder
     assert run_scheduled_check is runner_check
+
+
+# ---------------------------------------------------------------------------
+# T9 scheduled delivery rules
+# ---------------------------------------------------------------------------
+
+
+class _DeliveryChannelStub:
+    """In-process channel whose readiness matches the seeded fingerprint."""
+
+    def __init__(
+        self,
+        fingerprint: str = "fp-email",
+        *,
+        credential_version: str = "cred-v1",
+        results: list | None = None,
+    ) -> None:
+        self.fingerprint = fingerprint
+        self.credential_version = credential_version
+        self.results = list(results or [])
+        self.sent: list[tuple[object, object]] = []
+
+    def readiness(self, config):  # noqa: ANN001, ARG002
+        from ai_news_agent.delivery.channel import Destination, Ready
+
+        return Ready(
+            Destination(
+                fingerprint=self.fingerprint,
+                credential_version=self.credential_version,
+                routing={},
+            )
+        )
+
+    def send(self, message, destination):  # noqa: ANN001, ARG002
+        from ai_news_agent.delivery.channel import SendResult
+
+        self.sent.append((message, destination))
+        if self.results:
+            result = self.results.pop(0)
+        else:
+            result = SendResult.accepted("msg-default")
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+
+class _HangingChannel(_DeliveryChannelStub):
+    def send(self, message, destination):  # noqa: ANN001, ARG002
+        import time as _time
+
+        self.sent.append((message, destination))
+        while True:
+            _time.sleep(0.1)
+
+
+def _seed_delivery_channel(
+    db_path: Path,
+    channel: str,
+    *,
+    enabled: bool = True,
+    confirmed: bool = True,
+    fingerprint: str | None = None,
+    settings=None,  # noqa: ANN001
+):
+    from ai_news_agent.scheduling import ChannelConfig, ScheduleStore
+    from ai_news_agent.scheduling.models import (
+        EmailSettings,
+        WeComSettings,
+        WhatsAppSettings,
+    )
+
+    at = datetime(2026, 12, 26, 0, 0, tzinfo=UTC)
+    if settings is None:
+        if channel == "email":
+            settings = EmailSettings(
+                host="smtp.example.com",
+                port=587,
+                tls_mode="starttls",
+                username="news",
+                sender="news@example.com",
+                recipient="owner@example.com",
+            )
+        elif channel == "wecom":
+            settings = WeComSettings()
+        else:
+            settings = WhatsAppSettings(
+                sender="+14155550100",
+                template_id="HX" + "a" * 32,
+                destination="+15551234567",
+            )
+    fp = fingerprint or f"fp-{channel}"
+    config = ChannelConfig(
+        channel=channel,  # type: ignore[arg-type]
+        enabled=enabled,
+        settings=settings,
+        destination_fingerprint=fp if confirmed else None,
+        confirmed_at=at if confirmed else None,
+    )
+    ScheduleStore(db_path).save_channel(config, at=at)
+    return config
+
+
+def _delivery_registry(**overrides):
+    from ai_news_agent.delivery.channel import ChannelRegistry
+
+    channels = {}
+    for name in ("email", "wecom", "whatsapp"):
+        channel = overrides.get(name)
+        if channel is None:
+            channel = _DeliveryChannelStub(f"fp-{name}")
+        channels[name] = channel
+    return ChannelRegistry(channels), channels
+
+
+def _seed_generated_digest(db_path: Path, *, day: date) -> int:
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+
+    run_id, _generated_at = _persist_committed_bundle(db_path, day=day)
+    ScheduleStore(db_path).save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            run_id=run_id,
+            scheduled_for=datetime(day.year, day.month, day.day, 8, 0, tzinfo=UTC),
+            collected_at=datetime(day.year, day.month, day.day, 8, 0, tzinfo=UTC),
+        )
+    )
+    return run_id
+
+
+def test_scheduled_check_delivers_once_per_confirmed_channel_across_checks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    day = date(2026, 12, 26)
+    for name in ("email", "wecom", "whatsapp"):
+        _seed_delivery_channel(db_path, name)
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    first = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert first.status == "generated"
+    assert first.delivery_error is None
+    attempted = {
+        outcome.channel: outcome.status
+        for outcome in first.deliveries
+        if outcome.status != "skipped"
+    }
+    assert attempted == {
+        "email": "accepted",
+        "wecom": "accepted",
+        "whatsapp": "accepted",
+    }
+    store = ScheduleStore(db_path)
+    for name in ("email", "wecom", "whatsapp"):
+        assert len(channels[name].sent) == 1
+        record = store.get_scheduled_delivery(day, name)
+        assert record is not None
+        assert record.status == "accepted"
+        assert record.attempt_count == 1
+        assert record.digest_id is not None
+
+    current = datetime(2026, 12, 26, 8, 20, tzinfo=UTC)
+    second = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+    assert second.status == "not_due"
+    assert second.delivery_error is None
+    for name in ("email", "wecom", "whatsapp"):
+        assert len(channels[name].sent) == 1
+        record = store.get_scheduled_delivery(day, name)
+        assert record is not None
+        assert record.status == "accepted"
+        assert record.attempt_count == 1
+    assert _read_counter(db_path, "collect") == 1
+
+
+def test_temporary_email_rejection_retried_without_regenerating_or_resending_wecom(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    day = date(2026, 12, 26)
+    _seed_delivery_channel(db_path, "email")
+    _seed_delivery_channel(db_path, "wecom")
+    email = _DeliveryChannelStub(
+        "fp-email",
+        results=[
+            SendResult.retryable(
+                error_code="temporary_failure",
+                error_summary="SMTP server returned a temporary failure",
+            ),
+            SendResult.accepted("m2"),
+        ],
+    )
+    wecom = _DeliveryChannelStub("fp-wecom")
+    registry = ChannelRegistry(
+        {"email": email, "wecom": wecom, "whatsapp": _DeliveryChannelStub()}
+    )
+    current = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+
+    def check(at: datetime):
+        nonlocal current
+        current = at
+        return run_scheduled_check(
+            db_path,
+            now=at,
+            invocation_started=_monotonic(),
+            composition=github_digest_composition,
+            registry=registry,
+            now_fn=lambda: current,
+        )
+
+    store = ScheduleStore(db_path)
+    first = check(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    assert first.status == "generated"
+    by_channel = {o.channel: o for o in first.deliveries if o.kind == "scheduled"}
+    assert by_channel["email"].status == "retryable"
+    assert by_channel["wecom"].status == "accepted"
+    assert len(email.sent) == 1
+    assert len(wecom.sent) == 1
+    email_record = store.get_scheduled_delivery(day, "email")
+    assert email_record is not None
+    assert email_record.status == "retryable"
+    assert email_record.attempt_count == 1
+    assert email_record.next_attempt_at == datetime(
+        2026, 12, 26, 8, 15, tzinfo=UTC
+    )
+
+    waiting = check(datetime(2026, 12, 26, 8, 14, tzinfo=UTC))
+    assert waiting.status == "not_due"
+    wait_email = [
+        o
+        for o in waiting.deliveries
+        if o.kind == "scheduled" and o.channel == "email"
+    ]
+    assert wait_email and wait_email[0].status == "skipped"
+    assert wait_email[0].reason == "retry_wait"
+    assert len(email.sent) == 1
+    assert len(wecom.sent) == 1
+    assert _read_counter(db_path, "collect") == 1
+
+    done = check(datetime(2026, 12, 26, 8, 15, tzinfo=UTC))
+    assert done.status == "not_due"
+    done_email = [
+        o
+        for o in done.deliveries
+        if o.kind == "scheduled" and o.channel == "email"
+    ]
+    assert done_email and done_email[0].status == "accepted"
+    assert len(email.sent) == 2
+    assert len(wecom.sent) == 1
+    assert _read_counter(db_path, "collect") == 1
+    rows = __import__("sqlite3").connect(db_path)
+    try:
+        run_count = rows.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+    finally:
+        rows.close()
+    assert run_count == 1
+    email_record = store.get_scheduled_delivery(day, "email")
+    assert email_record is not None
+    assert email_record.status == "accepted"
+    assert email_record.attempt_count == 2
+
+
+def test_provider_requested_longer_retry_wait_is_honored(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from datetime import timedelta
+
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    day = date(2026, 12, 26)
+    _seed_delivery_channel(db_path, "email")
+    email = _DeliveryChannelStub(
+        "fp-email",
+        results=[
+            SendResult.retryable(
+                retry_after=timedelta(minutes=45),
+                error_code="rate_limited",
+                error_summary="slow down",
+            ),
+            SendResult.accepted(None),
+        ],
+    )
+    registry = ChannelRegistry(
+        {"email": email, "wecom": _DeliveryChannelStub("fp-wecom"), "whatsapp": _DeliveryChannelStub("fp-whatsapp")}
+    )
+    current = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+
+    def check(at: datetime):
+        nonlocal current
+        current = at
+        return run_scheduled_check(
+            db_path,
+            now=at,
+            invocation_started=_monotonic(),
+            composition=github_digest_composition,
+            registry=registry,
+            now_fn=lambda: current,
+        )
+
+    first = check(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    assert first.status == "generated"
+    record = ScheduleStore(db_path).get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "retryable"
+    assert record.next_attempt_at == datetime(2026, 12, 26, 8, 45, tzinfo=UTC)
+
+    too_early = check(datetime(2026, 12, 26, 8, 30, tzinfo=UTC))
+    early_email = [
+        o for o in too_early.deliveries if o.channel == "email"
+    ]
+    assert early_email and early_email[0].reason == "retry_wait"
+    assert len(email.sent) == 1
+
+    due = check(datetime(2026, 12, 26, 8, 45, tzinfo=UTC))
+    due_email = [o for o in due.deliveries if o.channel == "email"]
+    assert due_email and due_email[0].status == "accepted"
+    assert len(email.sent) == 2
+
+
+@pytest.mark.parametrize("row_status", ["generating", "generated"])
+def test_digest_saved_before_crash_is_delivered_without_regenerating(
+    tmp_path: Path, monkeypatch, row_status: str
+) -> None:
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _clear_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(
+        db_path,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.GITHUB, SourceKind.JUYA),
+    )
+    day = date(2026, 12, 26)
+    marker_run_id, _generated_at = _persist_committed_bundle(db_path, day=day)
+    ScheduleStore(db_path).save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status=row_status,  # type: ignore[arg-type]
+            generation_attempts=1,
+            run_id=marker_run_id if row_status == "generated" else None,
+            scheduled_for=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+            collected_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        )
+    )
+    _seed_delivery_channel(db_path, "email")
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 30, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    if row_status == "generating":
+        assert outcome.status == "generated"
+        assert outcome.run_id == marker_run_id
+    else:
+        assert outcome.status == "not_due"
+    assert outcome.delivery_error is None
+    assert _read_counter(db_path, "collect") == 0
+    assert len(channels["email"].sent) == 1
+    record = ScheduleStore(db_path).get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "accepted"
+    assert record.attempt_count == 1
+
+
+@pytest.mark.parametrize(
+    ("enabled", "time_of_day"),
+    [(False, time(8, 0)), (True, time(23, 0))],
+)
+def test_orphan_submitting_is_reconciled_to_unknown_on_every_locked_check(
+    tmp_path: Path, monkeypatch, enabled: bool, time_of_day: time
+) -> None:
+    from ai_news_agent.scheduling import (
+        DeliveryRecord,
+        ScheduledRun,
+        ScheduleStore,
+    )
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _clear_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    from ai_news_agent.scheduling import DigestSchedule
+
+    day = date(2026, 12, 26)
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(
+            enabled=enabled,
+            time_of_day=time_of_day,
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    marker_run_id, _generated_at = _persist_committed_bundle(db_path, day=day)
+    digest_id = DigestStore(db_path).get_digest_id_for_run(marker_run_id)
+    assert digest_id is not None
+    store = ScheduleStore(db_path)
+    _seed_delivery_channel(db_path, "email")
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            run_id=marker_run_id,
+            scheduled_for=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+            collected_at=datetime(2026, 12, 26, 7, 50, tzinfo=UTC),
+        )
+    )
+    created = datetime(2026, 12, 26, 7, 50, tzinfo=UTC)
+    record_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=day,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="submitting",
+            attempt_count=1,
+            created_at=created,
+            updated_at=created,
+            last_attempt_at=created,
+        )
+    )
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "not_due"
+    recovered = [o for o in outcome.deliveries if o.recovered]
+    assert len(recovered) == 1
+    assert recovered[0].channel == "email"
+    assert recovered[0].status == "unknown"
+    assert recovered[0].reason == "interrupted_submission"
+    assert channels["email"].sent == []
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "unknown"
+
+    # Once the digest exists for the date, the unknown channel is never retried.
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            run_id=marker_run_id,
+            scheduled_for=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+            collected_at=created,
+        )
+    )
+    later = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    second = run_scheduled_check(
+        db_path,
+        now=later,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: later,
+    )
+    assert second.status == "not_due"
+    assert channels["email"].sent == []
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "unknown"
+    email_skip = [
+        o for o in second.deliveries if o.channel == "email" and o.status == "skipped"
+    ]
+    assert email_skip and email_skip[0].reason == "terminal"
+
+
+def test_expired_retryable_window_is_closed_by_reconciliation(tmp_path: Path) -> None:
+    from ai_news_agent.scheduling import (
+        DeliveryRecord,
+        DigestSchedule,
+        ScheduledRun,
+        ScheduleStore,
+    )
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 25)
+    store = ScheduleStore(db_path)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    marker_run_id, _generated_at = _persist_committed_bundle(db_path, day=day)
+    digest_id = DigestStore(db_path).get_digest_id_for_run(marker_run_id)
+    assert digest_id is not None
+    _seed_delivery_channel(db_path, "email")
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            run_id=marker_run_id,
+            scheduled_for=datetime(2026, 12, 25, 8, 0, tzinfo=UTC),
+            collected_at=datetime(2026, 12, 25, 8, 0, tzinfo=UTC),
+        )
+    )
+    created = datetime(2026, 12, 25, 8, 0, tzinfo=UTC)
+    record_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=day,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="retryable",
+            attempt_count=1,
+            created_at=created,
+            updated_at=created,
+            last_attempt_at=created,
+            next_attempt_at=datetime(2026, 12, 25, 8, 15, tzinfo=UTC),
+            error_summary="temporary_failure: try later",
+        )
+    )
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 7, 0, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "not_due"
+    recovered = [o for o in outcome.deliveries if o.recovered]
+    assert len(recovered) == 1
+    assert recovered[0].status == "failed"
+    assert recovered[0].reason == "retry_window_closed"
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "failed"
+    assert channels["email"].sent == []
+
+
+def test_deadline_expired_prevents_send_start(tmp_path: Path) -> None:
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    from ai_news_agent.scheduling import DigestSchedule, ScheduleStore
+
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    _seed_generated_digest(db_path, day=day)
+    _seed_delivery_channel(db_path, "email")
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=1000.0,
+        timeout_seconds=60.0,
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+        monotonic_fn=lambda: 1061.0,
+    )
+
+    assert outcome.status == "not_due"
+    assert outcome.delivery_error == "deadline"
+    assert channels["email"].sent == []
+    assert (
+        ScheduleStore(db_path).get_scheduled_delivery(day, "email") is None
+    )
+
+
+class _HangingDeliveryChannel:
+    def __init__(self, fingerprint: str) -> None:
+        self.fingerprint = fingerprint
+
+    def readiness(self, config):  # noqa: ANN001, ARG002
+        from ai_news_agent.delivery.channel import Destination, Ready
+
+        return Ready(
+            Destination(
+                fingerprint=self.fingerprint,
+                credential_version="cred-v1",
+                routing={},
+            )
+        )
+
+    def send(self, message, destination):  # noqa: ANN001, ARG002
+        import time as _time
+
+        while True:
+            _time.sleep(0.1)
+
+
+def hanging_delivery_factory(db_path):  # noqa: ANN001, ARG001
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.scheduling.runner import DeliveryRuntime
+
+    registry = ChannelRegistry(
+        {
+            "email": _HangingDeliveryChannel("fp-email"),
+            "wecom": _HangingDeliveryChannel("fp-wecom"),
+            "whatsapp": _HangingDeliveryChannel("fp-whatsapp"),
+        }
+    )
+    return DeliveryRuntime(registry=registry)
+
+
+def test_hung_delivery_is_supervised_and_left_for_next_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import DigestSchedule, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    _seed_generated_digest(db_path, day=day)
+    _seed_delivery_channel(db_path, "email")
+    current = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+
+    started = _time.monotonic()
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=started,
+        timeout_seconds=8.0,
+        composition=github_digest_composition,
+        delivery_factory=hanging_delivery_factory,
+        now_fn=lambda: current,
+    )
+    elapsed = _time.monotonic() - started
+
+    assert elapsed < 20.0
+    assert outcome.delivery_error == "timeout"
+    record = ScheduleStore(db_path).get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "submitting"
+
+    registry, channels = _delivery_registry()
+    later = datetime(2026, 12, 26, 8, 15, tzinfo=UTC)
+    recovery = run_scheduled_check(
+        db_path,
+        now=later,
+        invocation_started=_time.monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: later,
+    )
+    assert recovery.status == "not_due"
+    recovered = [o for o in recovery.deliveries if o.recovered]
+    assert len(recovered) == 1
+    assert recovered[0].status == "unknown"
+    assert channels["email"].sent == []
+    record = ScheduleStore(db_path).get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "unknown"
+
+
+@pytest.mark.parametrize("mode", ["none", "disabled", "unconfirmed"])
+def test_no_active_channel_still_saves_digest(
+    tmp_path: Path, monkeypatch, mode: str
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    if mode == "disabled":
+        _seed_delivery_channel(db_path, "email", enabled=False)
+    elif mode == "unconfirmed":
+        _seed_delivery_channel(db_path, "email", enabled=True, confirmed=False)
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.delivery_error is None
+    for channel in channels.values():
+        assert channel.sent == []
+    assert _read_counter(db_path, "collect") == 1
+    store = ScheduleStore(db_path)
+    row = store.get_run(date(2026, 12, 26))
+    assert row is not None
+    assert row.status == "generated"
+    assert store.find_usable_run_id(date(2026, 12, 26)) == outcome.run_id
+
+
+def test_later_check_does_not_replay_or_erase_earlier_delivery_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    day = date(2026, 12, 26)
+    _seed_delivery_channel(db_path, "email")
+    email = _DeliveryChannelStub(
+        "fp-email",
+        results=[
+            SendResult.permanent(
+                error_code="provider_rejected",
+                error_summary="SMTP server rejected the message",
+            ),
+            SendResult.accepted("should-not-be-used"),
+        ],
+    )
+    registry = ChannelRegistry(
+        {
+            "email": email,
+            "wecom": _DeliveryChannelStub("fp-wecom"),
+            "whatsapp": _DeliveryChannelStub("fp-whatsapp"),
+        }
+    )
+    current = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+
+    def check(at: datetime, composition=github_digest_composition):
+        nonlocal current
+        current = at
+        return run_scheduled_check(
+            db_path,
+            now=at,
+            invocation_started=_monotonic(),
+            composition=composition,
+            registry=registry,
+            now_fn=lambda: current,
+        )
+
+    first = check(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    assert first.status == "generated"
+    email_out = [o for o in first.deliveries if o.channel == "email"]
+    assert email_out and email_out[0].status == "failed"
+    store = ScheduleStore(db_path)
+    record = store.get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "failed"
+    assert record.attempt_count == 1
+
+    second = check(datetime(2026, 12, 26, 8, 15, tzinfo=UTC))
+    assert second.status == "not_due"
+    assert not any(o.status in ("failed", "unknown") for o in second.deliveries)
+    assert len(email.sent) == 1
+    record = store.get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "failed"
+    assert record.attempt_count == 1
+
+    quiet = check(
+        datetime(2026, 12, 27, 8, 5, tzinfo=UTC),
+        composition=empty_composition,
+    )
+    assert quiet.status == "quiet"
+    record = store.get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "failed"
+    assert record.attempt_count == 1
+    assert len(email.sent) == 1
+
+
+def test_partial_digest_delivery_names_failed_sources(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(
+        db_path,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.JUYA, SourceKind.GITHUB),
+    )
+    _seed_delivery_channel(db_path, "email")
+    _seed_delivery_channel(db_path, "wecom")
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=partial_and_raising_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "generated"
+    assert len(channels["email"].sent) == 1
+    assert len(channels["wecom"].sent) == 1
+    email_message = channels["email"].sent[0][0]
+    assert "Failed sources: GitHub, Juya" in email_message.text
+    assert "Failed sources: GitHub, Juya" in email_message.html
+    wecom_message = channels["wecom"].sent[0][0]
+    assert "Failed sources: GitHub, Juya" in wecom_message.markdown
+
+
+def _long_juya_items(count: int) -> list:
+    from ai_news_agent.models import NewsItem
+
+    now = datetime(2026, 6, 16, 12, 0, tzinfo=UTC)
+    return [
+        NewsItem(
+            source=SourceKind.JUYA,
+            source_id=f"juya-long-story-{i}",
+            url=f"https://daily.juya.uk/2026/06/16/#story-{i}",
+            title="Long headline " + ("x" * 180) + f" {i}",
+            collected_at=now,
+            raw_snippet=f"Evidence for story {i}",
+            source_evidence={
+                "juya_item_type": "story",
+                "story_number": i,
+                "issue_id": "juya-rss-issue-1",
+                "issue_lead_title": "2026-06-16",
+            },
+        )
+        for i in range(1, count + 1)
+    ]
+
+
+def long_juya_all_composition(db_path, request):  # noqa: ANN001
+    db = Path(db_path)
+    name = (request.connector_names or ["juya"])[0]
+    connector = _StubConnector(
+        name,
+        items=_long_juya_items(34),
+        counter_label="collect",
+        db_path=str(db),
+    )
+    return [connector], _StubDigestModel()
+
+
+def test_juya_cap_and_size_omissions_reach_wecom_delivery(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import re
+
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(
+        db_path,
+        time_of_day=time(8, 0),
+        timezone="UTC",
+        sources=(SourceKind.JUYA,),
+    )
+    SourceSettingsService(db_path).save_profile("juya", {"item_count": "all"})
+    _seed_delivery_channel(db_path, "wecom")
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=long_juya_all_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "generated"
+    run = ScheduleStore(db_path).get_run(date(2026, 12, 26))
+    assert run is not None
+    assert run.juya_omitted_count == 14
+    assert len(channels["wecom"].sent) == 1
+    markdown = channels["wecom"].sent[0][0].markdown
+    assert "14 Juya stories omitted by cap" in markdown
+    match = re.search(r"(\d+) saved entries remain in app", markdown)
+    assert match is not None
+    size_omitted = int(match.group(1))
+    assert size_omitted > 0
+    headings = re.findall(r"\*\*#\d+ ", markdown)
+    assert len(headings) + size_omitted == 20
+
+
+@pytest.mark.parametrize(
+    ("channel", "source"),
+    [("email", "smtp"), ("wecom", "wecom"), ("whatsapp", "twilio")],
+)
+def test_auth_rejection_records_delivery_health_for_channel_source(
+    tmp_path: Path, monkeypatch, channel: str, source: str
+) -> None:
+    from ai_news_agent.credential_health import CredentialHealthStore
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    _seed_delivery_channel(db_path, channel)
+    rejecting = _DeliveryChannelStub(
+        f"fp-{channel}",
+        credential_version="cred-v1",
+        results=[
+            SendResult.permanent(
+                error_code="auth_rejected",
+                error_summary="provider rejected credentials",
+                auth_rejected=True,
+            )
+        ],
+    )
+    registry = ChannelRegistry(
+        {
+            "email": rejecting if channel == "email" else _DeliveryChannelStub("fp-email"),
+            "wecom": rejecting if channel == "wecom" else _DeliveryChannelStub("fp-wecom"),
+            "whatsapp": rejecting
+            if channel == "whatsapp"
+            else _DeliveryChannelStub("fp-whatsapp"),
+        }
+    )
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "generated"
+    assert any(
+        o.channel == channel and o.status == "failed" for o in outcome.deliveries
+    )
+    observation = CredentialHealthStore(db_path).latest_for_version(
+        source, "cred-v1"
+    )
+    assert observation is not None
+    assert observation.result == "auth_error"
+    assert observation.kind == "connector"
+
+
+def test_accepted_delivery_records_ok_health_and_observer_failure_is_suppressed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.credential_health import CredentialHealthStore
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    _seed_delivery_channel(db_path, "email")
+    accepted = _DeliveryChannelStub(
+        "fp-email", credential_version="cred-ok", results=[SendResult.accepted(None)]
+    )
+    registry = ChannelRegistry(
+        {
+            "email": accepted,
+            "wecom": _DeliveryChannelStub("fp-wecom"),
+            "whatsapp": _DeliveryChannelStub("fp-whatsapp"),
+        }
+    )
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+    assert outcome.status == "generated"
+    observation = CredentialHealthStore(db_path).latest_for_version(
+        "smtp", "cred-ok"
+    )
+    assert observation is not None
+    assert observation.result == "ok"
+
+    def broken_record(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise RuntimeError("health storage unavailable")
+
+    monkeypatch.setattr(CredentialHealthStore, "record", broken_record)
+    # A later check in the same digest would normally observe again; exercise
+    # a fresh date whose delivery must still be accepted when health fails.
+    accepted.results = [SendResult.accepted(None)]
+    tomorrow = datetime(2026, 12, 27, 8, 5, tzinfo=UTC)
+    current = tomorrow
+    second = run_scheduled_check(
+        db_path,
+        now=tomorrow,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+    assert second.status == "generated"
+    email_out = [o for o in second.deliveries if o.channel == "email"]
+    assert email_out and email_out[0].status == "accepted"
+
+
+@pytest.mark.parametrize("variant", ["sandbox", "missing_template"])
+def test_whatsapp_not_ready_is_skipped_without_network(
+    tmp_path: Path, monkeypatch, variant: str
+) -> None:
+    import httpx
+
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.whatsapp import WhatsAppChannel
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.models import WhatsAppSettings
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + "a" * 32)
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "twilio-secret-token")
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    template_id = "HX" + "b" * 32
+    sender = "+14155238886" if variant == "sandbox" else "+14155550100"
+    destination = "+15551234567"
+    settings = WhatsAppSettings(
+        sender=sender,
+        template_id=None if variant == "missing_template" else template_id,
+        destination=destination,
+    )
+    _seed_delivery_channel(
+        db_path, "whatsapp", settings=settings, fingerprint="fp-whatsapp"
+    )
+
+    def forbidden_handler(request):  # noqa: ANN001
+        raise AssertionError("WhatsApp must not make network calls when not ready")
+
+    provider = CredentialsProvider(db_path, key_file=key_file_path_for(db_path))
+    channel = WhatsAppChannel(
+        provider, transport=httpx.MockTransport(forbidden_handler)
+    )
+    registry = ChannelRegistry({"whatsapp": channel})
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "generated"
+    whatsapp = [o for o in outcome.deliveries if o.channel == "whatsapp"]
+    assert len(whatsapp) == 1
+    assert whatsapp[0].status == "skipped"
+    assert whatsapp[0].reason == "not_ready"
+    if variant == "sandbox":
+        assert "sandbox" in (whatsapp[0].detail or "")
+    assert (
+        ScheduleStore(db_path).get_scheduled_delivery(
+            date(2026, 12, 26), "whatsapp"
+        )
+        is None
+    )
+
+
+def test_midnight_first_attempt_after_midnight_keeps_original_date(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(
+        db_path, time_of_day=time(23, 0), timezone="UTC"
+    )
+    day = date(2026, 12, 26)
+    _seed_delivery_channel(db_path, "email")
+    registry, channels = _delivery_registry()
+    sequence = iter(
+        [
+            datetime(2026, 12, 26, 23, 50, tzinfo=UTC),
+            datetime(2026, 12, 26, 23, 50, tzinfo=UTC),
+            datetime(2026, 12, 26, 23, 50, tzinfo=UTC),
+        ]
+    )
+    after_midnight = datetime(2026, 12, 27, 0, 5, tzinfo=UTC)
+
+    def clock() -> datetime:
+        return next(sequence, after_midnight)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 23, 50, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=after_midnight_composition,
+        registry=registry,
+        now_fn=clock,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.scheduled_date == day
+    assert outcome.delivery_error is None
+    assert len(channels["email"].sent) == 1
+    record = ScheduleStore(db_path).get_scheduled_delivery(day, "email")
+    assert record is not None
+    assert record.status == "accepted"
+    assert record.scheduled_date == day
+
+
+def test_midnight_blocks_delivery_retry_that_was_due_before_midnight(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import (
+        DeliveryRecord,
+        DigestSchedule,
+        ScheduleStore,
+    )
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    store = ScheduleStore(db_path)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(23, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    marker_run_id, generated_at = _persist_committed_bundle(db_path, day=day)
+    digest_id = DigestStore(db_path).get_digest_id_for_run(marker_run_id)
+    assert digest_id is not None
+    from ai_news_agent.scheduling import ScheduledRun
+
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            run_id=marker_run_id,
+            scheduled_for=datetime(2026, 12, 26, 23, 0, tzinfo=UTC),
+            collected_at=datetime(2026, 12, 26, 23, 0, tzinfo=UTC),
+        )
+    )
+    _seed_delivery_channel(db_path, "email")
+    created = datetime(2026, 12, 26, 23, 10, tzinfo=UTC)
+    record_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=day,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="retryable",
+            attempt_count=1,
+            created_at=created,
+            updated_at=created,
+            last_attempt_at=created,
+            next_attempt_at=datetime(2026, 12, 26, 23, 55, tzinfo=UTC),
+            error_summary="temporary_failure: try later",
+        )
+    )
+    registry, channels = _delivery_registry()
+    sequence = iter([datetime(2026, 12, 26, 23, 59, tzinfo=UTC)])
+    after_midnight = datetime(2026, 12, 27, 0, 1, tzinfo=UTC)
+
+    def clock() -> datetime:
+        return next(sequence, after_midnight)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=datetime(2026, 12, 26, 23, 59, tzinfo=UTC),
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=clock,
+    )
+
+    assert outcome.status == "not_due"
+    assert channels["email"].sent == []
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "failed"
+    assert record.attempt_count == 1
+    recovered = [o for o in outcome.deliveries if o.recovered]
+    assert recovered and recovered[0].reason == "retry_window_closed"
+
+
+def test_no_secret_leaks_into_delivery_outcomes_or_stdout(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    _seed_delivery_channel(db_path, "email")
+    secret = "SECRET-SMTP-PASSWORD-777"
+    failing = _DeliveryChannelStub(
+        "fp-email",
+        results=[
+            SendResult.permanent(
+                error_code="auth_rejected",
+                error_summary="SMTP authentication was rejected",
+                auth_rejected=True,
+            )
+        ],
+    )
+    registry = ChannelRegistry(
+        {
+            "email": failing,
+            "wecom": _DeliveryChannelStub("fp-wecom"),
+            "whatsapp": _DeliveryChannelStub("fp-whatsapp"),
+        }
+    )
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+    captured = capsys.readouterr()
+
+    assert secret not in repr(outcome)
+    assert secret not in captured.out
+    assert secret not in captured.err
+    record = ScheduleStore(db_path).get_scheduled_delivery(
+        date(2026, 12, 26), "email"
+    )
+    assert record is not None
+    assert secret not in (record.error_summary or "")
+
+
+def test_corrupt_channel_config_does_not_suppress_valid_sibling_delivery(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3 as _sqlite3
+
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    day = date(2026, 12, 26)
+    _seed_delivery_channel(db_path, "wecom")
+    con = _sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE delivery_channels SET enabled = 1, settings_json = ?, "
+            "destination_fingerprint = 'fp-corrupt', confirmed_at = ? "
+            "WHERE channel = 'email'",
+            (
+                '{"tls_mode": "plaintext"}',
+                "2026-12-26T00:00:00+00:00",
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.delivery_error is None
+    assert len(channels["wecom"].sent) == 1
+    assert channels["email"].sent == []
+    store = ScheduleStore(db_path)
+    wecom_record = store.get_scheduled_delivery(day, "wecom")
+    assert wecom_record is not None
+    assert wecom_record.status == "accepted"
+    email_outcomes = [
+        row
+        for row in outcome.deliveries
+        if row.kind == "scheduled" and row.channel == "email"
+    ]
+    assert len(email_outcomes) == 1
+    assert email_outcomes[0].status == "failed"
+    assert email_outcomes[0].reason == "invalid_config"
+    assert email_outcomes[0].detail == "invalid_config"
+    assert "plaintext" not in (email_outcomes[0].detail or "")
+
+
+def test_corrupt_channel_without_usable_digest_reports_invalid_config_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3 as _sqlite3
+
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _clear_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(
+        db_path, time_of_day=time(23, 0), timezone="UTC"
+    )
+    con = _sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE delivery_channels SET enabled = 1, settings_json = ?, "
+            "destination_fingerprint = 'fp-corrupt', confirmed_at = ? "
+            "WHERE channel = 'email'",
+            (
+                '{"tls_mode": "plaintext"}',
+                "2026-12-26T00:00:00+00:00",
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    registry, _channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.delivery_error == "invalid_config"
+
+
+def slow_start_delivery_factory(db_path):  # noqa: ANN001, ARG001
+    import time as _time
+
+    _time.sleep(30.0)
+    return None
+
+
+def test_supervised_delivery_expired_deadline_returns_without_spawning(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+
+    def forbid_get_context(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("must not spawn when deadline has expired")
+
+    monkeypatch.setattr(
+        runner_module.multiprocessing, "get_context", forbid_get_context
+    )
+    outcomes, error = runner_module._run_supervised_delivery(
+        db_path,
+        date(2026, 12, 26),
+        admitted_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        deadline=_time.monotonic() - 1.0,
+        factory=lambda path: None,
+    )
+
+    assert outcomes == []
+    assert error == "deadline"
+
+
+def test_supervised_delivery_passes_bounded_deadline_to_stop_worker(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+    observed: list[float | None] = []
+    original = runner_module._stop_worker
+
+    def spy_stop(proc, *args, **kwargs):  # noqa: ANN002, ANN003
+        observed.append(kwargs.get("deadline"))
+        return original(proc, *args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "_stop_worker", spy_stop)
+    started = _time.monotonic()
+    outer = started + 3.0
+    outcomes, error = runner_module._run_supervised_delivery(
+        db_path,
+        date(2026, 12, 26),
+        admitted_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        deadline=outer,
+        factory=slow_start_delivery_factory,
+    )
+
+    assert outcomes == []
+    assert error == "timeout"
+    assert observed
+    for deadline in observed:
+        assert deadline is not None
+        assert deadline <= outer + 0.001
+    assert _time.monotonic() - started < 8.0
+
+
+def test_scheduled_check_skips_parent_delivery_reads_after_deadline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    _seed_delivery_channel(db_path, "email")
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    starts = _time.monotonic()
+    timeout = 60.0
+    deadline = starts + timeout
+    get_schedule_calls: list[int] = []
+    real_store = runner_module.ScheduleStore
+
+    class SpyStore(real_store):  # type: ignore[misc, valid-type]
+        def get_schedule(self):  # noqa: ANN201
+            get_schedule_calls.append(1)
+            return super().get_schedule()
+
+    monkeypatch.setattr(runner_module, "ScheduleStore", SpyStore)
+    inspect_calls: list[int] = []
+    original_inspect = runner_module._inspect_delivery_work
+
+    def spy_inspect(*args, **kwargs):  # noqa: ANN002, ANN003
+        inspect_calls.append(1)
+        return original_inspect(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "_inspect_delivery_work", spy_inspect)
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=starts,
+        timeout_seconds=timeout,
+        composition=github_digest_composition,
+        now_fn=lambda: current,
+        monotonic_fn=lambda: deadline + 1.0,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.delivery_error == "deadline"
+    assert len(get_schedule_calls) == 1
+    assert inspect_calls == []
+
+
+def test_r2_inspect_delivery_work_stops_when_deadline_expires_mid_inspection(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    _seed_delivery_channel(db_path, "email")
+    now_mono = [100.0]
+    deadline = 100.1
+    channel_reads: list[str] = []
+    real_get_channel = ScheduleStore.get_channel
+
+    def slow_get_channel(self: ScheduleStore, name: str):  # noqa: ANN202
+        channel_reads.append(name)
+        result = real_get_channel(self, name)  # type: ignore[arg-type]
+        now_mono[0] += 0.2
+        return result
+
+    monkeypatch.setattr(ScheduleStore, "get_channel", slow_get_channel)
+    with pytest.raises(TimeoutError):
+        runner_module._inspect_delivery_work(
+            db_path,
+            date(2026, 12, 26),
+            deadline=deadline,
+            monotonic_fn=lambda: now_mono[0],
+        )
+
+    assert channel_reads == ["email"]

@@ -8,8 +8,8 @@ import multiprocessing
 import os
 import sqlite3
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -196,6 +196,460 @@ class CheckOutcome:
     reason: str | None = None
     scheduled_date: date | None = None
     run_id: int | None = None
+    deliveries: tuple[Any, ...] = ()
+    delivery_error: str | None = None
+
+
+@dataclass(frozen=True)
+class DeliveryRuntime:
+    """Composition of channels, renderers, clock, and health observer for one check."""
+
+    registry: Any
+    renderers: Mapping[str, Any] | None = None
+    health_observer: Any | None = None
+    now_fn: Callable[[], datetime] | None = None
+    monotonic_fn: Callable[[], float] | None = None
+
+
+_CHANNEL_HEALTH_SOURCES: dict[str, str] = {
+    "email": "smtp",
+    "wecom": "wecom",
+    "whatsapp": "twilio",
+}
+
+
+def _default_renderers() -> dict[str, Any]:
+    from ai_news_agent.delivery.render import (
+        render_email,
+        render_wecom,
+        render_whatsapp,
+    )
+
+    return {
+        "email": render_email,
+        "wecom": render_wecom,
+        "whatsapp": render_whatsapp,
+    }
+
+
+def default_delivery_health_observer(db_path: str | Path) -> Any:
+    """Record explicit delivery acceptances and auth rejections; never raise."""
+    db = Path(db_path)
+
+    def observe(
+        channel: str,
+        kind: str,
+        credential_version: str | None,
+        accepted: bool,
+        auth_rejected: bool,
+    ) -> None:
+        source = _CHANNEL_HEALTH_SOURCES.get(channel)
+        if (
+            source is None
+            or not isinstance(credential_version, str)
+            or not credential_version
+        ):
+            return
+        try:
+            from ai_news_agent.credential_health import (
+                CredentialHealthStore,
+                record_delivery_health,
+            )
+
+            record_delivery_health(
+                CredentialHealthStore(db),
+                source=source,
+                credential_version=credential_version,
+                kind=kind,  # type: ignore[arg-type]
+                accepted=bool(accepted),
+                auth_rejected=bool(auth_rejected),
+            )
+        except Exception:
+            return
+
+    return observe
+
+
+def default_delivery_runtime(db_path: str | Path) -> DeliveryRuntime:
+    """Build the real email, WeCom, and WhatsApp channels for one check."""
+    from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.email import EmailChannel
+    from ai_news_agent.delivery.whatsapp import WhatsAppChannel
+    from ai_news_agent.delivery.wecom import WeComChannel
+
+    db = Path(db_path)
+    provider = CredentialsProvider(db, key_file=key_file_path_for(db))
+    registry = ChannelRegistry(
+        {
+            "email": EmailChannel(provider),
+            "wecom": WeComChannel(provider),
+            "whatsapp": WhatsAppChannel(provider),
+        }
+    )
+    return DeliveryRuntime(registry=registry)
+
+
+def _normalize_delivery_runtime(value: Any) -> DeliveryRuntime:
+    if isinstance(value, DeliveryRuntime):
+        return value
+    from ai_news_agent.delivery.channel import ChannelRegistry
+
+    if isinstance(value, ChannelRegistry):
+        return DeliveryRuntime(registry=value)
+    raise TypeError("delivery factory must return DeliveryRuntime or ChannelRegistry")
+
+
+def _default_utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _outcome_to_dict(outcome: Any) -> dict[str, object]:
+    return {
+        "channel": outcome.channel,
+        "kind": outcome.kind,
+        "status": outcome.status,
+        "scheduled_date": (
+            outcome.scheduled_date.isoformat()
+            if outcome.scheduled_date is not None
+            else None
+        ),
+        "record_id": outcome.record_id,
+        "attempt_count": outcome.attempt_count,
+        "reason": outcome.reason,
+        "detail": outcome.detail,
+        "next_attempt_at": (
+            outcome.next_attempt_at.isoformat()
+            if outcome.next_attempt_at is not None
+            else None
+        ),
+        "recovered": bool(outcome.recovered),
+    }
+
+
+def _outcome_from_dict(item: object) -> Any | None:
+    if not isinstance(item, Mapping):
+        return None
+    from ai_news_agent.delivery.dispatch import DispatchOutcome
+
+    try:
+        channel = item.get("channel")
+        kind = item.get("kind")
+        status = item.get("status")
+        if channel not in ("email", "wecom", "whatsapp"):
+            return None
+        if kind not in ("scheduled", "test"):
+            return None
+        if status not in (
+            "accepted",
+            "retryable",
+            "failed",
+            "unknown",
+            "cancelled",
+            "skipped",
+        ):
+            return None
+        raw_day = item.get("scheduled_date")
+        scheduled_date = (
+            date.fromisoformat(raw_day) if isinstance(raw_day, str) else None
+        )
+        raw_next = item.get("next_attempt_at")
+        next_attempt_at = (
+            datetime.fromisoformat(raw_next) if isinstance(raw_next, str) else None
+        )
+        record_id = item.get("record_id")
+        if record_id is not None and (
+            not isinstance(record_id, int) or isinstance(record_id, bool)
+        ):
+            return None
+        attempt_count = item.get("attempt_count", 0)
+        if not isinstance(attempt_count, int) or isinstance(attempt_count, bool):
+            return None
+        reason = item.get("reason")
+        detail = item.get("detail")
+        if reason is not None and not isinstance(reason, str):
+            return None
+        if detail is not None and not isinstance(detail, str):
+            return None
+        return DispatchOutcome(
+            channel=channel,  # type: ignore[arg-type]
+            kind=kind,  # type: ignore[arg-type]
+            status=status,  # type: ignore[arg-type]
+            scheduled_date=scheduled_date,
+            record_id=record_id,
+            attempt_count=attempt_count,
+            reason=reason,
+            detail=detail,
+            next_attempt_at=next_attempt_at,
+            recovered=bool(item.get("recovered", False)),
+        )
+    except Exception:
+        return None
+
+
+def _delivery_worker_main(
+    db_path: str,
+    scheduled_date: date,
+    admitted_at: datetime,
+    deadline: float,
+    factory: Callable[[Path], Any],
+    result_send: Any,
+) -> None:
+    """Supervised delivery process: dispatch under the shared deadline."""
+    logging.disable(logging.CRITICAL)
+    payload: dict[str, object] = {"outcome": "error", "reason": "worker_failed"}
+    try:
+        from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+        db = Path(db_path)
+        runtime = _normalize_delivery_runtime(factory(db))
+        renderers = (
+            runtime.renderers
+            if runtime.renderers is not None
+            else _default_renderers()
+        )
+        observer = (
+            runtime.health_observer
+            if runtime.health_observer is not None
+            else default_delivery_health_observer(db)
+        )
+        now_fn = (
+            runtime.now_fn
+            if runtime.now_fn is not None
+            else _default_utc_now
+        )
+        monotonic_fn = (
+            runtime.monotonic_fn
+            if runtime.monotonic_fn is not None
+            else time.monotonic
+        )
+        outcomes = dispatch_scheduled(
+            db,
+            scheduled_date,
+            registry=runtime.registry,
+            admitted_at=admitted_at,
+            renderers=renderers,
+            now_fn=now_fn,
+            deadline=deadline,
+            monotonic_fn=monotonic_fn,
+            health_observer=observer,
+        )
+        payload = {
+            "outcome": "done",
+            "items": [_outcome_to_dict(outcome) for outcome in outcomes],
+        }
+    except BaseException:  # noqa: BLE001 - worker never leaks tracebacks
+        payload = {"outcome": "error", "reason": "worker_failed"}
+    try:
+        result_send.send(payload)
+    except Exception:
+        pass
+    finally:
+        try:
+            result_send.close()
+        except Exception:
+            pass
+
+
+def _run_supervised_delivery(
+    db_path: Path,
+    scheduled_date: date,
+    *,
+    admitted_at: datetime,
+    deadline: float,
+    factory: Callable[[Path], Any],
+) -> tuple[list[Any], str | None]:
+    if deadline <= time.monotonic():
+        return [], "deadline"
+    remaining_total = deadline - time.monotonic()
+    stop_reserve = min(1.0, max(0.05, remaining_total * 0.05))
+    worker_deadline = deadline - stop_reserve
+    ctx = multiprocessing.get_context("spawn")
+    result_recv, result_send = ctx.Pipe(duplex=False)
+    proc = ctx.Process(
+        target=_delivery_worker_main,
+        args=(
+            str(db_path),
+            scheduled_date,
+            admitted_at,
+            worker_deadline,
+            factory,
+            result_send,
+        ),
+        daemon=True,
+    )
+    job: int | None = None
+    if os.name == "nt":
+        job = _create_kill_on_close_job()
+        if job is None:
+            try:
+                result_recv.close()
+            except Exception:
+                pass
+            try:
+                result_send.close()
+            except Exception:
+                pass
+            return [], "worker_failed"
+    try:
+        try:
+            proc.start()
+        except Exception:
+            return [], "worker_failed"
+        try:
+            result_send.close()
+        except Exception:
+            pass
+        if job is not None and not _assign_process_to_job(job, proc):
+            _stop_worker(proc, deadline=deadline)
+            return [], "worker_failed"
+        while proc.is_alive():
+            remaining = worker_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            proc.join(timeout=min(0.05, remaining))
+        timed_out = proc.is_alive()
+        if timed_out:
+            _stop_worker(proc, deadline=deadline)
+        message = _read_worker_message(result_recv)
+        exitcode = proc.exitcode
+        if timed_out:
+            return [], "timeout"
+        if exitcode != 0 or message is None:
+            return [], "worker_crashed"
+        if message.get("outcome") != "done":
+            raw_reason = message.get("reason")
+            return (
+                [],
+                raw_reason
+                if isinstance(raw_reason, str)
+                and raw_reason in {"worker_failed", "deadline"}
+                else "worker_failed",
+            )
+        raw_items = message.get("items")
+        if not isinstance(raw_items, list):
+            return [], "worker_failed"
+        outcomes: list[Any] = []
+        for item in raw_items:
+            parsed = _outcome_from_dict(item)
+            if parsed is None:
+                return [], "worker_failed"
+            outcomes.append(parsed)
+        error = (
+            "deadline"
+            if any(
+                outcome.status == "skipped" and outcome.reason == "deadline"
+                for outcome in outcomes
+            )
+            else None
+        )
+        return outcomes, error
+    finally:
+        try:
+            result_recv.close()
+        except Exception:
+            pass
+        try:
+            result_send.close()
+        except Exception:
+            pass
+        if proc.is_alive():
+            _stop_worker(proc, deadline=deadline)
+        _close_job(job)
+
+
+def _run_in_process_delivery(
+    db_path: Path,
+    scheduled_date: date,
+    *,
+    admitted_at: datetime,
+    now_fn: Callable[[], datetime],
+    deadline: float,
+    monotonic_fn: Callable[[], float] | None,
+    registry: Any,
+    renderers: Mapping[str, Any] | None,
+    health_observer: Any | None,
+) -> tuple[list[Any], str | None]:
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    outcomes = dispatch_scheduled(
+        db_path,
+        scheduled_date,
+        registry=registry,
+        admitted_at=admitted_at,
+        renderers=renderers if renderers is not None else _default_renderers(),
+        now_fn=now_fn,
+        deadline=deadline,
+        monotonic_fn=monotonic_fn,
+        health_observer=(
+            health_observer
+            if health_observer is not None
+            else default_delivery_health_observer(db_path)
+        ),
+    )
+    error = (
+        "deadline"
+        if any(
+            outcome.status == "skipped" and outcome.reason == "deadline"
+            for outcome in outcomes
+        )
+        else None
+    )
+    return list(outcomes), error
+
+
+@dataclass(frozen=True)
+class _DeliveryInspection:
+    """Per-channel delivery readiness and digest availability snapshot."""
+
+    has_usable_digest: bool = False
+    has_enabled: bool = False
+    invalid_channels: tuple[str, ...] = ()
+    store_failed: bool = False
+
+
+def _inspect_delivery_work(
+    db_path: Path,
+    day: date,
+    *,
+    deadline: float | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
+) -> _DeliveryInspection:
+    """Inspect each persisted channel separately without suppressing errors."""
+    from ai_news_agent.delivery.channel import CHANNEL_ORDER
+
+    has_enabled = False
+    invalid: list[str] = []
+    for name in CHANNEL_ORDER:
+        store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
+        try:
+            channel = store.get_channel(name)
+        except (ValueError, TypeError):
+            invalid.append(name)
+            continue
+        except TimeoutError:
+            raise
+        except Exception:
+            return _DeliveryInspection(store_failed=True)
+        if channel is not None and channel.enabled:
+            has_enabled = True
+    try:
+        run_store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
+        run = run_store.get_run(day)
+        if run is not None and run.status == "generated" and run.run_id is not None:
+            usable_store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
+            has_usable = usable_store.find_usable_run_id(day) == run.run_id
+        else:
+            has_usable = False
+    except TimeoutError:
+        raise
+    except Exception:
+        return _DeliveryInspection(store_failed=True)
+    return _DeliveryInspection(
+        has_usable_digest=has_usable,
+        has_enabled=has_enabled,
+        invalid_channels=tuple(invalid),
+    )
 
 
 def _require_aware(value: datetime) -> datetime:
@@ -483,11 +937,17 @@ def _llm_failure_row(
 _CLEANUP_DB_TIMEOUT_SECONDS = 0.25
 
 
-def _bounded_store(db_path: Path, deadline: float | None) -> ScheduleStore:
+def _bounded_store(
+    db_path: Path,
+    deadline: float | None,
+    *,
+    monotonic_fn: Callable[[], float] | None = None,
+) -> ScheduleStore:
     """Build a cleanup store whose SQLite busy wait cannot outlive ``deadline``."""
     if deadline is None:
         return ScheduleStore(db_path)
-    remaining = deadline - time.monotonic()
+    clock = monotonic_fn if monotonic_fn is not None else time.monotonic
+    remaining = deadline - clock()
     if remaining <= 0:
         raise TimeoutError("cleanup deadline exceeded")
     return ScheduleStore(
@@ -991,7 +1451,7 @@ def _supervise_worker(
             pass
 
 
-def run_scheduled_check(
+def _run_generation_check(
     db_path: str | Path,
     *,
     now: datetime,
@@ -1001,7 +1461,7 @@ def run_scheduled_check(
     timeout_seconds: float | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> CheckOutcome:
-    """Run one scheduled check under the caller's run lock."""
+    """Run the generation phase of one scheduled check under the run lock."""
     if timeout_seconds is None:
         timeout_seconds = DEFAULT_SCHEDULED_TIMEOUT_SECONDS
     deadline = invocation_started + float(timeout_seconds)
@@ -1198,10 +1658,165 @@ def run_scheduled_check(
         _close_job(job)
 
 
+def _reconcile_interrupted_deliveries(
+    db_path: Path,
+    *,
+    now_utc: datetime,
+    deadline: float,
+    monotonic_fn: Callable[[], float] | None,
+) -> list[Any]:
+    from ai_news_agent.delivery.dispatch import reconcile_interrupted_deliveries
+
+    return list(
+        reconcile_interrupted_deliveries(
+            db_path,
+            now_fn=lambda: now_utc,
+            deadline=deadline,
+            monotonic_fn=monotonic_fn,
+        )
+    )
+
+
+def run_scheduled_check(
+    db_path: str | Path,
+    *,
+    now: datetime,
+    invocation_started: float,
+    composition: Callable[[Path, DigestRequest], tuple[Sequence[Any], Any]]
+    | None = None,
+    timeout_seconds: float | None = None,
+    now_fn: Callable[[], datetime] | None = None,
+    registry: Any | None = None,
+    renderers: Mapping[str, Any] | None = None,
+    health_observer: Any | None = None,
+    delivery_factory: Callable[[Path], Any] | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
+) -> CheckOutcome:
+    """Run one scheduled check under the caller's run lock.
+
+    Reconciliation of interrupted deliveries happens on every real check, even
+    when the schedule is disabled, not due, or no digest is generated. A saved
+    digest for the check's admitted local date is then dispatched without
+    regenerating anything.
+    """
+    if timeout_seconds is None:
+        timeout_seconds = DEFAULT_SCHEDULED_TIMEOUT_SECONDS
+    deadline = invocation_started + float(timeout_seconds)
+    monotonic = monotonic_fn if monotonic_fn is not None else time.monotonic
+    initial_now = _require_aware(now)
+    clock_now = (
+        (lambda: _require_aware(now_fn()))  # type: ignore[misc]
+        if now_fn is not None
+        else (lambda: initial_now)
+    )
+    db = Path(db_path)
+
+    recovered = _reconcile_interrupted_deliveries(
+        db,
+        now_utc=initial_now,
+        deadline=deadline,
+        monotonic_fn=monotonic_fn,
+    )
+    outcome = _run_generation_check(
+        db,
+        now=now,
+        invocation_started=invocation_started,
+        composition=composition,
+        timeout_seconds=timeout_seconds,
+        now_fn=now_fn,
+    )
+
+    deliveries: list[Any] = list(recovered)
+    delivery_error: str | None = None
+    if monotonic() >= deadline:
+        if outcome.status != "failed" and outcome.reason not in (
+            "no_schedule",
+            "disabled",
+        ):
+            delivery_error = "deadline"
+    else:
+        schedule: DigestSchedule | None = None
+        store_failed = False
+        try:
+            schedule = _bounded_store(
+                db, deadline, monotonic_fn=monotonic_fn
+            ).get_schedule()
+        except TimeoutError:
+            delivery_error = "deadline"
+        except Exception:
+            schedule = None
+            store_failed = True
+        if delivery_error is None:
+            if store_failed:
+                delivery_error = "store_failed"
+            elif schedule is not None and schedule.enabled:
+                admitted_day = initial_now.astimezone(
+                    ZoneInfo(schedule.timezone)
+                ).date()
+                if outcome.status == "generated" and outcome.scheduled_date is not None:
+                    day = outcome.scheduled_date
+                else:
+                    day = admitted_day
+                inspection: _DeliveryInspection | None
+                try:
+                    inspection = _inspect_delivery_work(
+                        db, day, deadline=deadline, monotonic_fn=monotonic_fn
+                    )
+                except TimeoutError:
+                    delivery_error = "deadline"
+                    inspection = None
+                if inspection is not None:
+                    if inspection.store_failed:
+                        delivery_error = "store_failed"
+                    elif (
+                        inspection.invalid_channels
+                        and not inspection.has_usable_digest
+                    ):
+                        delivery_error = "invalid_config"
+                    elif inspection.has_usable_digest and (
+                        inspection.has_enabled or inspection.invalid_channels
+                    ):
+                        if monotonic() >= deadline:
+                            delivery_error = "deadline"
+                        else:
+                            if registry is not None:
+                                extra, delivery_error = _run_in_process_delivery(
+                                    db,
+                                    day,
+                                    admitted_at=initial_now,
+                                    now_fn=clock_now,
+                                    deadline=deadline,
+                                    monotonic_fn=monotonic_fn,
+                                    registry=registry,
+                                    renderers=renderers,
+                                    health_observer=health_observer,
+                                )
+                            else:
+                                factory = (
+                                    delivery_factory or default_delivery_runtime
+                                )
+                                extra, delivery_error = _run_supervised_delivery(
+                                    db,
+                                    day,
+                                    admitted_at=initial_now,
+                                    deadline=deadline,
+                                    factory=factory,
+                                )
+                            deliveries.extend(extra)
+    return replace(
+        outcome,
+        deliveries=tuple(deliveries),
+        delivery_error=delivery_error,
+    )
+
+
 __all__ = [
     "CheckOutcome",
     "DEFAULT_SCHEDULED_TIMEOUT_SECONDS",
+    "DeliveryRuntime",
     "build_scheduled_request",
+    "default_delivery_health_observer",
+    "default_delivery_runtime",
     "default_scheduled_composition",
     "run_scheduled_check",
 ]
