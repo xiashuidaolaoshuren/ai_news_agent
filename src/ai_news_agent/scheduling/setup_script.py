@@ -197,6 +197,7 @@ function Get-NormalizedTaskState {{
         RepetitionDuration         = ConvertTo-NormalizedRepetitionDuration (Get-SafeProperty $repetition 'Duration')
         TriggerEndBoundary         = ConvertTo-NormalizedString (Get-SafeProperty $firstTrigger 'EndBoundary')
         TriggerExecutionTimeLimit  = ConvertTo-NormalizedDuration (Get-SafeProperty $firstTrigger 'ExecutionTimeLimit')
+        TriggerRandomDelay         = ConvertTo-NormalizedDuration (Get-SafeProperty $firstTrigger 'RandomDelay')
         ActionCount                = [string]$actions.Count
         ActionType                 = Get-CimClassName $firstAction
         Execute                    = ConvertTo-NormalizedString (Get-SafeProperty $firstAction 'Execute')

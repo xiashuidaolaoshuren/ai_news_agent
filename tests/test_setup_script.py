@@ -1011,6 +1011,65 @@ def test_stubbed_runtime_run_only_if_network_available_false_is_up_to_date() -> 
     assert "up to date" in body.lower()
 
 
+def _make_task_with_random_delay_ps(random_delay_expr: str | None) -> str:
+    """Build a matching existing task with an optional RandomDelay on its first trigger."""
+    arg = f'scheduled-run --db-path "{DEFAULT_DB}"'
+    desc = f"Runs ai-news-agent scheduled-run every 15 minutes for daily digest delivery. {TASK_MARKER}"
+    delay_line = (
+        f"$trigger.RandomDelay = {random_delay_expr}" if random_delay_expr is not None else ""
+    )
+    return f"""
+$trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date.AddDays(-7)) -RepetitionInterval (New-TimeSpan -Minutes 15)
+{delay_line}
+$global:ExistingTask = [pscustomobject]@{{
+    TaskName    = {_ps_quote(STUB_TASK_NAME)}
+    TaskPath    = {_ps_quote(TASK_PATH)}
+    Description = {_ps_quote(desc)}
+    Principal   = (New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited)
+    Triggers    = @($trigger)
+    Actions     = @(New-ScheduledTaskAction -Execute {_ps_quote(DEFAULT_EXE)} -Argument {_ps_quote(arg)} -WorkingDirectory {_ps_quote(DEFAULT_CWD)})
+    Settings    = (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew)
+}}
+"""
+
+
+def test_stubbed_runtime_trigger_random_delay_prompts_and_respects_reply() -> None:
+    script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
+    setup_ps = _make_task_with_random_delay_ps("'PT1H'")
+
+    # Declined -> prompt shown, diff shows 01:00:00 vs '', no registration
+    stdout_no = _run_stubbed_script(script, existing_setup_ps=setup_ps, read_host_reply="n")
+    exit_no, calls_no, body_no = _extract_harness_parts(stdout_no)
+    assert exit_no == 0
+    assert any(c.startswith("PROMPT:") for c in calls_no), f"Did not prompt:\n{body_no}"
+    assert not any(c.startswith("REG:") for c in calls_no), f"Registered after 'n':\n{calls_no}"
+    assert "TriggerRandomDelay" in body_no
+    assert "current: 01:00:00" in body_no
+    assert re.search(r"^\s*desired:\s*$", body_no, re.MULTILINE), f"Expected empty desired:\n{body_no}"
+    assert "cancelled" in body_no.lower()
+
+    # Confirmed -> updates with -Force
+    stdout_yes = _run_stubbed_script(script, existing_setup_ps=setup_ps, read_host_reply="y")
+    exit_yes, calls_yes, body_yes = _extract_harness_parts(stdout_yes)
+    assert exit_yes == 0
+    assert any(c.startswith("PROMPT:") for c in calls_yes)
+    assert f"REG:force=True:{TASK_PATH}{STUB_TASK_NAME}" in calls_yes
+    assert "TriggerRandomDelay" in body_yes
+    assert "current: 01:00:00" in body_yes
+    assert re.search(r"^\s*desired:\s*$", body_yes, re.MULTILINE), f"Expected empty desired:\n{body_yes}"
+
+
+def test_stubbed_runtime_trigger_random_delay_unset_is_up_to_date() -> None:
+    script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
+    setup_ps = _make_task_with_random_delay_ps(None)
+
+    stdout = _run_stubbed_script(script, existing_setup_ps=setup_ps)
+    exit_code, calls, body = _extract_harness_parts(stdout)
+    assert exit_code == 0
+    assert calls == [f"GET:{TASK_PATH}{STUB_TASK_NAME}"]
+    assert "up to date" in body.lower()
+
+
 def test_setup_script_filename_matches_api_router_and_readme() -> None:
     from ai_news_agent.api.routers.schedule import _SETUP_SCRIPT_FILENAME
     from ai_news_agent.scheduling.setup_script import SETUP_SCRIPT_FILENAME
