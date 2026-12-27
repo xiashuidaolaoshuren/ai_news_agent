@@ -5,9 +5,13 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 from types import TracebackType
+from typing import TYPE_CHECKING
 
 from ai_news_agent.repositories.digest_store import DigestStore
 from ai_news_agent.repositories.session_store import SessionStore
+
+if TYPE_CHECKING:
+    from ai_news_agent.scheduling.store import ScheduleStore
 
 
 class SqliteUnitOfWork:
@@ -58,6 +62,15 @@ class SqliteUnitOfWork:
         if self._session_store is None:
             raise RuntimeError("SqliteUnitOfWork is not active")
         return self._session_store
+
+    @property
+    def schedule_store(self) -> ScheduleStore:
+        if self._conn is None:
+            raise RuntimeError("SqliteUnitOfWork is not active")
+        # Imported here: the scheduling package imports modules that import this one.
+        from ai_news_agent.scheduling.store import ScheduleStore
+
+        return ScheduleStore(self.db_path, conn=self._conn)
 
 
 __all__ = ["SqliteUnitOfWork"]

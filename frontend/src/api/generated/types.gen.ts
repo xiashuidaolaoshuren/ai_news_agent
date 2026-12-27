@@ -172,6 +172,14 @@ export type DigestView = {
      * Entries
      */
     entries?: Array<GitHubDigestEntryView | HuggingFaceDigestEntryView | JuyaDigestEntryView | OpenRouterDigestEntryView | DigestEntryView>;
+    /**
+     * Scheduled For
+     */
+    scheduled_for?: string | null;
+    /**
+     * Collected At
+     */
+    collected_at?: string | null;
 };
 
 /**
@@ -393,6 +401,14 @@ export type HistorySearchMatchOut = {
      * Session Id
      */
     session_id?: string | null;
+    /**
+     * Scheduled
+     */
+    scheduled?: boolean;
+    /**
+     * Scheduled Chat Id
+     */
+    scheduled_chat_id?: string | null;
 };
 
 /**
@@ -1285,6 +1301,20 @@ export type ResolvedRequestOut = {
 };
 
 /**
+ * ScheduledChatOut
+ */
+export type ScheduledChatOut = {
+    /**
+     * Session Id
+     */
+    session_id: string;
+    /**
+     * Created
+     */
+    created: boolean;
+};
+
+/**
  * SessionListPage
  */
 export type SessionListPage = {
@@ -2116,6 +2146,36 @@ export type SearchHistoryApiV1HistorySearchGetResponses = {
 };
 
 export type SearchHistoryApiV1HistorySearchGetResponse = SearchHistoryApiV1HistorySearchGetResponses[keyof SearchHistoryApiV1HistorySearchGetResponses];
+
+export type StartScheduledChatApiV1HistoryDigestsDigestIdChatPostData = {
+    body?: never;
+    path: {
+        /**
+         * Digest Id
+         */
+        digest_id: number;
+    };
+    query?: never;
+    url: '/api/v1/history/digests/{digest_id}/chat';
+};
+
+export type StartScheduledChatApiV1HistoryDigestsDigestIdChatPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StartScheduledChatApiV1HistoryDigestsDigestIdChatPostError = StartScheduledChatApiV1HistoryDigestsDigestIdChatPostErrors[keyof StartScheduledChatApiV1HistoryDigestsDigestIdChatPostErrors];
+
+export type StartScheduledChatApiV1HistoryDigestsDigestIdChatPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScheduledChatOut;
+};
+
+export type StartScheduledChatApiV1HistoryDigestsDigestIdChatPostResponse = StartScheduledChatApiV1HistoryDigestsDigestIdChatPostResponses[keyof StartScheduledChatApiV1HistoryDigestsDigestIdChatPostResponses];
 
 export type ShowHistoryApiV1HistoryHistoricalItemRefGetData = {
     body?: never;

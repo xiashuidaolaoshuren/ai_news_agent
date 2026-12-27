@@ -291,7 +291,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T12 — Scheduled chat and digest details
 
-- [ ] **Do:** Let the owner start or continue one chat per scheduled digest, and expose its scheduled tag and times.
+- [x] **Do:** Let the owner start or continue one chat per scheduled digest, and expose its scheduled tag and times.
 - **Category:** mixed — API + history/session services + generated client
 - **Consumes:** T1 `scheduled_chats` and marker; `SqliteUnitOfWork`; `SessionStore`; `resolve_session_entry`.
 - **Produces:** `POST /api/v1/history/digests/{digest_id}/chat -> {session_id, created}`, with 404 for an unknown digest and 409 for one that is not scheduled; `scheduled` and `scheduled_chat_id` on history results; `scheduled_for` and `collected_at` on digest views. The frontend client is regenerated.

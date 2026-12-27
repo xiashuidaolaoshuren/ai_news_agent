@@ -112,6 +112,8 @@ class HistorySearchMatch(BaseModel):
     score: float
     topics: list[str] = Field(default_factory=list)
     session_id: str | None = None
+    scheduled: bool = False
+    scheduled_chat_id: str | None = None
 
 
 class HistorySearchResult(BaseModel):

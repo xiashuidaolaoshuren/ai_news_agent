@@ -719,6 +719,28 @@
                           },
                           "title": "Entries",
                           "type": "array"
+                        },
+                        "scheduled_for": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Scheduled For"
+                        },
+                        "collected_at": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Collected At"
                         }
                       },
                       "required": [
@@ -2365,6 +2387,28 @@
                           },
                           "title": "Entries",
                           "type": "array"
+                        },
+                        "scheduled_for": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Scheduled For"
+                        },
+                        "collected_at": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Collected At"
                         }
                       },
                       "required": [
@@ -3710,6 +3754,48 @@
         }
       }
     },
+    "/api/v1/history/digests/{digest_id}/chat": {
+      "post": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Start Scheduled Chat",
+        "operationId": "start_scheduled_chat_api_v1_history_digests__digest_id__chat_post",
+        "parameters": [
+          {
+            "name": "digest_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Digest Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledChatOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/history/{historical_item_ref}": {
       "get": {
         "tags": [
@@ -4394,6 +4480,28 @@
             },
             "type": "array",
             "title": "Entries"
+          },
+          "scheduled_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled For"
+          },
+          "collected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collected At"
           }
         },
         "type": "object",
@@ -4783,6 +4891,22 @@
               }
             ],
             "title": "Session Id"
+          },
+          "scheduled": {
+            "type": "boolean",
+            "title": "Scheduled",
+            "default": false
+          },
+          "scheduled_chat_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled Chat Id"
           }
         },
         "additionalProperties": false,
@@ -6608,6 +6732,25 @@
         "title": "ResolvedRequestOut",
         "description": "Public, user-relevant options of one resolved digest request."
       },
+      "ScheduledChatOut": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "created"
+        ],
+        "title": "ScheduledChatOut"
+      },
       "SessionListPage": {
         "properties": {
           "sessions": {
@@ -7335,6 +7478,30 @@
                 },
                 "title": "Entries",
                 "type": "array"
+              },
+              "scheduled_for": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scheduled For"
+              },
+              "collected_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Collected At"
               }
             },
             "required": [
@@ -8835,6 +9002,30 @@
                 },
                 "title": "Entries",
                 "type": "array"
+              },
+              "scheduled_for": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Scheduled For"
+              },
+              "collected_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Collected At"
               }
             },
             "required": [

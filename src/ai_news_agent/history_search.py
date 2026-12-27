@@ -72,6 +72,8 @@ def _candidate_to_match(
         score=score,
         topics=list(candidate.get("digest_topics") or []),
         session_id=candidate.get("session_id"),
+        scheduled=bool(candidate.get("scheduled")),
+        scheduled_chat_id=candidate.get("scheduled_chat_id"),
     )
 
 

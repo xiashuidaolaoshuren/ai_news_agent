@@ -1078,6 +1078,43 @@ class DigestStore:
             for row in conn.execute("PRAGMA table_info(runs)").fetchall()
         )
 
+    def get_scheduled_date_for_run(self, run_id: int) -> str | None:
+        """The local date a scheduled run was collected for; None for other runs."""
+        with self._conn() as conn:
+            if not self._runs_supports_scheduled_date(conn):
+                return None
+            row = conn.execute(
+                "SELECT scheduled_date FROM runs WHERE id = ?", (run_id,)
+            ).fetchone()
+        return None if row is None else row["scheduled_date"]
+
+    def get_scheduled_times(self, run_id: int) -> dict[str, str | None]:
+        """``scheduled_for`` and ``collected_at`` of a run; both None unless scheduled.
+
+        The date row's collection time counts only when that row owns this run.
+        """
+        times: dict[str, str | None] = {"scheduled_for": None, "collected_at": None}
+        with self._conn() as conn:
+            if not self._runs_supports_scheduled_date(conn):
+                return times
+            row = conn.execute(
+                """
+                SELECT s.scheduled_for, s.collected_at, s.run_id AS owner_run_id,
+                       d.generated_at
+                FROM runs r
+                JOIN digests d ON d.run_id = r.id
+                LEFT JOIN scheduled_runs s ON s.scheduled_date = r.scheduled_date
+                WHERE r.id = ? AND r.scheduled_date IS NOT NULL
+                """,
+                (run_id,),
+            ).fetchone()
+        if row is None:
+            return times
+        owned = row["owner_run_id"] == run_id
+        times["scheduled_for"] = row["scheduled_for"]
+        times["collected_at"] = (owned and row["collected_at"]) or row["generated_at"]
+        return times
+
     def _latest_digest_row(self) -> sqlite3.Row | None:
         with self._conn() as conn:
             scheduled_filter = (
@@ -1245,6 +1282,8 @@ class DigestStore:
             "source_name": row["source_name"],
             "source_url": row["source_url"],
             "session_id": row["session_id"],
+            "scheduled": row["scheduled_date"] is not None,
+            "scheduled_chat_id": row["scheduled_chat_id"],
         }
 
     def _utc_day_start(self, day: date) -> datetime:
@@ -1280,6 +1319,15 @@ class DigestStore:
                 params.append(self._utc_day_end_exclusive(until).isoformat())
             where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
+            if self._runs_supports_scheduled_date(conn):
+                scheduled_columns = (
+                    "r.scheduled_date, sc.session_id AS scheduled_chat_id"
+                )
+                scheduled_join = "LEFT JOIN scheduled_chats sc ON sc.run_id = d.run_id"
+            else:
+                scheduled_columns = "NULL AS scheduled_date, NULL AS scheduled_chat_id"
+                scheduled_join = ""
+
             query = f"""
                 WITH ranked_entries AS (
                   SELECT
@@ -1289,12 +1337,14 @@ class DigestStore:
                     d.topics_json,
                     d.id AS digest_id,
                     r.session_id,
+                    {scheduled_columns},
                     ROW_NUMBER() OVER (
                       PARTITION BY de.digest_id ORDER BY de.id ASC
                     ) AS display_rank
                   FROM digest_entries de
                   JOIN digests d ON d.id = de.digest_id
                   LEFT JOIN runs r ON r.id = d.run_id
+                  {scheduled_join}
                 )
                 SELECT * FROM ranked_entries re
                 {where_sql}
