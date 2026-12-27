@@ -15,6 +15,15 @@ from ai_news_agent.credential_health import (
     record_connector_health_from_digest,
 )
 from ai_news_agent.credentials import CredentialsProvider, key_file_path_for
+from ai_news_agent.delivery.channel import (
+    ChannelRegistry,
+    Destination,
+    Readiness,
+    SendResult,
+)
+from ai_news_agent.delivery.email import EmailChannel
+from ai_news_agent.delivery.wecom import WeComChannel
+from ai_news_agent.delivery.whatsapp import WhatsAppChannel
 from ai_news_agent.env import configure_bilibili_network_from_env, load_local_env
 from ai_news_agent.graph.state import DigestResult, WorkflowError
 from ai_news_agent.models import utcnow
@@ -30,6 +39,12 @@ from ai_news_agent.llm import (
 from ai_news_agent.logging_setup import get_logger
 from ai_news_agent.repositories.session_store import SessionStore
 from ai_news_agent.request import DigestRequest
+from ai_news_agent.scheduling.models import ChannelConfig
+from ai_news_agent.scheduling.runner import (
+    DeliveryRuntime,
+    default_delivery_health_observer,
+)
+from ai_news_agent.scheduling.store import ScheduleStore
 from ai_news_agent.services.chat import ChatService
 from ai_news_agent.services.research import (
     RESEARCH_SCOPES_ENV,
@@ -232,6 +247,42 @@ class Application:
     source_settings_service: SourceSettingsService
     credentials_service: CredentialsProvider
     credential_health_store: CredentialHealthStore
+    schedule_store: ScheduleStore
+    delivery_runtime: DeliveryRuntime
+
+
+class _FakeSendChannel:
+    """Fake mode: real local readiness checks, but nothing leaves the machine."""
+
+    def __init__(self, channel: Any) -> None:
+        self._channel = channel
+
+    def readiness(self, config: ChannelConfig) -> Readiness:
+        return self._channel.readiness(config)
+
+    def send(self, message: Any, destination: Destination) -> SendResult:
+        del message, destination
+        return SendResult.accepted()
+
+
+def _build_delivery_runtime(
+    *, fake: bool, db_path: Path, credentials_service: CredentialsProvider
+) -> DeliveryRuntime:
+    channels: dict[Any, Any] = {
+        "email": EmailChannel(credentials_service),
+        "wecom": WeComChannel(credentials_service),
+        "whatsapp": WhatsAppChannel(credentials_service),
+    }
+    if fake:
+        return DeliveryRuntime(
+            registry=ChannelRegistry(
+                {name: _FakeSendChannel(channel) for name, channel in channels.items()}
+            )
+        )
+    return DeliveryRuntime(
+        registry=ChannelRegistry(channels),
+        health_observer=default_delivery_health_observer(db_path),
+    )
 
 
 def _record_digest_connector_health(
@@ -300,6 +351,10 @@ def build_application(
         source_settings_service=source_settings_service,
         credentials_service=credentials_service,
         credential_health_store=credential_health_store,
+        schedule_store=ScheduleStore(db_path),
+        delivery_runtime=_build_delivery_runtime(
+            fake=fake, db_path=db_path, credentials_service=credentials_service
+        ),
     )
 
 

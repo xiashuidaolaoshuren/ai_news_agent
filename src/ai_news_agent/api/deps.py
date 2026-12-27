@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import Request
 
 from ai_news_agent.credentials import CredentialsProvider
+from ai_news_agent.scheduling.store import ScheduleStore
 from ai_news_agent.services.chat import ChatService
 from ai_news_agent.services.composition import Application
 from ai_news_agent.services.session_service import SessionService
@@ -35,3 +36,7 @@ def get_source_settings_service(request: Request) -> SourceSettingsService:
 
 def get_credentials_provider(request: Request) -> CredentialsProvider:
     return get_application(request).credentials_service
+
+
+def get_schedule_store(request: Request) -> ScheduleStore:
+    return get_application(request).schedule_store

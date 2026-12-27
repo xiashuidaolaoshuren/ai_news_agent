@@ -259,7 +259,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T10 — Schedule API and local-only rule
 
-- [ ] **Do:** Expose schedule, channel, test, status, and script controls to local clients only.
+- [x] **Do:** Expose schedule, channel, test, status, and script controls to local clients only.
 - **Category:** mixed — API + auth + generated client
 - **Consumes:** T1 `ScheduleStore`; T2 `next_due`, `apply_schedule_edit`; T3 dry-run result; T5 `readiness`, `send_test`, `confirm_test`; T7 credentials; T11 `generate_setup_script`.
 - **Produces:** routes under `/api/v1/schedule` for the schedule and its next-due preview, channel settings, write-only secrets, send test, confirm test, status, records, dry run, and setup script. Status keeps last check, last delivery outcome, and a stale-check flag separate. Refusals are 403, invalid input is 400, and a missing encryption key is 409, matching existing Settings routes. The frontend client is regenerated.

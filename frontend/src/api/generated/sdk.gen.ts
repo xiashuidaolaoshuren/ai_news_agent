@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { CancelRequestApiV1SessionsSessionIdRequestsRequestIdCancelPostData, CancelRequestApiV1SessionsSessionIdRequestsRequestIdCancelPostErrors, CancelRequestApiV1SessionsSessionIdRequestsRequestIdCancelPostResponses, CreateSessionApiV1SessionsPostData, CreateSessionApiV1SessionsPostResponses, DeleteCredentialApiV1SettingsCredentialsNameDeleteData, DeleteCredentialApiV1SettingsCredentialsNameDeleteErrors, DeleteCredentialApiV1SettingsCredentialsNameDeleteResponses, DeleteLlmCredentialsApiV1SettingsCredentialsLlmDeleteData, DeleteLlmCredentialsApiV1SettingsCredentialsLlmDeleteResponses, DeleteSessionApiV1SessionsSessionIdDeleteData, DeleteSessionApiV1SessionsSessionIdDeleteErrors, DeleteSessionApiV1SessionsSessionIdDeleteResponses, GetOutputLanguageApiV1SettingsLanguageGetData, GetOutputLanguageApiV1SettingsLanguageGetResponses, GetRequestStatusApiV1SessionsSessionIdRequestsRequestIdGetData, GetRequestStatusApiV1SessionsSessionIdRequestsRequestIdGetErrors, GetRequestStatusApiV1SessionsSessionIdRequestsRequestIdGetResponses, GetSessionApiV1SessionsSessionIdGetData, GetSessionApiV1SessionsSessionIdGetErrors, GetSessionApiV1SessionsSessionIdGetResponses, HealthApiV1HealthGetData, HealthApiV1HealthGetResponses, ListCredentialsApiV1SettingsCredentialsGetData, ListCredentialsApiV1SettingsCredentialsGetResponses, ListMessagesApiV1SessionsSessionIdMessagesGetData, ListMessagesApiV1SessionsSessionIdMessagesGetErrors, ListMessagesApiV1SessionsSessionIdMessagesGetResponses, ListSessionsApiV1SessionsGetData, ListSessionsApiV1SessionsGetErrors, ListSessionsApiV1SessionsGetResponses, ListSourceProfilesApiV1SettingsSourcesGetData, ListSourceProfilesApiV1SettingsSourcesGetResponses, PatchSessionApiV1SessionsSessionIdPatchData, PatchSessionApiV1SessionsSessionIdPatchErrors, PatchSessionApiV1SessionsSessionIdPatchResponses, PostJuyaConfirmationApiV1SessionsSessionIdRequestsRequestIdJuyaConfirmationPostData, PostJuyaConfirmationApiV1SessionsSessionIdRequestsRequestIdJuyaConfirmationPostErrors, PostJuyaConfirmationApiV1SessionsSessionIdRequestsRequestIdJuyaConfirmationPostResponses, PostMessageApiV1SessionsSessionIdMessagesPostData, PostMessageApiV1SessionsSessionIdMessagesPostErrors, PostMessageApiV1SessionsSessionIdMessagesPostResponse, PostMessageApiV1SessionsSessionIdMessagesPostResponses, RootGetData, RootGetResponses, SaveCredentialApiV1SettingsCredentialsNamePutData, SaveCredentialApiV1SettingsCredentialsNamePutErrors, SaveCredentialApiV1SettingsCredentialsNamePutResponses, SaveLlmCredentialsApiV1SettingsCredentialsLlmPutData, SaveLlmCredentialsApiV1SettingsCredentialsLlmPutErrors, SaveLlmCredentialsApiV1SettingsCredentialsLlmPutResponses, SaveOutputLanguageApiV1SettingsLanguagePutData, SaveOutputLanguageApiV1SettingsLanguagePutErrors, SaveOutputLanguageApiV1SettingsLanguagePutResponses, SaveSourceProfileApiV1SettingsSourcesNamePutData, SaveSourceProfileApiV1SettingsSourcesNamePutErrors, SaveSourceProfileApiV1SettingsSourcesNamePutResponses, SearchApiV1SessionsSearchGetData, SearchApiV1SessionsSearchGetErrors, SearchApiV1SessionsSearchGetResponses, SearchHistoryApiV1HistorySearchGetData, SearchHistoryApiV1HistorySearchGetErrors, SearchHistoryApiV1HistorySearchGetResponses, ShowHistoryApiV1HistoryHistoricalItemRefGetData, ShowHistoryApiV1HistoryHistoricalItemRefGetErrors, ShowHistoryApiV1HistoryHistoricalItemRefGetResponses, SourcesApiV1SourcesGetData, SourcesApiV1SourcesGetResponses, StartScheduledChatApiV1HistoryDigestsDigestIdChatPostData, StartScheduledChatApiV1HistoryDigestsDigestIdChatPostErrors, StartScheduledChatApiV1HistoryDigestsDigestIdChatPostResponses, TestCredentialApiV1SettingsCredentialsNameTestPostData, TestCredentialApiV1SettingsCredentialsNameTestPostErrors, TestCredentialApiV1SettingsCredentialsNameTestPostResponses } from './types.gen';
+import type { CancelRequestApiV1SessionsSessionIdRequestsRequestIdCancelPostData, CancelRequestApiV1SessionsSessionIdRequestsRequestIdCancelPostErrors, CancelRequestApiV1SessionsSessionIdRequestsRequestIdCancelPostResponses, ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostData, ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostErrors, ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostResponses, CreateSessionApiV1SessionsPostData, CreateSessionApiV1SessionsPostResponses, DeleteCredentialApiV1SettingsCredentialsNameDeleteData, DeleteCredentialApiV1SettingsCredentialsNameDeleteErrors, DeleteCredentialApiV1SettingsCredentialsNameDeleteResponses, DeleteLlmCredentialsApiV1SettingsCredentialsLlmDeleteData, DeleteLlmCredentialsApiV1SettingsCredentialsLlmDeleteResponses, DeleteSecretApiV1ScheduleSecretsNameDeleteData, DeleteSecretApiV1ScheduleSecretsNameDeleteErrors, DeleteSecretApiV1ScheduleSecretsNameDeleteResponses, DeleteSessionApiV1SessionsSessionIdDeleteData, DeleteSessionApiV1SessionsSessionIdDeleteErrors, DeleteSessionApiV1SessionsSessionIdDeleteResponses, GetDryRunApiV1ScheduleDryRunGetData, GetDryRunApiV1ScheduleDryRunGetResponses, GetOutputLanguageApiV1SettingsLanguageGetData, GetOutputLanguageApiV1SettingsLanguageGetResponses, GetRequestStatusApiV1SessionsSessionIdRequestsRequestIdGetData, GetRequestStatusApiV1SessionsSessionIdRequestsRequestIdGetErrors, GetRequestStatusApiV1SessionsSessionIdRequestsRequestIdGetResponses, GetScheduleApiV1ScheduleGetData, GetScheduleApiV1ScheduleGetResponses, GetSessionApiV1SessionsSessionIdGetData, GetSessionApiV1SessionsSessionIdGetErrors, GetSessionApiV1SessionsSessionIdGetResponses, GetSetupScriptApiV1ScheduleSetupScriptGetData, GetSetupScriptApiV1ScheduleSetupScriptGetResponses, GetStatusApiV1ScheduleStatusGetData, GetStatusApiV1ScheduleStatusGetResponses, HealthApiV1HealthGetData, HealthApiV1HealthGetResponses, ListChannelsApiV1ScheduleChannelsGetData, ListChannelsApiV1ScheduleChannelsGetResponses, ListCredentialsApiV1SettingsCredentialsGetData, ListCredentialsApiV1SettingsCredentialsGetResponses, ListMessagesApiV1SessionsSessionIdMessagesGetData, ListMessagesApiV1SessionsSessionIdMessagesGetErrors, ListMessagesApiV1SessionsSessionIdMessagesGetResponses, ListRecordsApiV1ScheduleRecordsGetData, ListRecordsApiV1ScheduleRecordsGetErrors, ListRecordsApiV1ScheduleRecordsGetResponses, ListSessionsApiV1SessionsGetData, ListSessionsApiV1SessionsGetErrors, ListSessionsApiV1SessionsGetResponses, ListSourceProfilesApiV1SettingsSourcesGetData, ListSourceProfilesApiV1SettingsSourcesGetResponses, PatchSessionApiV1SessionsSessionIdPatchData, PatchSessionApiV1SessionsSessionIdPatchErrors, PatchSessionApiV1SessionsSessionIdPatchResponses, PostJuyaConfirmationApiV1SessionsSessionIdRequestsRequestIdJuyaConfirmationPostData, PostJuyaConfirmationApiV1SessionsSessionIdRequestsRequestIdJuyaConfirmationPostErrors, PostJuyaConfirmationApiV1SessionsSessionIdRequestsRequestIdJuyaConfirmationPostResponses, PostMessageApiV1SessionsSessionIdMessagesPostData, PostMessageApiV1SessionsSessionIdMessagesPostErrors, PostMessageApiV1SessionsSessionIdMessagesPostResponse, PostMessageApiV1SessionsSessionIdMessagesPostResponses, PreviewScheduleApiV1SchedulePreviewPostData, PreviewScheduleApiV1SchedulePreviewPostErrors, PreviewScheduleApiV1SchedulePreviewPostResponses, RootGetData, RootGetResponses, SaveChannelApiV1ScheduleChannelsChannelPutData, SaveChannelApiV1ScheduleChannelsChannelPutErrors, SaveChannelApiV1ScheduleChannelsChannelPutResponses, SaveCredentialApiV1SettingsCredentialsNamePutData, SaveCredentialApiV1SettingsCredentialsNamePutErrors, SaveCredentialApiV1SettingsCredentialsNamePutResponses, SaveLlmCredentialsApiV1SettingsCredentialsLlmPutData, SaveLlmCredentialsApiV1SettingsCredentialsLlmPutErrors, SaveLlmCredentialsApiV1SettingsCredentialsLlmPutResponses, SaveOutputLanguageApiV1SettingsLanguagePutData, SaveOutputLanguageApiV1SettingsLanguagePutErrors, SaveOutputLanguageApiV1SettingsLanguagePutResponses, SaveScheduleApiV1SchedulePutData, SaveScheduleApiV1SchedulePutErrors, SaveScheduleApiV1SchedulePutResponses, SaveSourceProfileApiV1SettingsSourcesNamePutData, SaveSourceProfileApiV1SettingsSourcesNamePutErrors, SaveSourceProfileApiV1SettingsSourcesNamePutResponses, SearchApiV1SessionsSearchGetData, SearchApiV1SessionsSearchGetErrors, SearchApiV1SessionsSearchGetResponses, SearchHistoryApiV1HistorySearchGetData, SearchHistoryApiV1HistorySearchGetErrors, SearchHistoryApiV1HistorySearchGetResponses, SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutData, SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutErrors, SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutResponses, ShowHistoryApiV1HistoryHistoricalItemRefGetData, ShowHistoryApiV1HistoryHistoricalItemRefGetErrors, ShowHistoryApiV1HistoryHistoricalItemRefGetResponses, SourcesApiV1SourcesGetData, SourcesApiV1SourcesGetResponses, StartScheduledChatApiV1HistoryDigestsDigestIdChatPostData, StartScheduledChatApiV1HistoryDigestsDigestIdChatPostErrors, StartScheduledChatApiV1HistoryDigestsDigestIdChatPostResponses, TestChannelApiV1ScheduleChannelsChannelTestPostData, TestChannelApiV1ScheduleChannelsChannelTestPostErrors, TestChannelApiV1ScheduleChannelsChannelTestPostResponses, TestCredentialApiV1SettingsCredentialsNameTestPostData, TestCredentialApiV1SettingsCredentialsNameTestPostErrors, TestCredentialApiV1SettingsCredentialsNameTestPostResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -195,6 +195,106 @@ export const deleteCredentialApiV1SettingsCredentialsNameDelete = <ThrowOnError 
  */
 export const saveCredentialApiV1SettingsCredentialsNamePut = <ThrowOnError extends boolean = false>(options: Options<SaveCredentialApiV1SettingsCredentialsNamePutData, ThrowOnError>): RequestResult<SaveCredentialApiV1SettingsCredentialsNamePutResponses, SaveCredentialApiV1SettingsCredentialsNamePutErrors, ThrowOnError> => (options.client ?? client).put<SaveCredentialApiV1SettingsCredentialsNamePutResponses, SaveCredentialApiV1SettingsCredentialsNamePutErrors, ThrowOnError>({
     url: '/api/v1/settings/credentials/{name}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Get Status
+ */
+export const getStatusApiV1ScheduleStatusGet = <ThrowOnError extends boolean = false>(options?: Options<GetStatusApiV1ScheduleStatusGetData, ThrowOnError>): RequestResult<GetStatusApiV1ScheduleStatusGetResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetStatusApiV1ScheduleStatusGetResponses, unknown, ThrowOnError>({ url: '/api/v1/schedule/status', ...options });
+
+/**
+ * List Records
+ */
+export const listRecordsApiV1ScheduleRecordsGet = <ThrowOnError extends boolean = false>(options?: Options<ListRecordsApiV1ScheduleRecordsGetData, ThrowOnError>): RequestResult<ListRecordsApiV1ScheduleRecordsGetResponses, ListRecordsApiV1ScheduleRecordsGetErrors, ThrowOnError> => (options?.client ?? client).get<ListRecordsApiV1ScheduleRecordsGetResponses, ListRecordsApiV1ScheduleRecordsGetErrors, ThrowOnError>({ url: '/api/v1/schedule/records', ...options });
+
+/**
+ * Get Schedule
+ */
+export const getScheduleApiV1ScheduleGet = <ThrowOnError extends boolean = false>(options?: Options<GetScheduleApiV1ScheduleGetData, ThrowOnError>): RequestResult<GetScheduleApiV1ScheduleGetResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetScheduleApiV1ScheduleGetResponses, unknown, ThrowOnError>({ url: '/api/v1/schedule', ...options });
+
+/**
+ * Save Schedule
+ */
+export const saveScheduleApiV1SchedulePut = <ThrowOnError extends boolean = false>(options: Options<SaveScheduleApiV1SchedulePutData, ThrowOnError>): RequestResult<SaveScheduleApiV1SchedulePutResponses, SaveScheduleApiV1SchedulePutErrors, ThrowOnError> => (options.client ?? client).put<SaveScheduleApiV1SchedulePutResponses, SaveScheduleApiV1SchedulePutErrors, ThrowOnError>({
+    url: '/api/v1/schedule',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Preview Schedule
+ */
+export const previewScheduleApiV1SchedulePreviewPost = <ThrowOnError extends boolean = false>(options: Options<PreviewScheduleApiV1SchedulePreviewPostData, ThrowOnError>): RequestResult<PreviewScheduleApiV1SchedulePreviewPostResponses, PreviewScheduleApiV1SchedulePreviewPostErrors, ThrowOnError> => (options.client ?? client).post<PreviewScheduleApiV1SchedulePreviewPostResponses, PreviewScheduleApiV1SchedulePreviewPostErrors, ThrowOnError>({
+    url: '/api/v1/schedule/preview',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Get Dry Run
+ */
+export const getDryRunApiV1ScheduleDryRunGet = <ThrowOnError extends boolean = false>(options?: Options<GetDryRunApiV1ScheduleDryRunGetData, ThrowOnError>): RequestResult<GetDryRunApiV1ScheduleDryRunGetResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetDryRunApiV1ScheduleDryRunGetResponses, unknown, ThrowOnError>({ url: '/api/v1/schedule/dry-run', ...options });
+
+/**
+ * Get Setup Script
+ */
+export const getSetupScriptApiV1ScheduleSetupScriptGet = <ThrowOnError extends boolean = false>(options?: Options<GetSetupScriptApiV1ScheduleSetupScriptGetData, ThrowOnError>): RequestResult<GetSetupScriptApiV1ScheduleSetupScriptGetResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetSetupScriptApiV1ScheduleSetupScriptGetResponses, unknown, ThrowOnError>({ url: '/api/v1/schedule/setup-script', ...options });
+
+/**
+ * List Channels
+ */
+export const listChannelsApiV1ScheduleChannelsGet = <ThrowOnError extends boolean = false>(options?: Options<ListChannelsApiV1ScheduleChannelsGetData, ThrowOnError>): RequestResult<ListChannelsApiV1ScheduleChannelsGetResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListChannelsApiV1ScheduleChannelsGetResponses, unknown, ThrowOnError>({ url: '/api/v1/schedule/channels', ...options });
+
+/**
+ * Save Channel
+ */
+export const saveChannelApiV1ScheduleChannelsChannelPut = <ThrowOnError extends boolean = false>(options: Options<SaveChannelApiV1ScheduleChannelsChannelPutData, ThrowOnError>): RequestResult<SaveChannelApiV1ScheduleChannelsChannelPutResponses, SaveChannelApiV1ScheduleChannelsChannelPutErrors, ThrowOnError> => (options.client ?? client).put<SaveChannelApiV1ScheduleChannelsChannelPutResponses, SaveChannelApiV1ScheduleChannelsChannelPutErrors, ThrowOnError>({
+    url: '/api/v1/schedule/channels/{channel}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Set Channel Enabled
+ */
+export const setChannelEnabledApiV1ScheduleChannelsChannelEnabledPut = <ThrowOnError extends boolean = false>(options: Options<SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutData, ThrowOnError>): RequestResult<SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutResponses, SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutErrors, ThrowOnError> => (options.client ?? client).put<SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutResponses, SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutErrors, ThrowOnError>({
+    url: '/api/v1/schedule/channels/{channel}/enabled',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Delete Secret
+ */
+export const deleteSecretApiV1ScheduleSecretsNameDelete = <ThrowOnError extends boolean = false>(options: Options<DeleteSecretApiV1ScheduleSecretsNameDeleteData, ThrowOnError>): RequestResult<DeleteSecretApiV1ScheduleSecretsNameDeleteResponses, DeleteSecretApiV1ScheduleSecretsNameDeleteErrors, ThrowOnError> => (options.client ?? client).delete<DeleteSecretApiV1ScheduleSecretsNameDeleteResponses, DeleteSecretApiV1ScheduleSecretsNameDeleteErrors, ThrowOnError>({ url: '/api/v1/schedule/secrets/{name}', ...options });
+
+/**
+ * Test Channel
+ */
+export const testChannelApiV1ScheduleChannelsChannelTestPost = <ThrowOnError extends boolean = false>(options: Options<TestChannelApiV1ScheduleChannelsChannelTestPostData, ThrowOnError>): RequestResult<TestChannelApiV1ScheduleChannelsChannelTestPostResponses, TestChannelApiV1ScheduleChannelsChannelTestPostErrors, ThrowOnError> => (options.client ?? client).post<TestChannelApiV1ScheduleChannelsChannelTestPostResponses, TestChannelApiV1ScheduleChannelsChannelTestPostErrors, ThrowOnError>({ url: '/api/v1/schedule/channels/{channel}/test', ...options });
+
+/**
+ * Confirm Channel
+ */
+export const confirmChannelApiV1ScheduleChannelsChannelConfirmPost = <ThrowOnError extends boolean = false>(options: Options<ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostData, ThrowOnError>): RequestResult<ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostResponses, ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostErrors, ThrowOnError> => (options.client ?? client).post<ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostResponses, ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostErrors, ThrowOnError>({
+    url: '/api/v1/schedule/channels/{channel}/confirm',
     ...options,
     headers: {
         'Content-Type': 'application/json',

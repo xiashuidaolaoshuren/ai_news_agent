@@ -5,6 +5,197 @@ export type ClientOptions = {
 };
 
 /**
+ * ChannelConfirmIn
+ */
+export type ChannelConfirmIn = {
+    /**
+     * Enable
+     */
+    enable?: boolean;
+};
+
+/**
+ * ChannelEnabledIn
+ */
+export type ChannelEnabledIn = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+};
+
+/**
+ * ChannelListOut
+ */
+export type ChannelListOut = {
+    /**
+     * Secret Key Configured
+     */
+    secret_key_configured: boolean;
+    /**
+     * Secrets
+     */
+    secrets: {
+        [key: string]: 'set' | 'unset' | 'unreadable';
+    };
+    /**
+     * Channels
+     */
+    channels: Array<ChannelOut>;
+};
+
+/**
+ * ChannelOut
+ */
+export type ChannelOut = {
+    /**
+     * Channel
+     */
+    channel: 'email' | 'wecom' | 'whatsapp';
+    /**
+     * State
+     */
+    state: 'not_configured' | 'not_ready' | 'unreadable' | 'needs_test' | 'awaiting_confirmation' | 'active' | 'off';
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Confirmed At
+     */
+    confirmed_at: string | null;
+    /**
+     * Reason
+     */
+    reason: string | null;
+    settings: ChannelSettingsOut;
+};
+
+/**
+ * ChannelSettingsOut
+ *
+ * Non-secret settings; only the fields of this channel are filled.
+ */
+export type ChannelSettingsOut = {
+    /**
+     * Host
+     */
+    host?: string | null;
+    /**
+     * Port
+     */
+    port?: number | null;
+    /**
+     * Tls Mode
+     */
+    tls_mode?: string | null;
+    /**
+     * Username
+     */
+    username?: string | null;
+    /**
+     * Sender
+     */
+    sender?: string | null;
+    /**
+     * Recipient
+     */
+    recipient?: string | null;
+    /**
+     * Template Id
+     */
+    template_id?: string | null;
+    /**
+     * Destination
+     */
+    destination?: string | null;
+};
+
+/**
+ * ChannelStatusOut
+ */
+export type ChannelStatusOut = {
+    /**
+     * Channel
+     */
+    channel: 'email' | 'wecom' | 'whatsapp';
+    /**
+     * State
+     */
+    state: 'not_configured' | 'not_ready' | 'unreadable' | 'needs_test' | 'awaiting_confirmation' | 'active' | 'off';
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Confirmed At
+     */
+    confirmed_at: string | null;
+    /**
+     * Reason
+     */
+    reason: string | null;
+};
+
+/**
+ * ChannelTestOut
+ */
+export type ChannelTestOut = {
+    /**
+     * Channel
+     */
+    channel: 'email' | 'wecom' | 'whatsapp';
+    /**
+     * Status
+     */
+    status: 'pending' | 'submitting' | 'accepted' | 'retryable' | 'failed' | 'unknown' | 'cancelled' | 'skipped';
+    /**
+     * Error
+     */
+    error: string | null;
+};
+
+/**
+ * ChannelUpdateIn
+ *
+ * Replace a channel's settings; an omitted secret keeps the saved one.
+ */
+export type ChannelUpdateIn = {
+    /**
+     * Host
+     */
+    host?: string | null;
+    /**
+     * Port
+     */
+    port?: number | null;
+    /**
+     * Tls Mode
+     */
+    tls_mode?: string | null;
+    /**
+     * Username
+     */
+    username?: string | null;
+    /**
+     * Sender
+     */
+    sender?: string | null;
+    /**
+     * Recipient
+     */
+    recipient?: string | null;
+    /**
+     * Template Id
+     */
+    template_id?: string | null;
+    /**
+     * Destination
+     */
+    destination?: string | null;
+};
+
+/**
  * ConnectorWarning
  *
  * Non-fatal connector issue (pipeline may continue).
@@ -94,6 +285,66 @@ export type CredentialsOut = {
 };
 
 /**
+ * DeliveryRecordListOut
+ */
+export type DeliveryRecordListOut = {
+    /**
+     * Records
+     */
+    records: Array<DeliveryRecordOut>;
+};
+
+/**
+ * DeliveryRecordOut
+ */
+export type DeliveryRecordOut = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Kind
+     */
+    kind: 'scheduled' | 'test';
+    /**
+     * Date
+     */
+    date: string | null;
+    /**
+     * Channel
+     */
+    channel: 'email' | 'wecom' | 'whatsapp';
+    /**
+     * Status
+     */
+    status: 'pending' | 'submitting' | 'accepted' | 'retryable' | 'failed' | 'unknown' | 'cancelled' | 'skipped';
+    /**
+     * Attempts
+     */
+    attempts: number;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * Last Attempt At
+     */
+    last_attempt_at: string | null;
+    /**
+     * Next Attempt At
+     */
+    next_attempt_at: string | null;
+    /**
+     * Error
+     */
+    error: string | null;
+};
+
+/**
  * DigestEntryView
  *
  * Common digest entry fields exposed to the API.
@@ -180,6 +431,28 @@ export type DigestView = {
      * Collected At
      */
     collected_at?: string | null;
+};
+
+/**
+ * DryRunOut
+ */
+export type DryRunOut = {
+    /**
+     * Due
+     */
+    due: boolean;
+    /**
+     * Reason
+     */
+    reason: 'no_schedule' | 'disabled' | 'not_due' | 'due';
+    /**
+     * Action
+     */
+    action: 'none' | 'run_scheduled_check';
+    /**
+     * Next Due At
+     */
+    next_due_at: string | null;
 };
 
 /**
@@ -674,6 +947,58 @@ export type LanguageUpdateIn = {
      * Language
      */
     language: 'source_default' | 'en' | 'zh-CN';
+};
+
+/**
+ * LastDeliveryOut
+ */
+export type LastDeliveryOut = {
+    /**
+     * Date
+     */
+    date: string | null;
+    /**
+     * Channel
+     */
+    channel: 'email' | 'wecom' | 'whatsapp';
+    /**
+     * Status
+     */
+    status: 'pending' | 'submitting' | 'accepted' | 'retryable' | 'failed' | 'unknown' | 'cancelled' | 'skipped';
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * Error
+     */
+    error: string | null;
+};
+
+/**
+ * LastRunOut
+ */
+export type LastRunOut = {
+    /**
+     * Date
+     */
+    date: string;
+    /**
+     * Status
+     */
+    status: 'pending' | 'generating' | 'failed' | 'quiet' | 'generated' | 'missed';
+    /**
+     * Reason
+     */
+    reason: string | null;
+    /**
+     * Scheduled For
+     */
+    scheduled_for: string | null;
+    /**
+     * Collected At
+     */
+    collected_at: string | null;
 };
 
 /**
@@ -1301,6 +1626,116 @@ export type ResolvedRequestOut = {
 };
 
 /**
+ * ScheduleIn
+ */
+export type ScheduleIn = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Time
+     *
+     * Local time as HH:MM
+     */
+    time: string;
+    /**
+     * Timezone
+     *
+     * IANA timezone name
+     */
+    timezone: string;
+    /**
+     * Sources
+     */
+    sources: Array<string>;
+    /**
+     * Topic
+     */
+    topic?: string | null;
+};
+
+/**
+ * ScheduleOut
+ */
+export type ScheduleOut = {
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Time
+     */
+    time: string;
+    /**
+     * Timezone
+     */
+    timezone: string;
+    /**
+     * Sources
+     */
+    sources: Array<string>;
+    /**
+     * Topic
+     */
+    topic: string | null;
+};
+
+/**
+ * SchedulePreviewOut
+ */
+export type SchedulePreviewOut = {
+    /**
+     * Next Due At
+     */
+    next_due_at: string | null;
+    /**
+     * Owed Date
+     */
+    owed_date: string | null;
+};
+
+/**
+ * ScheduleStatusOut
+ */
+export type ScheduleStatusOut = {
+    /**
+     * Can Manage
+     */
+    can_manage: boolean;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Time
+     */
+    time: string;
+    /**
+     * Timezone
+     */
+    timezone: string;
+    /**
+     * Next Due At
+     */
+    next_due_at: string | null;
+    /**
+     * Last Checked At
+     */
+    last_checked_at: string | null;
+    /**
+     * Check Stale
+     */
+    check_stale: boolean;
+    last_run: LastRunOut | null;
+    last_delivery: LastDeliveryOut | null;
+    /**
+     * Channels
+     */
+    channels: Array<ChannelStatusOut>;
+};
+
+/**
  * ScheduledChatOut
  */
 export type ScheduledChatOut = {
@@ -1426,6 +1861,20 @@ export type SessionSearchPageOut = {
      * Next Cursor
      */
     next_cursor: string | null;
+};
+
+/**
+ * SetupScriptOut
+ */
+export type SetupScriptOut = {
+    /**
+     * Script
+     */
+    script: string;
+    /**
+     * Filename
+     */
+    filename: string;
 };
 
 /**
@@ -1678,6 +2127,62 @@ export type ErrorStreamEvent = {
      */
     event?: 'error';
     data: ErrorPayload;
+};
+
+/**
+ * ChannelUpdateIn
+ *
+ * Replace a channel's settings; an omitted secret keeps the saved one.
+ */
+export type ChannelUpdateInWritable = {
+    /**
+     * Host
+     */
+    host?: string | null;
+    /**
+     * Port
+     */
+    port?: number | null;
+    /**
+     * Tls Mode
+     */
+    tls_mode?: string | null;
+    /**
+     * Username
+     */
+    username?: string | null;
+    /**
+     * Sender
+     */
+    sender?: string | null;
+    /**
+     * Recipient
+     */
+    recipient?: string | null;
+    /**
+     * Template Id
+     */
+    template_id?: string | null;
+    /**
+     * Destination
+     */
+    destination?: string | null;
+    /**
+     * Password
+     */
+    password?: string | null;
+    /**
+     * Webhook Url
+     */
+    webhook_url?: string | null;
+    /**
+     * Account Sid
+     */
+    account_sid?: string | null;
+    /**
+     * Auth Token
+     */
+    auth_token?: string | null;
 };
 
 export type RootGetData = {
@@ -2449,3 +2954,321 @@ export type SaveCredentialApiV1SettingsCredentialsNamePutResponses = {
 };
 
 export type SaveCredentialApiV1SettingsCredentialsNamePutResponse = SaveCredentialApiV1SettingsCredentialsNamePutResponses[keyof SaveCredentialApiV1SettingsCredentialsNamePutResponses];
+
+export type GetStatusApiV1ScheduleStatusGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/schedule/status';
+};
+
+export type GetStatusApiV1ScheduleStatusGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScheduleStatusOut;
+};
+
+export type GetStatusApiV1ScheduleStatusGetResponse = GetStatusApiV1ScheduleStatusGetResponses[keyof GetStatusApiV1ScheduleStatusGetResponses];
+
+export type ListRecordsApiV1ScheduleRecordsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Kind
+         */
+        kind?: 'scheduled' | 'test' | null;
+        /**
+         * Channel
+         */
+        channel?: 'email' | 'wecom' | 'whatsapp' | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/v1/schedule/records';
+};
+
+export type ListRecordsApiV1ScheduleRecordsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListRecordsApiV1ScheduleRecordsGetError = ListRecordsApiV1ScheduleRecordsGetErrors[keyof ListRecordsApiV1ScheduleRecordsGetErrors];
+
+export type ListRecordsApiV1ScheduleRecordsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: DeliveryRecordListOut;
+};
+
+export type ListRecordsApiV1ScheduleRecordsGetResponse = ListRecordsApiV1ScheduleRecordsGetResponses[keyof ListRecordsApiV1ScheduleRecordsGetResponses];
+
+export type GetScheduleApiV1ScheduleGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/schedule';
+};
+
+export type GetScheduleApiV1ScheduleGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScheduleOut;
+};
+
+export type GetScheduleApiV1ScheduleGetResponse = GetScheduleApiV1ScheduleGetResponses[keyof GetScheduleApiV1ScheduleGetResponses];
+
+export type SaveScheduleApiV1SchedulePutData = {
+    body: ScheduleIn;
+    path?: never;
+    query?: never;
+    url: '/api/v1/schedule';
+};
+
+export type SaveScheduleApiV1SchedulePutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SaveScheduleApiV1SchedulePutError = SaveScheduleApiV1SchedulePutErrors[keyof SaveScheduleApiV1SchedulePutErrors];
+
+export type SaveScheduleApiV1SchedulePutResponses = {
+    /**
+     * Successful Response
+     */
+    200: ScheduleOut;
+};
+
+export type SaveScheduleApiV1SchedulePutResponse = SaveScheduleApiV1SchedulePutResponses[keyof SaveScheduleApiV1SchedulePutResponses];
+
+export type PreviewScheduleApiV1SchedulePreviewPostData = {
+    body: ScheduleIn;
+    path?: never;
+    query?: never;
+    url: '/api/v1/schedule/preview';
+};
+
+export type PreviewScheduleApiV1SchedulePreviewPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type PreviewScheduleApiV1SchedulePreviewPostError = PreviewScheduleApiV1SchedulePreviewPostErrors[keyof PreviewScheduleApiV1SchedulePreviewPostErrors];
+
+export type PreviewScheduleApiV1SchedulePreviewPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: SchedulePreviewOut;
+};
+
+export type PreviewScheduleApiV1SchedulePreviewPostResponse = PreviewScheduleApiV1SchedulePreviewPostResponses[keyof PreviewScheduleApiV1SchedulePreviewPostResponses];
+
+export type GetDryRunApiV1ScheduleDryRunGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/schedule/dry-run';
+};
+
+export type GetDryRunApiV1ScheduleDryRunGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: DryRunOut;
+};
+
+export type GetDryRunApiV1ScheduleDryRunGetResponse = GetDryRunApiV1ScheduleDryRunGetResponses[keyof GetDryRunApiV1ScheduleDryRunGetResponses];
+
+export type GetSetupScriptApiV1ScheduleSetupScriptGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/schedule/setup-script';
+};
+
+export type GetSetupScriptApiV1ScheduleSetupScriptGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: SetupScriptOut;
+};
+
+export type GetSetupScriptApiV1ScheduleSetupScriptGetResponse = GetSetupScriptApiV1ScheduleSetupScriptGetResponses[keyof GetSetupScriptApiV1ScheduleSetupScriptGetResponses];
+
+export type ListChannelsApiV1ScheduleChannelsGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/schedule/channels';
+};
+
+export type ListChannelsApiV1ScheduleChannelsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChannelListOut;
+};
+
+export type ListChannelsApiV1ScheduleChannelsGetResponse = ListChannelsApiV1ScheduleChannelsGetResponses[keyof ListChannelsApiV1ScheduleChannelsGetResponses];
+
+export type SaveChannelApiV1ScheduleChannelsChannelPutData = {
+    body: ChannelUpdateInWritable;
+    path: {
+        /**
+         * Channel
+         */
+        channel: 'email' | 'wecom' | 'whatsapp';
+    };
+    query?: never;
+    url: '/api/v1/schedule/channels/{channel}';
+};
+
+export type SaveChannelApiV1ScheduleChannelsChannelPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SaveChannelApiV1ScheduleChannelsChannelPutError = SaveChannelApiV1ScheduleChannelsChannelPutErrors[keyof SaveChannelApiV1ScheduleChannelsChannelPutErrors];
+
+export type SaveChannelApiV1ScheduleChannelsChannelPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChannelOut;
+};
+
+export type SaveChannelApiV1ScheduleChannelsChannelPutResponse = SaveChannelApiV1ScheduleChannelsChannelPutResponses[keyof SaveChannelApiV1ScheduleChannelsChannelPutResponses];
+
+export type SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutData = {
+    body: ChannelEnabledIn;
+    path: {
+        /**
+         * Channel
+         */
+        channel: 'email' | 'wecom' | 'whatsapp';
+    };
+    query?: never;
+    url: '/api/v1/schedule/channels/{channel}/enabled';
+};
+
+export type SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutError = SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutErrors[keyof SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutErrors];
+
+export type SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChannelOut;
+};
+
+export type SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutResponse = SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutResponses[keyof SetChannelEnabledApiV1ScheduleChannelsChannelEnabledPutResponses];
+
+export type DeleteSecretApiV1ScheduleSecretsNameDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/schedule/secrets/{name}';
+};
+
+export type DeleteSecretApiV1ScheduleSecretsNameDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteSecretApiV1ScheduleSecretsNameDeleteError = DeleteSecretApiV1ScheduleSecretsNameDeleteErrors[keyof DeleteSecretApiV1ScheduleSecretsNameDeleteErrors];
+
+export type DeleteSecretApiV1ScheduleSecretsNameDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteSecretApiV1ScheduleSecretsNameDeleteResponse = DeleteSecretApiV1ScheduleSecretsNameDeleteResponses[keyof DeleteSecretApiV1ScheduleSecretsNameDeleteResponses];
+
+export type TestChannelApiV1ScheduleChannelsChannelTestPostData = {
+    body?: never;
+    path: {
+        /**
+         * Channel
+         */
+        channel: 'email' | 'wecom' | 'whatsapp';
+    };
+    query?: never;
+    url: '/api/v1/schedule/channels/{channel}/test';
+};
+
+export type TestChannelApiV1ScheduleChannelsChannelTestPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TestChannelApiV1ScheduleChannelsChannelTestPostError = TestChannelApiV1ScheduleChannelsChannelTestPostErrors[keyof TestChannelApiV1ScheduleChannelsChannelTestPostErrors];
+
+export type TestChannelApiV1ScheduleChannelsChannelTestPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChannelTestOut;
+};
+
+export type TestChannelApiV1ScheduleChannelsChannelTestPostResponse = TestChannelApiV1ScheduleChannelsChannelTestPostResponses[keyof TestChannelApiV1ScheduleChannelsChannelTestPostResponses];
+
+export type ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostData = {
+    body?: ChannelConfirmIn;
+    path: {
+        /**
+         * Channel
+         */
+        channel: 'email' | 'wecom' | 'whatsapp';
+    };
+    query?: never;
+    url: '/api/v1/schedule/channels/{channel}/confirm';
+};
+
+export type ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostError = ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostErrors[keyof ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostErrors];
+
+export type ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChannelOut;
+};
+
+export type ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostResponse = ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostResponses[keyof ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostResponses];
