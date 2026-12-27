@@ -65,6 +65,46 @@ def _runs_has_scheduled_date(conn: sqlite3.Connection) -> bool:
     )
 
 
+_DESTINATION_VERSION_KEY_PREFIX = "delivery_channel_destination_version:"
+
+
+def _destination_version_key(channel: str) -> str:
+    return f"{_DESTINATION_VERSION_KEY_PREFIX}{channel}"
+
+
+def _read_destination_version(
+    conn: sqlite3.Connection, channel: str
+) -> int | None:
+    if not _table_exists(conn, "app_settings"):
+        return None
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?",
+        (_destination_version_key(channel),),
+    ).fetchone()
+    if row is None:
+        return None
+    value = row["value"] if isinstance(row, sqlite3.Row) else row[0]
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_destination_version(
+    conn: sqlite3.Connection, channel: str, version: int
+) -> None:
+    if not _table_exists(conn, "app_settings"):
+        return
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value)
+        VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (_destination_version_key(channel), str(int(version))),
+    )
+
+
 class ScheduleStore:
     """SQLite persistence for schedule configuration and scheduled-run records.
 
@@ -288,8 +328,8 @@ class ScheduleStore:
         returning to an earlier destination cannot reuse old sample evidence.
         """
         from ai_news_agent.delivery.channel import (
+            _version_number,
             destination_identity,
-            next_destination_fingerprint,
         )
 
         when = datetime.now(UTC) if at is None else at
@@ -306,20 +346,44 @@ class ScheduleStore:
             ).fetchone()
             old_fp = row["destination_fingerprint"] if row is not None else None
             old_confirmed = row["confirmed_at"] if row is not None else None
+            counter = _read_destination_version(conn, config.channel)
             new_fp = config.destination_fingerprint
+            new_version: int | None = counter
             if new_fp is None:
                 stored_fp = None
-            elif old_fp is None:
-                stored_fp = new_fp
-            elif new_fp == old_fp:
+                changed = old_fp is not None
+                if old_fp is not None:
+                    new_version = max(
+                        counter or 0, _version_number(old_fp)
+                    )
+            elif old_fp is not None and (
+                new_fp == old_fp
+                or destination_identity(new_fp)
+                == destination_identity(old_fp)
+            ):
                 stored_fp = old_fp
-            elif new_fp != destination_identity(new_fp):
-                # Caller supplied an explicit versioned fingerprint.
+                changed = False
+                if counter is not None and old_fp is not None:
+                    new_version = max(counter, _version_number(old_fp))
+            elif old_fp is None and counter is None:
+                # Fresh channel: keep the unversioned identity and start history.
                 stored_fp = new_fp
+                changed = False
+                new_version = _version_number(new_fp)
             else:
-                stored_fp = next_destination_fingerprint(new_fp, previous=old_fp)
+                next_v = (
+                    max(counter or 0, _version_number(old_fp)) + 1
+                )
+                stored_fp = (
+                    f"v{next_v}:{destination_identity(new_fp)}"
+                )
+                changed = True
+                new_version = next_v
+            if new_version is not None and new_version != counter:
+                _write_destination_version(
+                    conn, config.channel, new_version
+                )
 
-            changed = old_fp is not None and stored_fp != old_fp
             if changed:
                 confirmed_text = None
             elif config.confirmed_at is not None:

@@ -2784,3 +2784,155 @@ def test_cli_orphan_submitting_exits_nonzero_then_later_check_exits_zero(
         record = store.get_delivery(record_id)
         assert record is not None
         assert record.status == "unknown"
+
+
+def _corrupt_channel_row(
+    db_path: Path,
+    channel: str = "email",
+    *,
+    now: datetime,
+    settings_json: str = '{"tls_mode": "plaintext"}',
+    enabled: int = 1,
+) -> None:
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE delivery_channels SET enabled = ?, settings_json = ?, "
+            "destination_fingerprint = 'fp-corrupt', confirmed_at = ? "
+            "WHERE channel = ?",
+            (enabled, settings_json, now.isoformat(), channel),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_cli_corrupt_channel_config_delivers_wecom_and_exits_nonzero(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    t9_smtp_tls: tuple[Path, Path],
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+
+    cert, _key = t9_smtp_tls
+    now = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    clock = {"now": now}
+    with _FakeProviderHTTP() as http:
+        db_path = tmp_path / "corrupt-with-wecom.db"
+        _seed_schedule(
+            db_path,
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+        _configure_cli_fake_env(
+            monkeypatch,
+            cert_path=cert,
+            http_base_url=http.base_url,
+            clock=clock,
+            now=now,
+        )
+        webhook = (
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send"
+            "?key=t9-webhook-key-0123456789"
+        )
+        monkeypatch.setenv("WECOM_WEBHOOK_URL", webhook)
+        _enable_wecom_channel(db_path, url=webhook, now=now)
+        _corrupt_channel_row(db_path, "email", now=now)
+
+        buf = io.StringIO()
+        code = main(["scheduled-run", "--db-path", str(db_path)], stdout=buf)
+        captured = capsys.readouterr()
+
+    assert code == 1
+    output = buf.getvalue()
+    assert "Generated: scheduled digest saved for 2026-12-26" in output
+    assert "Delivery wecom: accepted by provider" in output
+    assert "Delivery email: failed (invalid_config)" in output
+    for text in (output, captured.err):
+        assert "tls_mode" not in text
+        assert "plaintext" not in text
+    record = ScheduleStore(db_path).get_scheduled_delivery(
+        date(2026, 12, 26), "wecom"
+    )
+    assert record is not None
+    assert record.status == "accepted"
+
+
+def test_cli_corrupt_channel_without_enabled_valid_channel_exits_nonzero(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    t9_smtp_tls: tuple[Path, Path],
+) -> None:
+    cert, _key = t9_smtp_tls
+    now = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    clock = {"now": now}
+    with _FakeProviderHTTP() as http:
+        db_path = tmp_path / "corrupt-only.db"
+        _seed_schedule(
+            db_path,
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+        _configure_cli_fake_env(
+            monkeypatch,
+            cert_path=cert,
+            http_base_url=http.base_url,
+            clock=clock,
+            now=now,
+        )
+        _corrupt_channel_row(db_path, "email", now=now)
+
+        buf = io.StringIO()
+        code = main(["scheduled-run", "--db-path", str(db_path)], stdout=buf)
+        captured = capsys.readouterr()
+
+    assert code == 1
+    output = buf.getvalue()
+    assert "Delivery email: failed (invalid_config)" in output
+    for text in (output, captured.err):
+        assert "tls_mode" not in text
+        assert "plaintext" not in text
+
+
+def test_cli_corrupt_channel_without_usable_digest_exits_nonzero(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    t9_smtp_tls: tuple[Path, Path],
+) -> None:
+    cert, _key = t9_smtp_tls
+    now = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    clock = {"now": now}
+    with _FakeProviderHTTP() as http:
+        db_path = tmp_path / "corrupt-not-due.db"
+        _seed_schedule(
+            db_path,
+            enabled=True,
+            time_of_day=time(23, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+        _configure_cli_fake_env(
+            monkeypatch,
+            cert_path=cert,
+            http_base_url=http.base_url,
+            clock=clock,
+            now=now,
+        )
+        _corrupt_channel_row(db_path, "email", now=now)
+
+        buf = io.StringIO()
+        code = main(["scheduled-run", "--db-path", str(db_path)], stdout=buf)
+        captured = capsys.readouterr()
+
+    assert code == 1
+    assert "scheduled-run failed: delivery invalid_config" in captured.err
+    for text in (buf.getvalue(), captured.err):
+        assert "tls_mode" not in text
+        assert "plaintext" not in text

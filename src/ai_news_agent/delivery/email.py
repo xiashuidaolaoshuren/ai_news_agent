@@ -70,7 +70,7 @@ def _require_verified_context(context: object) -> ssl.SSLContext:
 
 
 def _tls_failure(exc: BaseException) -> SendResult:
-    if isinstance(exc, ssl.SSLCertVerificationError):
+    if isinstance(exc, (ssl.SSLCertVerificationError, ssl.CertificateError)):
         return SendResult.permanent(
             error_code="certificate_error",
             error_summary="SMTP server certificate verification failed",
@@ -510,7 +510,7 @@ class EmailChannel:
             except smtplib.SMTPException:
                 raise _Abort(_disconnected_failure()) from None
             except OSError as exc:
-                raise _Abort(_tls_failure(exc)) from None
+                raise _Abort(_io_failure(exc)) from None
             if code != 220:
                 raise _Abort(_response_failure(code, "starttls"))
             _ehlo_checked(plain)

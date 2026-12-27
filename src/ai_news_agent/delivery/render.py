@@ -281,28 +281,12 @@ def _ranked_entries(digest: Digest) -> list[tuple[int, DigestEntry]]:
     return list(enumerate(digest.entries, 1))
 
 
-def _round_robin_entries(digest: Digest) -> list[tuple[int, DigestEntry]]:
-    """Order entries one per source first, preserving per-kind and saved ranks."""
+def _source_queues(digest: Digest) -> dict[SourceKind, list[tuple[int, DigestEntry]]]:
+    """Group ranked entries by source kind in first-seen source order."""
     grouped: dict[SourceKind, list[tuple[int, DigestEntry]]] = {}
-    kind_order: list[SourceKind] = []
     for rank, entry in _ranked_entries(digest):
-        kind = entry.source_kind
-        if kind not in grouped:
-            grouped[kind] = []
-            kind_order.append(kind)
-        grouped[kind].append((rank, entry))
-    ordered: list[tuple[int, DigestEntry]] = []
-    index = 0
-    while True:
-        added = False
-        for kind in kind_order:
-            bucket = grouped[kind]
-            if index < len(bucket):
-                ordered.append(bucket[index])
-                added = True
-        if not added:
-            return ordered
-        index += 1
+        grouped.setdefault(entry.source_kind, []).append((rank, entry))
+    return grouped
 
 
 _MARKDOWN_URL_SAFE = ":/?#@!$&'*+,;=%-._~"
@@ -401,28 +385,44 @@ def render_wecom(
     """Render a compact WeCom Markdown message within ``max_bytes`` UTF-8 bytes."""
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise ValueError("WeCom message byte limit must be a positive integer")
-    linkable: list[tuple[int, DigestEntry, str]] = []
+    queues: dict[SourceKind, list[tuple[int, DigestEntry, str]]] = {}
     unlinkable_count = 0
-    for rank, entry in _round_robin_entries(digest):
-        url = _validated_url(entry.source_url)
-        if url is None:
-            unlinkable_count += 1
-            continue
-        linkable.append((rank, entry, _markdown_url(url)))
+    linkable_count = 0
+    for kind, bucket in _source_queues(digest).items():
+        valid: list[tuple[int, DigestEntry, str]] = []
+        for rank, entry in bucket:
+            url = _validated_url(entry.source_url)
+            if url is None:
+                unlinkable_count += 1
+                continue
+            valid.append((rank, entry, _markdown_url(url)))
+        if valid:
+            queues[kind] = valid
+            linkable_count += len(valid)
     kept_blocks: list[str] = []
-    for rank, entry, encoded_url in linkable:
-        candidate_block = _wecom_item(rank, entry, encoded_url)
-        tentative_blocks = [*kept_blocks, candidate_block]
-        size_omitted = len(linkable) - len(tentative_blocks)
-        tentative = _wecom_markdown(
-            run,
-            tentative_blocks,
-            size_omitted=size_omitted,
-            unlinkable_count=unlinkable_count,
-        )
-        if len(tentative.encode("utf-8")) <= max_bytes:
-            kept_blocks = tentative_blocks
-    size_omitted = len(linkable) - len(kept_blocks)
+    kind_order = list(queues)
+    while True:
+        added = False
+        for kind in kind_order:
+            queue = queues[kind]
+            while queue:
+                rank, entry, encoded_url = queue.pop(0)
+                candidate_block = _wecom_item(rank, entry, encoded_url)
+                tentative_blocks = [*kept_blocks, candidate_block]
+                size_omitted = linkable_count - len(tentative_blocks)
+                tentative = _wecom_markdown(
+                    run,
+                    tentative_blocks,
+                    size_omitted=size_omitted,
+                    unlinkable_count=unlinkable_count,
+                )
+                if len(tentative.encode("utf-8")) <= max_bytes:
+                    kept_blocks = tentative_blocks
+                    added = True
+                    break
+        if not added:
+            break
+    size_omitted = linkable_count - len(kept_blocks)
     markdown = _wecom_markdown(
         run,
         kept_blocks,
@@ -435,21 +435,42 @@ def render_wecom(
 
 
 _WHATSAPP_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_WHATSAPP_IPV4_CORE = (
+    r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+    r"(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}"
+)
+_WHATSAPP_PORT_OR_PATH = r"(?::\d{1,5}(?:/\S*)?|/\S*)"
+_WHATSAPP_ASCII_TLD = r"(?:[a-z]{2,}|xn--[a-z0-9-]{2,59})"
+_WHATSAPP_UNICODE_TLD = r"[^\W\d_]{2,}"
+_WHATSAPP_DOMAIN_CORE = (
+    rf"(?:[a-z0-9-]+\.)+{_WHATSAPP_ASCII_TLD}"
+    r"|(?:[^\W\d_][\w-]*\.)+" + _WHATSAPP_UNICODE_TLD
+)
+_WHATSAPP_EMAIL_CORE = (
+    r"[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+"
+    + _WHATSAPP_ASCII_TLD
+)
 _WHATSAPP_SCHEME_URL_RE = re.compile(
-    r"(?i)(?<![a-z0-9])(?:https?|ftp|file|data|javascript|mailto|tel|sms):(?://)?\S*"
+    r"(?i)(?<![a-z0-9])(?:[a-z][a-z0-9+.\-]*://|"
+    r"(?:mailto|tel|sms|data|javascript|file):)\S*"
 )
 _WHATSAPP_WWW_RE = re.compile(r"(?i)(?<![a-z0-9])www\.\S*")
 _WHATSAPP_EMAIL_RE = re.compile(
-    r"(?i)(?<![a-z0-9._%+-])[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}(?![a-z0-9-])"
+    rf"(?i)(?<![a-z0-9._%+-]){_WHATSAPP_EMAIL_CORE}(?![a-z0-9-])"
+)
+_WHATSAPP_IPV4_RE = re.compile(
+    rf"(?i)(?<![a-z0-9-]){_WHATSAPP_IPV4_CORE}{_WHATSAPP_PORT_OR_PATH}"
 )
 _WHATSAPP_DOMAIN_RE = re.compile(
-    r"(?i)(?<![a-z0-9-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
-    r"[a-z]{2,}(?![a-z0-9-])(?:/\S*)?"
+    rf"(?i)(?<![a-z0-9-])(?:{_WHATSAPP_DOMAIN_CORE})(?![a-z0-9-])"
+    rf"(?:{_WHATSAPP_PORT_OR_PATH})?"
 )
 _WHATSAPP_LINK_DETECT_RE = re.compile(
-    r"(?i)(?:[a-z][a-z0-9+.\-]*://|(?<![a-z0-9])www\.|"
-    r"(?<![a-z0-9-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?![a-z0-9-])|"
-    r"[a-z0-9._%+-]+@[a-z0-9-]+\.[a-z]{2,})"
+    r"(?i)(?:[a-z][a-z0-9+.\-]*://|(?<![a-z0-9])(?:mailto|tel|sms|data|javascript|file):|"
+    r"(?<![a-z0-9])www\.|"
+    rf"(?<![a-z0-9-]){_WHATSAPP_IPV4_CORE}{_WHATSAPP_PORT_OR_PATH}|"
+    rf"(?<![a-z0-9-])(?:{_WHATSAPP_DOMAIN_CORE})(?![a-z0-9-])|"
+    rf"(?<![a-z0-9._%+-]){_WHATSAPP_EMAIL_CORE})"
 )
 
 
@@ -464,10 +485,11 @@ def _clean_whatsapp_text(text: str) -> str:
 
 
 def _strip_whatsapp_links(text: str) -> str:
-    text = _WHATSAPP_MD_LINK_RE.sub(r"\1", text)
+    text = _WHATSAPP_MD_LINK_RE.sub(r" \1 ", text)
     text = _WHATSAPP_SCHEME_URL_RE.sub(" ", text)
     text = _WHATSAPP_WWW_RE.sub(" ", text)
     text = _WHATSAPP_EMAIL_RE.sub(" ", text)
+    text = _WHATSAPP_IPV4_RE.sub(" ", text)
     return _WHATSAPP_DOMAIN_RE.sub(" ", text)
 
 
@@ -532,16 +554,30 @@ def render_whatsapp(
         raise ValueError("WhatsApp variable character limit must be a positive integer")
     keys = _resolve_whatsapp_keys(variable_keys)
 
-    ranked = _round_robin_entries(digest)
+    queues = {
+        kind: list(bucket) for kind, bucket in _source_queues(digest).items()
+    }
+    kind_order = list(queues)
     kept_snippets: list[str] = []
-    for rank, entry in ranked:
-        source = _whatsapp_text(entry.source_name) or _source_label(entry.source_kind)
-        title = _whatsapp_text(entry.title) or "Untitled"
-        snippet = f"#{rank} {source}: {title}"
-        candidate = "; ".join([*kept_snippets, snippet])
-        if len(candidate) <= max_chars:
-            kept_snippets.append(snippet)
-    size_omitted = len(ranked) - len(kept_snippets)
+    while True:
+        added = False
+        for kind in kind_order:
+            queue = queues[kind]
+            while queue:
+                rank, entry = queue.pop(0)
+                source = _whatsapp_text(entry.source_name) or _source_label(
+                    entry.source_kind
+                )
+                title = _whatsapp_text(entry.title) or "Untitled"
+                snippet = f"#{rank} {source}: {title}"
+                candidate = "; ".join([*kept_snippets, snippet])
+                if len(candidate) <= max_chars:
+                    kept_snippets.append(snippet)
+                    added = True
+                    break
+        if not added:
+            break
+    size_omitted = len(digest.entries) - len(kept_snippets)
     headlines_value = "; ".join(kept_snippets) if kept_snippets else "No headlines fit"
 
     detail_parts = [f"Collection time: {_collection_time_text(run)}"]

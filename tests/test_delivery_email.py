@@ -800,6 +800,9 @@ class FakeSMTPServer:
                     continue
                 self._send_raw(self.starttls_reply)
                 if self.starttls_garbage:
+                    # Let the client consume the 220 line before the garbage
+                    # arrives so its TLS handshake (not a read timeout) fails.
+                    self._stop_event.wait(0.05)
                     conn.sendall(b"garbage-not-a-tls-record\r\n")
                     self._stop_event.wait(self.stall_seconds)
                     return
@@ -2356,3 +2359,80 @@ def test_teardown_failure_cannot_overturn_accepted_250(
     assert result.kind == "accepted"
     assert result.auth_rejected is False
     assert server.data_complete is True
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_code"),
+    [
+        (TimeoutError("timed out"), "timeout"),
+        (ConnectionResetError("reset"), "connection_lost"),
+    ],
+)
+def test_starttls_transient_oserror_is_retryable(
+    tls_certs: dict[str, tuple[Path, Path]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exc: BaseException,
+    expected_code: str,
+) -> None:
+    import smtplib
+
+    cert, key = tls_certs["good"]
+    with FakeSMTPServer(certfile=str(cert), keyfile=str(key)) as server:
+        context = _client_ssl_context(cert)
+        channel, destination, _provider_obj, _config = _ready_channel(
+            tmp_path,
+            port=server.port,
+            ssl_context=context,
+            tls_mode="starttls",
+        )
+
+        def raise_exc(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            raise exc
+
+        monkeypatch.setattr(smtplib.SMTP, "starttls", raise_exc)
+        result = channel.send(_plain_message(), destination)
+
+    assert result.kind == "retryable"
+    assert result.error_code == expected_code
+    assert result.auth_rejected is False
+    assert server.tls_established is False
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_code"),
+    [
+        (ssl.SSLCertVerificationError("bad cert"), "certificate_error"),
+        (ssl.CertificateError("bad cert"), "certificate_error"),
+        (ssl.SSLError("handshake failed"), "tls_error"),
+    ],
+)
+def test_starttls_ssl_errors_remain_permanent(
+    tls_certs: dict[str, tuple[Path, Path]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exc: BaseException,
+    expected_code: str,
+) -> None:
+    import smtplib
+
+    cert, key = tls_certs["good"]
+    with FakeSMTPServer(certfile=str(cert), keyfile=str(key)) as server:
+        context = _client_ssl_context(cert)
+        channel, destination, _provider_obj, _config = _ready_channel(
+            tmp_path,
+            port=server.port,
+            ssl_context=context,
+            tls_mode="starttls",
+        )
+
+        def raise_exc(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+            raise exc
+
+        monkeypatch.setattr(smtplib.SMTP, "starttls", raise_exc)
+        result = channel.send(_plain_message(), destination)
+
+    assert result.kind == "permanent"
+    assert result.error_code == expected_code
+    assert result.auth_rejected is False
+    assert server.tls_established is False

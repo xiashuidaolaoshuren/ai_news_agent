@@ -1580,3 +1580,303 @@ def test_record_delivery_health_rejects_invalid_source_or_kind(
             auth_rejected=False,
         )
     assert store.has_any_for_source("smtp") is False
+
+
+def test_owned_sqlite_connections_are_closed_after_credential_operations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "closed-handles.db"
+    _init(db)
+    key_file = tmp_path / "sidecar.key"
+    provider = CredentialsProvider(db, environ={}, key_file=key_file)
+    tracked: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def recording_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        conn = real_connect(*args, **kwargs)
+        tracked.append(conn)
+        return conn
+
+    monkeypatch.setattr(credentials_module.sqlite3, "connect", recording_connect)
+
+    assert provider.bootstrap_key_file() == "created"
+    provider.save("TWILIO_AUTH_TOKEN", "secret-token")
+    provider.delivery_statuses()
+    provider.delete("TWILIO_AUTH_TOKEN")
+    provider.save_llm(
+        api_key="llm-key",
+        base_url="https://api.example/v1",
+        model="test-model",
+    )
+    provider.delete_llm()
+
+    assert tracked
+    for conn in tracked:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
+
+def _seed_wecom_delivery(
+    db_path: Path, *, fingerprint: str, status: str = "pending"
+) -> tuple[Any, int, Any]:
+    from datetime import UTC, date, datetime, timedelta
+
+    from ai_news_agent.models import Digest, DigestEntry, FollowUpAction, SourceKind
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.models import DeliveryRecord, ScheduledRun
+
+    t0 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    day = date(2026, 12, 26)
+    digest_store = DigestStore(db_path)
+    run_id = digest_store.save_run(
+        requested_at=t0,
+        timeframe="today",
+        topics=["RAG"],
+        connector_names=["github"],
+        scheduled_date=day,
+    )
+    digest = Digest(
+        generated_at=t0,
+        entries=[
+            DigestEntry(
+                source_kind=SourceKind.GITHUB,
+                source_id="repo-1",
+                title="Headline",
+                source_name="GitHub",
+                source_url="https://github.com/a/b",
+                summary="S",
+                why_it_matters="W",
+                background_knowledge="B",
+                follow_up_action=FollowUpAction.READ,
+            )
+        ],
+        topics=["RAG"],
+        timeframe="today",
+    )
+    digest_id = digest_store.save_digest(run_id, digest)
+    store = ScheduleStore(db_path)
+    store.save_run(ScheduledRun(scheduled_date=day, status="pending"))
+    record_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=day,
+            channel="wecom",
+            digest_id=digest_id,
+            destination_fingerprint=fingerprint,
+            status=status,  # type: ignore[arg-type]
+            attempt_count=0 if status == "pending" else 1,
+            created_at=t0,
+            updated_at=t0,
+            last_attempt_at=None if status == "pending" else t0,
+            next_attempt_at=t0 + timedelta(minutes=15),
+        )
+    )
+    return t0, record_id, day
+
+
+def test_wecom_webhook_save_syncs_fingerprint_and_preserves_same_url(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.wecom import wecom_destination_fingerprint
+    from ai_news_agent.scheduling import ScheduleStore
+
+    db = tmp_path / "wecom-sync-same.db"
+    _init(db)
+    provider = _provider(db, {}, key=_key())
+    store = ScheduleStore(db)
+    url_a = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-sync-key-a"
+    variant = (
+        "HTTPS://QYAPI.WEIXIN.QQ.COM:443/cgi-bin/webhook/send?key=wecom-sync-key-a"
+    )
+    fp_a = wecom_destination_fingerprint(url_a)
+
+    provider.save("WECOM_WEBHOOK_URL", url_a)
+    channel = store.get_channel("wecom")
+    assert channel is not None
+    assert channel.destination_fingerprint == fp_a
+    assert channel.confirmed_at is None
+
+    t0, record_id, _day = _seed_wecom_delivery(
+        db, fingerprint=fp_a, status="retryable"
+    )
+    store.save_channel(
+        channel.model_copy(update={"enabled": True, "confirmed_at": t0}), at=t0
+    )
+
+    provider.save("WECOM_WEBHOOK_URL", variant)
+    same = store.get_channel("wecom")
+    assert same is not None
+    assert same.destination_fingerprint == fp_a
+    assert same.confirmed_at == t0
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "retryable"
+    assert record.next_attempt_at == t0 + __import__("datetime").timedelta(minutes=15)
+
+
+def test_wecom_webhook_change_bumps_version_cancels_and_aba_rejects_old_test(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    from ai_news_agent.delivery.channel import ChannelRegistry, Destination, Ready
+    from ai_news_agent.delivery.dispatch import confirm_test
+    from ai_news_agent.delivery.wecom import wecom_destination_fingerprint
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.models import DeliveryRecord
+
+    db = tmp_path / "wecom-sync-change.db"
+    _init(db)
+    provider = _provider(db, {}, key=_key())
+    store = ScheduleStore(db)
+    url_a = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-sync-key-a"
+    url_b = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-sync-key-b"
+    fp_a = wecom_destination_fingerprint(url_a)
+    fp_b = wecom_destination_fingerprint(url_b)
+
+    class _StubChannel:
+        def readiness(self, config):  # noqa: ANN001, ARG002
+            return Ready(
+                Destination(
+                    fingerprint=fp_a,
+                    credential_version="cred-v1",
+                    routing={},
+                )
+            )
+
+        def send(self, message, destination):  # noqa: ANN001, ARG002
+            raise AssertionError("send must not be called")
+
+    registry = ChannelRegistry({"wecom": _StubChannel()})
+    provider.save("WECOM_WEBHOOK_URL", url_a)
+    channel = store.get_channel("wecom")
+    assert channel is not None
+    t0, record_id, _day = _seed_wecom_delivery(
+        db, fingerprint=fp_a, status="pending"
+    )
+    store.save_channel(
+        channel.model_copy(
+            update={
+                "enabled": True,
+                "destination_fingerprint": fp_a,
+                "confirmed_at": t0,
+            }
+        ),
+        at=t0,
+    )
+    store.insert_delivery(
+        DeliveryRecord(
+            kind="test",
+            channel="wecom",
+            destination_fingerprint=fp_a,
+            status="accepted",
+            attempt_count=1,
+            created_at=t0,
+            updated_at=t0,
+            last_attempt_at=t0,
+            provider_message_id="old-test",
+        )
+    )
+    confirmed = confirm_test(
+        "wecom", db, registry=registry, now_fn=lambda: t0
+    )
+    assert confirmed.confirmed is True
+
+    provider.save("WECOM_WEBHOOK_URL", url_b)
+    after_b = store.get_channel("wecom")
+    assert after_b is not None
+    assert after_b.destination_fingerprint == f"v1:{fp_b}"
+    assert after_b.confirmed_at is None
+    pending = store.get_delivery(record_id)
+    assert pending is not None
+    assert pending.status == "cancelled"
+    assert pending.next_attempt_at is None
+    assert pending.error_summary == "destination_changed"
+
+    provider.save("WECOM_WEBHOOK_URL", url_a)
+    back = store.get_channel("wecom")
+    assert back is not None
+    assert back.destination_fingerprint == f"v2:{fp_a}"
+    assert back.confirmed_at is None
+    stale = confirm_test(
+        "wecom",
+        db,
+        registry=registry,
+        now_fn=lambda: t0 + timedelta(minutes=5),
+    )
+    assert stale.confirmed is False
+    assert stale.reason == "test_not_accepted"
+
+
+def test_wecom_webhook_delete_clears_destination_and_cancels_retries(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.wecom import wecom_destination_fingerprint
+    from ai_news_agent.scheduling import ScheduleStore
+
+    db = tmp_path / "wecom-sync-delete.db"
+    _init(db)
+    provider = _provider(db, {}, key=_key())
+    store = ScheduleStore(db)
+    url_a = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-sync-key-a"
+    fp_a = wecom_destination_fingerprint(url_a)
+    provider.save("WECOM_WEBHOOK_URL", url_a)
+    channel = store.get_channel("wecom")
+    assert channel is not None
+    t0, record_id, _day = _seed_wecom_delivery(
+        db, fingerprint=fp_a, status="retryable"
+    )
+    store.save_channel(
+        channel.model_copy(update={"enabled": True, "confirmed_at": t0}), at=t0
+    )
+
+    provider.delete("WECOM_WEBHOOK_URL")
+    cleared = store.get_channel("wecom")
+    assert cleared is not None
+    assert cleared.destination_fingerprint is None
+    assert cleared.confirmed_at is None
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "cancelled"
+    assert record.next_attempt_at is None
+    assert record.error_summary == "destination_changed"
+
+    provider.save("WECOM_WEBHOOK_URL", url_a)
+    restored = store.get_channel("wecom")
+    assert restored is not None
+    assert restored.destination_fingerprint == f"v1:{fp_a}"
+    assert restored.confirmed_at is None
+
+
+def test_wecom_webhook_invalid_url_save_still_succeeds_and_clears_destination(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.wecom import wecom_destination_fingerprint
+    from ai_news_agent.scheduling import ScheduleStore
+
+    db = tmp_path / "wecom-sync-invalid.db"
+    _init(db)
+    provider = _provider(db, {}, key=_key())
+    store = ScheduleStore(db)
+    url_a = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-sync-key-a"
+    fp_a = wecom_destination_fingerprint(url_a)
+    provider.save("WECOM_WEBHOOK_URL", url_a)
+    channel = store.get_channel("wecom")
+    assert channel is not None
+    t0, record_id, _day = _seed_wecom_delivery(
+        db, fingerprint=fp_a, status="pending"
+    )
+    store.save_channel(
+        channel.model_copy(update={"enabled": True, "confirmed_at": t0}), at=t0
+    )
+
+    provider.save("WECOM_WEBHOOK_URL", "https://example.invalid/placeholder")
+    resolved = provider.resolve("WECOM_WEBHOOK_URL")
+    assert resolved.status == "ui"
+    cleared = store.get_channel("wecom")
+    assert cleared is not None
+    assert cleared.destination_fingerprint is None
+    assert cleared.confirmed_at is None
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "cancelled"

@@ -949,15 +949,15 @@ class TestPair3RejectionsAndRateLimit:
                 error_response(
                     429, 20429, headers={"Retry-After": "999999999999"}
                 ),
-                None,
+                timedelta.max,
             ),
             (
                 error_response(
                     429,
                     20429,
-                    headers={"Retry-After": "900000000000000000000"},
+                    headers={"Retry-After": "9" * 5000},
                 ),
-                None,
+                timedelta.max,
             ),
             (error_response(429, 20429, headers={"Retry-After": "0"}), 0),
         ],
@@ -966,7 +966,7 @@ class TestPair3RejectionsAndRateLimit:
         self,
         tmp_path: Path,
         reply: httpx.Response,
-        expected_seconds: int | None,
+        expected_seconds: int | timedelta | None,
     ) -> None:
         fake = FakeTwilio([approval_response(), reply])
         channel, destination = self._channel_and_destination(tmp_path, fake)
@@ -977,6 +977,8 @@ class TestPair3RejectionsAndRateLimit:
         assert result.message_id is None
         if expected_seconds is None:
             assert result.retry_after is None
+        elif isinstance(expected_seconds, timedelta):
+            assert result.retry_after == expected_seconds
         else:
             assert result.retry_after == timedelta(seconds=expected_seconds)
         text = result.redacted_error or ""
@@ -1049,6 +1051,25 @@ class TestPair3RejectionsAndRateLimit:
         )
         assert past_result.kind == "retryable"
         assert past_result.retry_after == timedelta(0)
+
+    def test_far_future_http_date_retry_after_clamps_to_timedelta_max(
+        self, tmp_path: Path
+    ) -> None:
+        fake = FakeTwilio(
+            [
+                approval_response(),
+                error_response(
+                    429,
+                    20429,
+                    headers={"Retry-After": "Fri, 31 Dec 9999 23:59:59 GMT"},
+                ),
+            ]
+        )
+        channel, destination = self._channel_and_destination(tmp_path, fake)
+        result = channel.send(sample_message(), destination)
+        assert result.kind == "retryable"
+        assert result.error_code == "rate_limited"
+        assert result.retry_after == timedelta.max
 
 
 PROVIDER_LOGGERS = (
@@ -1901,6 +1922,71 @@ class TestPair5DispatchIntegration:
         assert again is not None
         assert again.provider_message_id == MM_SID
 
+    def test_huge_retry_after_closes_same_day_window_instead_of_retrying(
+        self, tmp_path: Path
+    ) -> None:
+        from ai_news_agent.delivery.dispatch import dispatch_scheduled
+        from ai_news_agent.delivery.render import render_whatsapp
+        from ai_news_agent.delivery.whatsapp import WhatsAppChannel
+        from ai_news_agent.scheduling.store import ScheduleStore
+
+        db_path = tmp_path / "huge-retry-scheduled.db"
+        init_db(db_path)
+        provider = saved_provider(db_path)
+        fake = FakeTwilio(
+            [
+                approval_response(),
+                error_response(
+                    429, 20429, headers={"Retry-After": "999999999999"}
+                ),
+            ]
+        )
+        channel = WhatsAppChannel(provider, transport=fake.transport())
+        registry = ChannelRegistry({"whatsapp": channel})
+        clock = IntegrationClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+        store = ScheduleStore(db_path)
+        store.save_channel(
+            whatsapp_channel_config(enabled=True, confirmed_at=clock.now())
+        )
+        seed_integration_run(db_path)
+
+        outcomes = dispatch_scheduled(
+            db_path,
+            INTEGRATION_DAY,
+            registry=registry,
+            admitted_at=clock.now(),
+            renderers={"whatsapp": render_whatsapp},
+            now_fn=clock.now,
+            deadline=clock.monotonic() + 1800,
+            monotonic_fn=clock.monotonic,
+        )
+        outcome = scheduled_whatsapp_outcome(outcomes)
+        assert outcome.status == "failed"
+        assert outcome.reason == "retry_window_closed"
+        assert outcome.next_attempt_at is None
+        record = store.get_scheduled_delivery(INTEGRATION_DAY, "whatsapp")
+        assert record is not None
+        assert record.status == "failed"
+        assert record.next_attempt_at is None
+        assert record.attempt_count == 1
+        assert len(fake.requests) == 2
+
+        later_clock = IntegrationClock(clock.now() + timedelta(minutes=15))
+        later = dispatch_scheduled(
+            db_path,
+            INTEGRATION_DAY,
+            registry=registry,
+            admitted_at=later_clock.now(),
+            renderers={"whatsapp": render_whatsapp},
+            now_fn=later_clock.now,
+            deadline=later_clock.monotonic() + 1800,
+            monotonic_fn=later_clock.monotonic,
+        )
+        later_outcome = scheduled_whatsapp_outcome(later)
+        assert later_outcome.status == "skipped"
+        assert later_outcome.reason == "terminal"
+        assert len(fake.requests) == 2
+
     def test_scheduled_dispatch_unapproved_template_fails_without_freeform(
         self, tmp_path: Path
     ) -> None:
@@ -2023,3 +2109,96 @@ class TestPair5DispatchIntegration:
         assert "secret-exception-prose" not in (timeout_record.error_summary or "")
         assert timeout_seen == []
         assert len(timeout_fake.requests) == 2
+
+
+def _wrapped_transport_error(
+    error_cls: type[BaseException], cause: BaseException
+) -> BaseException:
+    error = error_cls("secret-exception-prose")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code"),
+    [
+        (
+            _wrapped_transport_error(httpx.ReadError, ssl.SSLError("unexpected EOF")),
+            "connection_lost",
+        ),
+        (
+            _wrapped_transport_error(httpx.WriteError, ssl.SSLError("unexpected EOF")),
+            "connection_lost",
+        ),
+        (
+            _wrapped_transport_error(httpx.ReadTimeout, ssl.SSLError("unexpected EOF")),
+            "timeout",
+        ),
+    ],
+)
+def test_messages_post_ssl_error_in_chain_is_unknown_not_tls_error(
+    tmp_path: Path, error: BaseException, expected_code: str
+) -> None:
+    from ai_news_agent.delivery.whatsapp import WhatsAppChannel
+
+    fake = FakeTwilio([approval_response(), error])
+    provider = saved_provider(tmp_path / "post-ssl.db")
+    channel = WhatsAppChannel(provider, transport=fake.transport())
+    readiness = channel.readiness(make_config())
+    assert isinstance(readiness, Ready)
+
+    result = channel.send(sample_message(), readiness.destination)
+
+    assert result.kind == "unknown"
+    assert result.error_code == expected_code
+    assert result.error_code != "tls_error"
+    assert result.auth_rejected is False
+    assert result.message_id is None
+    assert result.retry_after is None
+    assert len(fake.requests) == 2
+    text = result.redacted_error or ""
+    assert "secret-exception-prose" not in text
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code"),
+    [
+        (
+            _wrapped_transport_error(
+                httpx.ConnectError, ssl.SSLCertVerificationError("bad cert")
+            ),
+            "certificate_error",
+        ),
+        (
+            _wrapped_transport_error(httpx.ConnectError, ssl.SSLError("handshake")),
+            "tls_error",
+        ),
+        (
+            _wrapped_transport_error(httpx.ConnectError, ssl.CertificateError("bad cert")),
+            "certificate_error",
+        ),
+        (
+            _wrapped_transport_error(httpx.ReadError, ssl.SSLError("pre-submit")),
+            "tls_error",
+        ),
+    ],
+)
+def test_pre_submit_ssl_errors_remain_permanent(
+    tmp_path: Path, error: BaseException, expected_code: str
+) -> None:
+    from ai_news_agent.delivery.whatsapp import WhatsAppChannel
+
+    fake = FakeTwilio([error, accepted_message_response()])
+    provider = saved_provider(tmp_path / "pre-ssl.db")
+    channel = WhatsAppChannel(provider, transport=fake.transport())
+    readiness = channel.readiness(make_config())
+    assert isinstance(readiness, Ready)
+
+    result = channel.send(sample_message(), readiness.destination)
+
+    assert result.kind == "permanent"
+    assert result.error_code == expected_code
+    assert result.auth_rejected is False
+    assert len(fake.requests) == 1
+    text = result.redacted_error or ""
+    assert "secret-exception-prose" not in text

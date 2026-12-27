@@ -10,7 +10,8 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -286,6 +287,16 @@ class CredentialsProvider:
     def has_secret_key(self) -> bool:
         return self._fernet() is not None
 
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield an owned connection that always commits/rolls back and closes."""
+        conn = sqlite3.connect(self._db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def bootstrap_key_file(self) -> KeyFileStatus:
         """Resolve the env key or an existing sidecar, creating one only when safe."""
         raw = self._environ.get(_SECRET_KEY_ENV)
@@ -320,7 +331,7 @@ class CredentialsProvider:
 
     def _has_encrypted_rows(self) -> bool:
         try:
-            with sqlite3.connect(self._db_path) as conn:
+            with self._connect() as conn:
                 row = conn.execute("SELECT 1 FROM secrets LIMIT 1").fetchone()
         except sqlite3.Error:
             # Cannot prove the database holds no ciphertext; never rotate blindly.
@@ -374,42 +385,103 @@ class CredentialsProvider:
         self._validate_name(name)
         fernet = self._require_fernet()
         ciphertext = fernet.encrypt(value.encode("utf-8")).decode("utf-8")
-        if name != "SMTP_PASSWORD":
-            self._upsert_row(name, ciphertext)
+        if name == "SMTP_PASSWORD":
+            conn = sqlite3.connect(self._db_path, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                self._upsert_row(name, ciphertext, conn=conn)
+                self._revoke_smtp_authorization(conn)
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                conn.close()
             return
-        conn = sqlite3.connect(self._db_path, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            self._upsert_row(name, ciphertext, conn=conn)
-            self._revoke_smtp_authorization(conn)
-            conn.commit()
-        except Exception:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
-        finally:
-            conn.close()
+        if name == "WECOM_WEBHOOK_URL":
+            conn = sqlite3.connect(self._db_path, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                self._upsert_row(name, ciphertext, conn=conn)
+                self._sync_wecom_destination(conn, value)
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                conn.close()
+            return
+        self._upsert_row(name, ciphertext)
 
     def delete(self, name: str) -> None:
         self._validate_name(name)
-        if name != "SMTP_PASSWORD":
-            with sqlite3.connect(self._db_path) as conn:
+        if name == "SMTP_PASSWORD":
+            conn = sqlite3.connect(self._db_path, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
+                self._revoke_smtp_authorization(conn)
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                conn.close()
             return
-        conn = sqlite3.connect(self._db_path, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        if name == "WECOM_WEBHOOK_URL":
+            conn = sqlite3.connect(self._db_path, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
+                self._sync_wecom_destination(conn, None)
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                conn.close()
+            return
+        with self._connect() as conn:
             conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
-            self._revoke_smtp_authorization(conn)
-            conn.commit()
-        except Exception:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
-        finally:
-            conn.close()
+
+    def _sync_wecom_destination(
+        self, conn: sqlite3.Connection, webhook_url: str | None
+    ) -> None:
+        """Keep the WeCom channel destination in sync with a raw secret edit."""
+        from ai_news_agent.delivery.wecom import wecom_destination_fingerprint
+        from ai_news_agent.scheduling.store import ScheduleStore
+
+        if not _table_exists(conn, "delivery_channels"):
+            return
+        store = ScheduleStore(self._db_path, conn=conn)
+        try:
+            existing = store.get_channel("wecom")
+        except (ValueError, TypeError):
+            return
+        if existing is None:
+            return
+        new_fp: str | None = None
+        if webhook_url is not None:
+            try:
+                new_fp = wecom_destination_fingerprint(webhook_url)
+            except (ValueError, TypeError):
+                new_fp = None
+        store.save_channel(
+            existing.model_copy(
+                update={
+                    "destination_fingerprint": new_fp,
+                    "confirmed_at": None,
+                }
+            )
+        )
 
     def _revoke_smtp_authorization(self, conn: sqlite3.Connection) -> None:
         """Invalidate a persisted SMTP endpoint binding after a raw secret change."""
@@ -673,7 +745,7 @@ class CredentialsProvider:
         else:
             deletes.append(LLM_ENV_NAMES[2])
 
-        with sqlite3.connect(self._db_path) as conn:
+        with self._connect() as conn:
             for name in deletes:
                 conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
             for name, ciphertext in rows:
@@ -690,7 +762,7 @@ class CredentialsProvider:
             conn.commit()
 
     def delete_llm(self) -> None:
-        with sqlite3.connect(self._db_path) as conn:
+        with self._connect() as conn:
             for name in LLM_ENV_NAMES:
                 conn.execute("DELETE FROM secrets WHERE name = ?", (name,))
 
@@ -877,7 +949,7 @@ class CredentialsProvider:
         if conn is not None:
             row = _select(conn)
         else:
-            with sqlite3.connect(self._db_path) as owned:
+            with self._connect() as owned:
                 row = _select(owned)
         if row is None:
             return None
@@ -903,7 +975,7 @@ class CredentialsProvider:
         if conn is not None:
             conn.execute(statement, (name, ciphertext, now))
             return
-        with sqlite3.connect(self._db_path) as owned:
+        with self._connect() as owned:
             owned.execute(statement, (name, ciphertext, now))
             owned.commit()
 

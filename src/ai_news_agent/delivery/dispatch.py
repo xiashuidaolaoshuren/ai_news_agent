@@ -91,6 +91,25 @@ def _deadline_passed(
     return _monotonic(monotonic_fn)() >= deadline
 
 
+_BOUNDED_DB_TIMEOUT_SECONDS = 5.0
+
+
+def _bounded_schedule_store(
+    db_path: str | Path,
+    deadline: float | None,
+    monotonic_fn: Callable[[], float] | None,
+) -> ScheduleStore | None:
+    """Open a store whose SQLite busy wait cannot outlive ``deadline``."""
+    if deadline is None:
+        return ScheduleStore(db_path)
+    remaining = deadline - _monotonic(monotonic_fn)()
+    if remaining <= 0:
+        return None
+    return ScheduleStore(
+        db_path, timeout=min(_BOUNDED_DB_TIMEOUT_SECONDS, remaining)
+    )
+
+
 def _skip(
     channel: ChannelName,
     reason: str,
@@ -110,6 +129,22 @@ def _skip(
         attempt_count=attempt_count,
         reason=reason,
         detail=detail,
+    )
+
+
+def _invalid_config_outcome(
+    channel: ChannelName,
+    *,
+    kind: DeliveryKind = "scheduled",
+    day: date | None = None,
+) -> DispatchOutcome:
+    return DispatchOutcome(
+        channel=channel,
+        kind=kind,
+        status="failed",
+        scheduled_date=day,
+        reason="invalid_config",
+        detail="invalid_config",
     )
 
 
@@ -296,10 +331,18 @@ def reconcile_interrupted_deliveries(
 ) -> list[DispatchOutcome]:
     """Recover leftover ``submitting`` records as ``unknown`` (never resent)."""
     now = _require_aware(now_fn(), "now_fn()")
-    store = ScheduleStore(db_path)
+    if _deadline_passed(deadline, monotonic_fn):
+        return []
+    store = _bounded_schedule_store(db_path, deadline, monotonic_fn)
+    if store is None:
+        return []
     outcomes: list[DispatchOutcome] = []
+    if _deadline_passed(deadline, monotonic_fn):
+        return outcomes
     pending = store.list_submitting_deliveries(kind="scheduled")
     if pending:
+        if _deadline_passed(deadline, monotonic_fn):
+            return outcomes
         with store.immediate_transaction() as tx:
             for old in pending:
                 if old.id is None:
@@ -336,6 +379,8 @@ def reconcile_interrupted_deliveries(
                 )
             tx.commit()
 
+    if _deadline_passed(deadline, monotonic_fn):
+        return outcomes
     test_pending = store.list_submitting_deliveries(kind="test")
     if test_pending:
         grouped: dict[ChannelName, list[DeliveryRecord]] = {}
@@ -344,6 +389,8 @@ def reconcile_interrupted_deliveries(
                 continue
             grouped.setdefault(record.channel, []).append(record)
         for channel_name in CHANNEL_ORDER:
+            if _deadline_passed(deadline, monotonic_fn):
+                return outcomes
             rows = grouped.get(channel_name)
             if not rows:
                 continue
@@ -386,6 +433,8 @@ def reconcile_interrupted_deliveries(
                         )
                     tx.commit()
 
+    if _deadline_passed(deadline, monotonic_fn):
+        return outcomes
     retryables = store.list_retryable_deliveries(kind="scheduled")
     schedule = store.get_schedule()
     if retryables and schedule is not None:
@@ -404,6 +453,8 @@ def reconcile_interrupted_deliveries(
             if record.next_attempt_at.astimezone(tz).date() > record.scheduled_date:
                 expired.append(record)
         if expired:
+            if _deadline_passed(deadline, monotonic_fn):
+                return outcomes
             with store.immediate_transaction() as tx:
                 for old in expired:
                     if old.id is None:
@@ -456,11 +507,27 @@ def dispatch_scheduled(
     health_observer: HealthObserver | None = None,
 ) -> list[DispatchOutcome]:
     admitted = _require_aware(admitted_at, "admitted_at")
+    if _deadline_passed(deadline, monotonic_fn):
+        return [
+            _skip(name, "deadline", day=scheduled_date)
+            for name in CHANNEL_ORDER
+        ]
     now = _require_aware(now_fn(), "now_fn()")
-    store = ScheduleStore(db_path)
+    store = _bounded_schedule_store(db_path, deadline, monotonic_fn)
+    if store is None:
+        return [
+            _skip(name, "deadline", day=scheduled_date)
+            for name in CHANNEL_ORDER
+        ]
     outcomes: list[DispatchOutcome] = reconcile_interrupted_deliveries(
         db_path, now_fn=now_fn, deadline=deadline, monotonic_fn=monotonic_fn
     )
+    if _deadline_passed(deadline, monotonic_fn):
+        outcomes.extend(
+            _skip(name, "deadline", day=scheduled_date)
+            for name in CHANNEL_ORDER
+        )
+        return outcomes
     schedule = store.get_schedule()
     if schedule is None:
         outcomes.extend(
@@ -475,6 +542,12 @@ def dispatch_scheduled(
         )
         return outcomes
     first_allowed = can_start(schedule, scheduled_date, admitted)
+    if _deadline_passed(deadline, monotonic_fn):
+        outcomes.extend(
+            _skip(name, "deadline", day=scheduled_date)
+            for name in CHANNEL_ORDER
+        )
+        return outcomes
     loaded = _load_usable_digest(db_path, scheduled_date, store)
     if loaded is None:
         outcomes.extend(
@@ -485,12 +558,19 @@ def dispatch_scheduled(
     digest_id, digest, run = loaded
 
     for name in CHANNEL_ORDER:
+        if _deadline_passed(deadline, monotonic_fn):
+            outcomes.append(_skip(name, "deadline", day=scheduled_date))
+            continue
         now = _require_aware(now_fn(), "now_fn()")
         impl = registry.get(name)
         if impl is None:
             outcomes.append(_skip(name, "channel_unavailable", day=scheduled_date))
             continue
-        config = store.get_channel(name)
+        try:
+            config = store.get_channel(name)
+        except (ValueError, TypeError):
+            outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
+            continue
         if config is None:
             outcomes.append(_skip(name, "unconfigured", day=scheduled_date))
             continue
@@ -705,7 +785,14 @@ def dispatch_scheduled(
                 abort_outcome = _skip(name, "not_startable", day=scheduled_date)
             if abort_outcome is None and _deadline_passed(deadline, monotonic_fn):
                 abort_outcome = _skip(name, "deadline", day=scheduled_date)
-            tx_config = tx.get_channel(name) if abort_outcome is None else None
+            tx_config = None
+            if abort_outcome is None:
+                try:
+                    tx_config = tx.get_channel(name)
+                except (ValueError, TypeError):
+                    abort_outcome = _invalid_config_outcome(
+                        name, day=scheduled_date
+                    )
             if abort_outcome is None:
                 if tx_config is None:
                     abort_outcome = _skip(name, "unconfigured", day=scheduled_date)
@@ -933,7 +1020,12 @@ def dispatch_scheduled(
             continue
 
         now_boundary = _require_aware(now_fn(), "now_fn()")
-        fresh_config = store.get_channel(name)
+        try:
+            fresh_config = store.get_channel(name)
+        except (ValueError, TypeError):
+            _undo_claim(store, claimed_id, claimed_attempt, previous)
+            outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
+            continue
         if (
             fresh_config is None
             or fresh_config.destination_fingerprint is None
@@ -1011,6 +1103,40 @@ def dispatch_scheduled(
             )
             continue
         destination = boundary_destination
+        now_boundary = _require_aware(now_fn(), "now_fn()")
+        try:
+            post_config = store.get_channel(name)
+        except (ValueError, TypeError):
+            _undo_claim(store, claimed_id, claimed_attempt, previous)
+            outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
+            continue
+        if (
+            post_config is None
+            or post_config.destination_fingerprint is None
+            or post_config.destination_fingerprint != claimed_fingerprint
+            or destination_identity(post_config.destination_fingerprint)
+            != destination.fingerprint
+        ):
+            cancelled_record = _cancel_claim(
+                store, claimed_id, claimed_attempt, previous, now_boundary
+            )
+            outcomes.append(
+                _cancelled_outcome(
+                    name,
+                    scheduled_date,
+                    cancelled_record,
+                    attempt_count=claimed_attempt,
+                )
+            )
+            continue
+        if not post_config.enabled:
+            _undo_claim(store, claimed_id, claimed_attempt, previous)
+            outcomes.append(_skip(name, "disabled", day=scheduled_date))
+            continue
+        if post_config.confirmed_at is None:
+            _undo_claim(store, claimed_id, claimed_attempt, previous)
+            outcomes.append(_skip(name, "unconfirmed", day=scheduled_date))
+            continue
         fresh_schedule = store.get_schedule()
         if is_retry:
             if fresh_schedule is None:
@@ -1249,7 +1375,10 @@ def _finalize_scheduled(
             error_text = result.redacted_error or "temporary_failure"
             attempt = current.attempt_count
             schedule_now = tx.get_schedule()
-            config_now = tx.get_channel(current.channel)
+            try:
+                config_now = tx.get_channel(current.channel)
+            except (ValueError, TypeError):
+                config_now = None
             destination_changed = (
                 config_now is None
                 or config_now.destination_fingerprint is None
@@ -1269,9 +1398,14 @@ def _finalize_scheduled(
                     else timedelta(minutes=60)
                 )
                 delay = max(floor, result.retry_after or timedelta(0))
-                candidate = response_now + delay
+                candidate: datetime | None
+                try:
+                    candidate = response_now + delay
+                except (OverflowError, ValueError):
+                    candidate = None
                 if (
-                    schedule_now is not None
+                    candidate is not None
+                    and schedule_now is not None
                     and current.scheduled_date is not None
                     and can_start(schedule_now, current.scheduled_date, candidate)
                 ):
@@ -1317,7 +1451,10 @@ def send_test(
     impl = registry.get(channel)
     if impl is None:
         return _skip(channel, "channel_unavailable", kind="test")
-    config = store.get_channel(channel)
+    try:
+        config = store.get_channel(channel)
+    except (ValueError, TypeError):
+        return _invalid_config_outcome(channel, kind="test")
     if config is None:
         return _skip(channel, "unconfigured", kind="test")
     with _test_lock(db_path, channel) as acquired:
@@ -1357,8 +1494,14 @@ def send_test(
         record_fp: str | None = None
         claim_abort: DispatchOutcome | None = None
         with store.immediate_transaction() as tx:
-            tx_config = tx.get_channel(channel)
-            if tx_config is None:
+            try:
+                tx_config = tx.get_channel(channel)
+            except (ValueError, TypeError):
+                tx_config = None
+                claim_abort = _invalid_config_outcome(channel, kind="test")
+            if claim_abort is not None:
+                pass
+            elif tx_config is None:
                 claim_abort = _skip(channel, "unconfigured", kind="test")
             elif (
                 initial_fp is not None
@@ -1420,7 +1563,11 @@ def send_test(
             return _skip(channel, "deadline", kind="test")
 
         now_boundary = _require_aware(now_fn(), "now_fn()")
-        fresh_config = store.get_channel(channel)
+        try:
+            fresh_config = store.get_channel(channel)
+        except (ValueError, TypeError):
+            _undo_test_claim(store, claimed_id)
+            return _invalid_config_outcome(channel, kind="test")
         if fresh_config is None:
             _undo_test_claim(store, claimed_id)
             return _skip(channel, "unconfigured", kind="test")
@@ -1457,6 +1604,27 @@ def send_test(
             _undo_test_claim(store, claimed_id)
             return _skip(channel, "destination_changed", kind="test")
         destination = boundary_destination
+        try:
+            post_config = store.get_channel(channel)
+        except (ValueError, TypeError):
+            _undo_test_claim(store, claimed_id)
+            return _invalid_config_outcome(channel, kind="test")
+        if post_config is None:
+            _undo_test_claim(store, claimed_id)
+            return _skip(channel, "unconfigured", kind="test")
+        if (
+            initial_fp is not None
+            and post_config.destination_fingerprint != initial_fp
+        ):
+            _undo_test_claim(store, claimed_id)
+            return _skip(channel, "destination_changed", kind="test")
+        if (
+            post_config.destination_fingerprint is not None
+            and destination_identity(post_config.destination_fingerprint)
+            != destination.fingerprint
+        ):
+            _undo_test_claim(store, claimed_id)
+            return _skip(channel, "destination_changed", kind="test")
         if _deadline_passed(deadline, monotonic_fn):
             _undo_test_claim(store, claimed_id)
             return _skip(channel, "deadline", kind="test")
@@ -1596,7 +1764,10 @@ def confirm_test(
     impl = registry.get(channel)
     if impl is None:
         return ConfirmOutcome(False, "channel_unavailable")
-    config = store.get_channel(channel)
+    try:
+        config = store.get_channel(channel)
+    except (ValueError, TypeError):
+        return ConfirmOutcome(False, "invalid_config")
     if config is None:
         return ConfirmOutcome(False, "unconfigured")
     if config.destination_fingerprint is None:
@@ -1613,7 +1784,12 @@ def confirm_test(
     if destination_identity(checked_fp) != readiness.destination.fingerprint:
         return ConfirmOutcome(False, "destination_changed")
     with store.immediate_transaction() as tx:
-        current = tx.get_channel(channel)
+        try:
+            current = tx.get_channel(channel)
+        except (ValueError, TypeError):
+            current = None
+            tx.rollback()
+            return ConfirmOutcome(False, "invalid_config")
         if current is None:
             tx.commit()
             return ConfirmOutcome(False, "unconfigured")

@@ -154,7 +154,10 @@ def _walk_exception_chain(exc: BaseException) -> Iterator[BaseException]:
 
 def _tls_failure_code(exc: BaseException) -> str | None:
     chain = list(_walk_exception_chain(exc))
-    if any(isinstance(item, ssl.SSLCertVerificationError) for item in chain):
+    if any(
+        isinstance(item, (ssl.SSLCertVerificationError, ssl.CertificateError))
+        for item in chain
+    ):
         return "certificate_error"
     if any(isinstance(item, ssl.SSLError) for item in chain):
         return "tls_error"
@@ -163,7 +166,12 @@ def _tls_failure_code(exc: BaseException) -> str | None:
 
 def _transport_failure(exc: BaseException, *, submitted: bool) -> SendResult:
     """Classify an HTTP transport exception without exposing its text."""
-    tls_code = _tls_failure_code(exc)
+    tls_code = (
+        _tls_failure_code(exc)
+        if not submitted
+        or isinstance(exc, (httpx.ConnectError, ssl.SSLError, ssl.CertificateError))
+        else None
+    )
     if tls_code == "certificate_error":
         return SendResult.permanent(
             error_code="certificate_error",
@@ -257,12 +265,12 @@ def _parse_retry_after(raw: str | None) -> timedelta | None:
         try:
             seconds = int(value)
         except ValueError:
-            return None
+            return timedelta.max
         try:
             delta = timedelta(seconds=seconds)
         except OverflowError:
-            return None
-        return delta if delta <= _RETRY_AFTER_MAX else None
+            return timedelta.max
+        return delta if delta <= _RETRY_AFTER_MAX else timedelta.max
     try:
         parsed = parsedate_to_datetime(value)
     except (TypeError, ValueError, IndexError, OverflowError):
@@ -271,11 +279,14 @@ def _parse_retry_after(raw: str | None) -> timedelta | None:
         return None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         parsed = parsed.replace(tzinfo=UTC)
-    delta = parsed - datetime.now(UTC)
+    try:
+        delta = parsed - datetime.now(UTC)
+    except (OverflowError, ValueError):
+        return timedelta.max
     if delta <= timedelta(0):
         return timedelta(0)
     if delta > _RETRY_AFTER_MAX:
-        return None
+        return timedelta.max
     return delta
 
 

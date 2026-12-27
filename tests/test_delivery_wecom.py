@@ -551,13 +551,6 @@ def test_stored_destination_fingerprint_tracks_webhook_changes_and_same_url_resa
     provider.save("WECOM_WEBHOOK_URL", _WEBHOOK_URL_B)
     fp_b = channel.readiness(_wecom_config()).destination.fingerprint
     assert fp_b != fp_a
-    store.save_channel(
-        _wecom_config(
-            enabled=True,
-            destination_fingerprint=fp_b,
-            confirmed_at=confirmed,
-        )
-    )
     stored_b = store.get_channel("wecom")
     assert stored_b is not None
     assert stored_b.destination_fingerprint != fp_a
@@ -570,13 +563,6 @@ def test_stored_destination_fingerprint_tracks_webhook_changes_and_same_url_resa
     back_a = channel.readiness(_wecom_config())
     assert isinstance(back_a, Ready)
     assert back_a.destination.fingerprint == fp_a
-    store.save_channel(
-        _wecom_config(
-            enabled=True,
-            destination_fingerprint=back_a.destination.fingerprint,
-            confirmed_at=confirmed,
-        )
-    )
     stored_back = store.get_channel("wecom")
     assert stored_back is not None
     assert stored_back.destination_fingerprint != stored_b.destination_fingerprint
@@ -1831,3 +1817,190 @@ def test_dispatch_send_test_accepts_and_posts_sample_without_secret_in_db(
     dumped = "\n".join(_db_rows(db))
     assert _WEBHOOK_KEY not in dumped
     assert _WEBHOOK_URL not in dumped
+
+
+def test_wecom_429_huge_retry_after_closes_window_in_dispatch(
+    tmp_path: Path,
+) -> None:
+    from datetime import date, time as dt_time
+
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+    from ai_news_agent.delivery.render import render_wecom
+    from ai_news_agent.models import (
+        Digest,
+        DigestEntry,
+        FollowUpAction,
+        SourceKind,
+    )
+    from ai_news_agent.scheduling.models import DigestSchedule, ScheduledRun
+
+    db = tmp_path / "wecom-huge-retry.db"
+    _init(db)
+    day = date(2026, 12, 26)
+    ts = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    digest_store = DigestStore(db)
+    run_id = digest_store.save_run(
+        requested_at=ts,
+        timeframe="today",
+        topics=["RAG"],
+        connector_names=["github"],
+        scheduled_date=day,
+    )
+    digest = Digest(
+        generated_at=ts,
+        entries=[
+            DigestEntry(
+                source_kind=SourceKind.GITHUB,
+                source_id="repo-1",
+                title="Headline",
+                source_name="GitHub",
+                source_url="https://github.com/a/b",
+                summary="S",
+                why_it_matters="W",
+                background_knowledge="B",
+                follow_up_action=FollowUpAction.READ,
+            )
+        ],
+        topics=["RAG"],
+        timeframe="today",
+    )
+    digest_store.save_digest(run_id, digest)
+    store = ScheduleStore(db)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            run_id=run_id,
+            scheduled_for=ts,
+            collected_at=ts,
+        )
+    )
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=dt_time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB,),
+        )
+    )
+    provider = _provider(db, {"WECOM_WEBHOOK_URL": _WEBHOOK_URL})
+    fake = _FakeWeComServer()
+    fake.status = 429
+    fake.headers = {"Retry-After": "999999999999999", "Content-Type": "text/plain"}
+    fake.body = b"slow down"
+    with fake:
+        channel = WeComChannel(
+            provider,
+            transport=_LoopbackForwardTransport(fake.base_url),
+        )
+        readiness = channel.readiness(_wecom_config())
+        assert isinstance(readiness, Ready)
+        store.save_channel(
+            _wecom_config(
+                enabled=True,
+                destination_fingerprint=readiness.destination.fingerprint,
+                confirmed_at=ts,
+            )
+        )
+        outcomes = dispatch_scheduled(
+            db,
+            day,
+            registry=ChannelRegistry({"wecom": channel}),
+            admitted_at=ts,
+            renderers={"wecom": render_wecom},
+            now_fn=lambda: ts,
+            deadline=__import__("time").monotonic() + 1800,
+            monotonic_fn=__import__("time").monotonic,
+        )
+
+    rows = [
+        outcome
+        for outcome in outcomes
+        if outcome.kind == "scheduled" and outcome.channel == "wecom"
+    ]
+    assert len(rows) == 1
+    assert rows[0].status == "failed"
+    assert rows[0].reason == "retry_window_closed"
+    assert rows[0].next_attempt_at is None
+    record = store.get_scheduled_delivery(day, "wecom")
+    assert record is not None
+    assert record.status == "failed"
+    assert record.next_attempt_at is None
+    assert record.attempt_count == 1
+
+
+@pytest.mark.parametrize(
+    ("factory", "expected_code"),
+    [
+        pytest.param(
+            lambda: _chain(
+                httpx.ReadError("read failed after send"),
+                ssl.SSLError("unexpected EOF"),
+            ),
+            "connection_lost",
+            id="read-error-ssl",
+        ),
+        pytest.param(
+            lambda: _chain(
+                httpx.WriteError("write failed after send"),
+                ssl.SSLError("unexpected EOF"),
+            ),
+            "connection_lost",
+            id="write-error-ssl",
+        ),
+        pytest.param(
+            lambda: _chain(
+                httpx.ReadTimeout("read timed out after send"),
+                ssl.SSLError("unexpected EOF"),
+            ),
+            "timeout",
+            id="read-timeout-ssl",
+        ),
+    ],
+)
+def test_post_send_ssl_error_in_chain_is_unknown_not_tls_error(
+    tmp_path: Path, factory: Any, expected_code: str
+) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        raise factory()
+
+    channel, destination = _mock_channel(
+        tmp_path, handler, database="post-ssl.db"
+    )
+    result = channel.send(WeComMessage(markdown="## hi"), destination)
+
+    assert result.kind == "unknown"
+    assert result.error_code == expected_code
+    assert result.error_code != "tls_error"
+    assert result.auth_rejected is False
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("cause", "expected_code"),
+    [
+        (
+            ssl.SSLCertVerificationError("certificate failed"),
+            "certificate_error",
+        ),
+        (ssl.SSLError("handshake failed"), "tls_error"),
+    ],
+)
+def test_pre_connect_ssl_errors_remain_permanent(
+    tmp_path: Path, cause: BaseException, expected_code: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise _chain(httpx.ConnectError("connect failed"), cause)
+
+    channel, destination = _mock_channel(
+        tmp_path, handler, database="pre-connect-ssl.db"
+    )
+    result = channel.send(WeComMessage(markdown="## hi"), destination)
+
+    assert result.kind == "permanent"
+    assert result.error_code == expected_code
+    assert result.auth_rejected is False

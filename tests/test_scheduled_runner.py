@@ -4279,3 +4279,222 @@ def test_no_secret_leaks_into_delivery_outcomes_or_stdout(
     )
     assert record is not None
     assert secret not in (record.error_summary or "")
+
+
+def test_corrupt_channel_config_does_not_suppress_valid_sibling_delivery(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3 as _sqlite3
+
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    day = date(2026, 12, 26)
+    _seed_delivery_channel(db_path, "wecom")
+    con = _sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE delivery_channels SET enabled = 1, settings_json = ?, "
+            "destination_fingerprint = 'fp-corrupt', confirmed_at = ? "
+            "WHERE channel = 'email'",
+            (
+                '{"tls_mode": "plaintext"}',
+                "2026-12-26T00:00:00+00:00",
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    registry, channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.delivery_error is None
+    assert len(channels["wecom"].sent) == 1
+    assert channels["email"].sent == []
+    store = ScheduleStore(db_path)
+    wecom_record = store.get_scheduled_delivery(day, "wecom")
+    assert wecom_record is not None
+    assert wecom_record.status == "accepted"
+    email_outcomes = [
+        row
+        for row in outcome.deliveries
+        if row.kind == "scheduled" and row.channel == "email"
+    ]
+    assert len(email_outcomes) == 1
+    assert email_outcomes[0].status == "failed"
+    assert email_outcomes[0].reason == "invalid_config"
+    assert email_outcomes[0].detail == "invalid_config"
+    assert "plaintext" not in (email_outcomes[0].detail or "")
+
+
+def test_corrupt_channel_without_usable_digest_reports_invalid_config_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3 as _sqlite3
+
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _clear_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(
+        db_path, time_of_day=time(23, 0), timezone="UTC"
+    )
+    con = _sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE delivery_channels SET enabled = 1, settings_json = ?, "
+            "destination_fingerprint = 'fp-corrupt', confirmed_at = ? "
+            "WHERE channel = 'email'",
+            (
+                '{"tls_mode": "plaintext"}',
+                "2026-12-26T00:00:00+00:00",
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+    registry, _channels = _delivery_registry()
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+        now_fn=lambda: current,
+    )
+
+    assert outcome.delivery_error == "invalid_config"
+
+
+def slow_start_delivery_factory(db_path):  # noqa: ANN001, ARG001
+    import time as _time
+
+    _time.sleep(30.0)
+    return None
+
+
+def test_supervised_delivery_expired_deadline_returns_without_spawning(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+
+    def forbid_get_context(*args, **kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("must not spawn when deadline has expired")
+
+    monkeypatch.setattr(
+        runner_module.multiprocessing, "get_context", forbid_get_context
+    )
+    outcomes, error = runner_module._run_supervised_delivery(
+        db_path,
+        date(2026, 12, 26),
+        admitted_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        deadline=_time.monotonic() - 1.0,
+        factory=lambda path: None,
+    )
+
+    assert outcomes == []
+    assert error == "deadline"
+
+
+def test_supervised_delivery_passes_bounded_deadline_to_stop_worker(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+    observed: list[float | None] = []
+    original = runner_module._stop_worker
+
+    def spy_stop(proc, *args, **kwargs):  # noqa: ANN002, ANN003
+        observed.append(kwargs.get("deadline"))
+        return original(proc, *args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "_stop_worker", spy_stop)
+    started = _time.monotonic()
+    outer = started + 3.0
+    outcomes, error = runner_module._run_supervised_delivery(
+        db_path,
+        date(2026, 12, 26),
+        admitted_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        deadline=outer,
+        factory=slow_start_delivery_factory,
+    )
+
+    assert outcomes == []
+    assert error == "timeout"
+    assert observed
+    for deadline in observed:
+        assert deadline is not None
+        assert deadline <= outer + 0.001
+    assert _time.monotonic() - started < 8.0
+
+
+def test_scheduled_check_skips_parent_delivery_reads_after_deadline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time as _time
+
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    _seed_delivery_channel(db_path, "email")
+    current = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    starts = _time.monotonic()
+    timeout = 60.0
+    deadline = starts + timeout
+    get_schedule_calls: list[int] = []
+    real_store = runner_module.ScheduleStore
+
+    class SpyStore(real_store):  # type: ignore[misc, valid-type]
+        def get_schedule(self):  # noqa: ANN201
+            get_schedule_calls.append(1)
+            return super().get_schedule()
+
+    monkeypatch.setattr(runner_module, "ScheduleStore", SpyStore)
+    inspect_calls: list[int] = []
+    original_inspect = runner_module._inspect_delivery_work
+
+    def spy_inspect(*args, **kwargs):  # noqa: ANN002, ANN003
+        inspect_calls.append(1)
+        return original_inspect(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "_inspect_delivery_work", spy_inspect)
+    outcome = run_scheduled_check(
+        db_path,
+        now=current,
+        invocation_started=starts,
+        timeout_seconds=timeout,
+        composition=github_digest_composition,
+        now_fn=lambda: current,
+        monotonic_fn=lambda: deadline + 1.0,
+    )
+
+    assert outcome.status == "generated"
+    assert outcome.delivery_error == "deadline"
+    assert len(get_schedule_calls) == 1
+    assert inspect_calls == []

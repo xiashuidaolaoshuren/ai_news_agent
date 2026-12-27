@@ -459,6 +459,11 @@ def _run_supervised_delivery(
     deadline: float,
     factory: Callable[[Path], Any],
 ) -> tuple[list[Any], str | None]:
+    if deadline <= time.monotonic():
+        return [], "deadline"
+    remaining_total = deadline - time.monotonic()
+    stop_reserve = min(1.0, max(0.05, remaining_total * 0.05))
+    worker_deadline = deadline - stop_reserve
     ctx = multiprocessing.get_context("spawn")
     result_recv, result_send = ctx.Pipe(duplex=False)
     proc = ctx.Process(
@@ -467,7 +472,7 @@ def _run_supervised_delivery(
             str(db_path),
             scheduled_date,
             admitted_at,
-            deadline,
+            worker_deadline,
             factory,
             result_send,
         ),
@@ -496,16 +501,16 @@ def _run_supervised_delivery(
         except Exception:
             pass
         if job is not None and not _assign_process_to_job(job, proc):
-            _stop_worker(proc, deadline=time.monotonic() + 1.0)
+            _stop_worker(proc, deadline=deadline)
             return [], "worker_failed"
         while proc.is_alive():
-            remaining = deadline - time.monotonic()
+            remaining = worker_deadline - time.monotonic()
             if remaining <= 0:
                 break
             proc.join(timeout=min(0.05, remaining))
         timed_out = proc.is_alive()
         if timed_out:
-            _stop_worker(proc, deadline=time.monotonic() + 1.0)
+            _stop_worker(proc, deadline=deadline)
         message = _read_worker_message(result_recv)
         exitcode = proc.exitcode
         if timed_out:
@@ -549,7 +554,7 @@ def _run_supervised_delivery(
         except Exception:
             pass
         if proc.is_alive():
-            _stop_worker(proc, deadline=time.monotonic() + 1.0)
+            _stop_worker(proc, deadline=deadline)
         _close_job(job)
 
 
@@ -593,19 +598,51 @@ def _run_in_process_delivery(
     return list(outcomes), error
 
 
-def _has_delivery_work(db_path: Path, day: date) -> bool:
-    """True when a saved usable digest exists and one channel is enabled."""
+@dataclass(frozen=True)
+class _DeliveryInspection:
+    """Per-channel delivery readiness and digest availability snapshot."""
+
+    has_usable_digest: bool = False
+    has_enabled: bool = False
+    invalid_channels: tuple[str, ...] = ()
+    store_failed: bool = False
+
+
+def _inspect_delivery_work(
+    db_path: Path, day: date, *, deadline: float | None = None
+) -> _DeliveryInspection:
+    """Inspect each persisted channel separately without suppressing errors."""
+    from ai_news_agent.delivery.channel import CHANNEL_ORDER
+
     try:
-        store = ScheduleStore(db_path)
-        channels = store.list_channels()
-        if not any(channel.enabled for channel in channels):
-            return False
+        store = _bounded_store(db_path, deadline)
+    except TimeoutError:
+        raise
+    try:
+        has_enabled = False
+        invalid: list[str] = []
+        for name in CHANNEL_ORDER:
+            try:
+                channel = store.get_channel(name)
+            except (ValueError, TypeError):
+                invalid.append(name)
+                continue
+            if channel is not None and channel.enabled:
+                has_enabled = True
         run = store.get_run(day)
-        if run is None or run.status != "generated" or run.run_id is None:
-            return False
-        return store.find_usable_run_id(day) == run.run_id
+        has_usable = (
+            run is not None
+            and run.status == "generated"
+            and run.run_id is not None
+            and store.find_usable_run_id(day) == run.run_id
+        )
     except Exception:
-        return False
+        return _DeliveryInspection(store_failed=True)
+    return _DeliveryInspection(
+        has_usable_digest=has_usable,
+        has_enabled=has_enabled,
+        invalid_channels=tuple(invalid),
+    )
 
 
 def _require_aware(value: datetime) -> datetime:
@@ -1678,43 +1715,79 @@ def run_scheduled_check(
 
     deliveries: list[Any] = list(recovered)
     delivery_error: str | None = None
-    schedule: DigestSchedule | None = None
-    try:
-        schedule = ScheduleStore(db).get_schedule()
-    except Exception:
-        schedule = None
-    if schedule is not None and schedule.enabled:
-        admitted_day = initial_now.astimezone(ZoneInfo(schedule.timezone)).date()
-        if outcome.status == "generated" and outcome.scheduled_date is not None:
-            day = outcome.scheduled_date
-        else:
-            day = admitted_day
-        if _has_delivery_work(db, day):
-            if monotonic() >= deadline:
-                delivery_error = "deadline"
-            else:
-                if registry is not None:
-                    extra, delivery_error = _run_in_process_delivery(
-                        db,
-                        day,
-                        admitted_at=initial_now,
-                        now_fn=clock_now,
-                        deadline=deadline,
-                        monotonic_fn=monotonic_fn,
-                        registry=registry,
-                        renderers=renderers,
-                        health_observer=health_observer,
-                    )
+    if monotonic() >= deadline:
+        if outcome.status != "failed" and outcome.reason not in (
+            "no_schedule",
+            "disabled",
+        ):
+            delivery_error = "deadline"
+    else:
+        schedule: DigestSchedule | None = None
+        store_failed = False
+        try:
+            schedule = _bounded_store(db, deadline).get_schedule()
+        except TimeoutError:
+            delivery_error = "deadline"
+        except Exception:
+            schedule = None
+            store_failed = True
+        if delivery_error is None:
+            if store_failed:
+                delivery_error = "store_failed"
+            elif schedule is not None and schedule.enabled:
+                admitted_day = initial_now.astimezone(
+                    ZoneInfo(schedule.timezone)
+                ).date()
+                if outcome.status == "generated" and outcome.scheduled_date is not None:
+                    day = outcome.scheduled_date
                 else:
-                    factory = delivery_factory or default_delivery_runtime
-                    extra, delivery_error = _run_supervised_delivery(
-                        db,
-                        day,
-                        admitted_at=initial_now,
-                        deadline=deadline,
-                        factory=factory,
+                    day = admitted_day
+                inspection: _DeliveryInspection | None
+                try:
+                    inspection = _inspect_delivery_work(
+                        db, day, deadline=deadline
                     )
-                deliveries.extend(extra)
+                except TimeoutError:
+                    delivery_error = "deadline"
+                    inspection = None
+                if inspection is not None:
+                    if inspection.store_failed:
+                        delivery_error = "store_failed"
+                    elif (
+                        inspection.invalid_channels
+                        and not inspection.has_usable_digest
+                    ):
+                        delivery_error = "invalid_config"
+                    elif inspection.has_usable_digest and (
+                        inspection.has_enabled or inspection.invalid_channels
+                    ):
+                        if monotonic() >= deadline:
+                            delivery_error = "deadline"
+                        else:
+                            if registry is not None:
+                                extra, delivery_error = _run_in_process_delivery(
+                                    db,
+                                    day,
+                                    admitted_at=initial_now,
+                                    now_fn=clock_now,
+                                    deadline=deadline,
+                                    monotonic_fn=monotonic_fn,
+                                    registry=registry,
+                                    renderers=renderers,
+                                    health_observer=health_observer,
+                                )
+                            else:
+                                factory = (
+                                    delivery_factory or default_delivery_runtime
+                                )
+                                extra, delivery_error = _run_supervised_delivery(
+                                    db,
+                                    day,
+                                    admitted_at=initial_now,
+                                    deadline=deadline,
+                                    factory=factory,
+                                )
+                            deliveries.extend(extra)
     return replace(
         outcome,
         deliveries=tuple(deliveries),

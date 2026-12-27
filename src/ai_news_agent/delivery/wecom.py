@@ -343,20 +343,21 @@ def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
 
 
 def _classify_exception(exc: Exception) -> SendResult:
-    chain = list(_iter_exception_chain(exc))
-    if any(
-        isinstance(item, (ssl.SSLCertVerificationError, ssl.CertificateError))
-        for item in chain
-    ):
-        return SendResult.permanent(
-            error_code="certificate_error",
-            error_summary="WeCom TLS certificate verification failed",
-        )
-    if any(isinstance(item, ssl.SSLError) for item in chain):
-        return SendResult.permanent(
-            error_code="tls_error",
-            error_summary="WeCom TLS handshake failed",
-        )
+    if isinstance(exc, (httpx.ConnectError, ssl.SSLError, ssl.CertificateError)):
+        chain = list(_iter_exception_chain(exc))
+        if any(
+            isinstance(item, (ssl.SSLCertVerificationError, ssl.CertificateError))
+            for item in chain
+        ):
+            return SendResult.permanent(
+                error_code="certificate_error",
+                error_summary="WeCom TLS certificate verification failed",
+            )
+        if any(isinstance(item, ssl.SSLError) for item in chain):
+            return SendResult.permanent(
+                error_code="tls_error",
+                error_summary="WeCom TLS handshake failed",
+            )
     if isinstance(exc, httpx.ConnectError):
         return SendResult.retryable(
             error_code="connection_error",

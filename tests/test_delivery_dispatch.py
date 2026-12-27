@@ -2507,7 +2507,7 @@ def test_t5_b11_confirm_requires_accepted_test_of_current_destination(
     loaded = store.get_channel("email")
     assert loaded is not None
     assert loaded.confirmed_at == clock.now()
-    assert loaded.destination_fingerprint == "fp-email"
+    assert loaded.destination_fingerprint == "v1:fp-email"
     assert loaded.enabled is False  # never auto-enables
 
 
@@ -2685,3 +2685,572 @@ def test_t5_b1_zero_attempt_pending_slot_is_claimed_in_place(tmp_path: Path) -> 
     assert record.attempt_count == 1
     assert record.provider_message_id == "prov-pending"
     assert record.last_attempt_at == clock.now()
+
+
+def test_t5_b5_huge_retry_after_fails_channel_without_stranding_siblings(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "huge-retry.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    seed_schedule(store)
+    store.save_channel(channel_config("email", confirmed_at=clock.now()))
+    store.save_channel(
+        channel_config("wecom", fingerprint="fp-wecom", confirmed_at=clock.now())
+    )
+    seed_digest(db_path)
+    email = FakeChannel(
+        identity="fp-email",
+        results=[
+            SendResult.retryable(
+                retry_after=timedelta.max,
+                error_code="rate_limited",
+                error_summary="slow down",
+            )
+        ],
+    )
+    wecom = FakeChannel(
+        identity="fp-wecom", results=[SendResult.accepted("wecom-ok")]
+    )
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": email, "wecom": wecom}),
+        admitted_at=clock.now(),
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+        deadline=clock.monotonic() + 1800,
+        monotonic_fn=clock.monotonic,
+    )
+
+    email_out = scheduled_outcomes(outcomes, "email")
+    assert len(email_out) == 1
+    assert email_out[0].status == "failed"
+    assert email_out[0].reason == "retry_window_closed"
+    assert email_out[0].next_attempt_at is None
+    assert len(email.sent) == 1
+    record = store.get_scheduled_delivery(DAY, "email")
+    assert record is not None
+    assert record.status == "failed"
+    assert record.next_attempt_at is None
+    assert record.attempt_count == 1
+
+    wecom_out = scheduled_outcomes(outcomes, "wecom")
+    assert len(wecom_out) == 1
+    assert wecom_out[0].status == "accepted"
+    assert len(wecom.sent) == 1
+
+
+def test_t5_b6_retry_clock_crossing_midnight_during_boundary_readiness_fails(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "midnight-boundary.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    seed_schedule(store)
+    store.save_channel(channel_config("email", confirmed_at=clock.now()))
+    seed_digest(db_path)
+    channel = FakeChannel(
+        identity="fp-email",
+        results=[
+            SendResult.retryable(
+                timedelta(minutes=20),
+                error_code="rate_limited",
+                error_summary="slow down",
+            ),
+            SendResult.accepted("late"),
+        ],
+    )
+    registry = ChannelRegistry({"email": channel})
+
+    def call() -> list[Any]:
+        return dispatch_scheduled(
+            db_path,
+            DAY,
+            registry=registry,
+            admitted_at=clock.now(),
+            renderers=make_renderers()[0],
+            now_fn=clock.now,
+        )
+
+    first = scheduled_outcomes(call())[0]
+    assert first.status == "retryable"
+    assert len(channel.sent) == 1
+
+    clock.set(datetime(2026, 12, 26, 8, 20, tzinfo=UTC))
+    boundary_calls = {"n": 0}
+
+    def cross_midnight(ch: Any, config: Any, count: int) -> None:
+        boundary_calls["n"] += 1
+        if boundary_calls["n"] == 2:
+            clock.set(datetime(2026, 12, 27, 0, 0, 1, tzinfo=UTC))
+
+    channel.on_readiness = cross_midnight
+    outcome = scheduled_outcomes(call())[0]
+
+    assert outcome.status == "failed"
+    assert outcome.reason == "retry_window_closed"
+    assert outcome.next_attempt_at is None
+    assert len(channel.sent) == 1
+    record = store.get_scheduled_delivery(DAY, "email")
+    assert record is not None
+    assert record.status == "failed"
+    assert record.attempt_count == 1
+    assert record.next_attempt_at is None
+
+
+def test_t5_b6_retry_destination_change_during_boundary_readiness_never_sends(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "dest-boundary-retry.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    seed_schedule(store)
+    store.save_channel(channel_config("email", confirmed_at=clock.now()))
+    seed_digest(db_path)
+    channel = FakeChannel(
+        identity="fp-email",
+        results=[
+            SendResult.retryable(
+                timedelta(minutes=20),
+                error_code="rate_limited",
+                error_summary="slow down",
+            ),
+            SendResult.accepted("must-not-send"),
+        ],
+    )
+    registry = ChannelRegistry({"email": channel})
+
+    def call() -> list[Any]:
+        return dispatch_scheduled(
+            db_path,
+            DAY,
+            registry=registry,
+            admitted_at=clock.now(),
+            renderers=make_renderers()[0],
+            now_fn=clock.now,
+        )
+
+    first = scheduled_outcomes(call())[0]
+    assert first.status == "retryable"
+    clock.set(datetime(2026, 12, 26, 8, 20, tzinfo=UTC))
+    boundary_calls = {"n": 0}
+
+    def change_destination(ch: Any, config: Any, count: int) -> None:
+        boundary_calls["n"] += 1
+        if boundary_calls["n"] == 2:
+            ScheduleStore(db_path).save_channel(
+                channel_config("email", fingerprint="fp-b", confirmed_at=clock.now()),
+                at=clock.now(),
+            )
+
+    channel.on_readiness = change_destination
+    outcome = scheduled_outcomes(call())[0]
+
+    assert outcome.status == "cancelled"
+    assert outcome.reason == "destination_changed"
+    assert len(channel.sent) == 1
+    record = store.get_scheduled_delivery(DAY, "email")
+    assert record is not None
+    assert record.status == "cancelled"
+    assert record.attempt_count == 1
+
+
+def test_t5_b10_send_test_destination_change_during_boundary_readiness_undoes_claim(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import send_test
+
+    db_path = tmp_path / "send-test-race.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    store.save_channel(
+        channel_config("email", fingerprint="fp-email", confirmed_at=None, enabled=False)
+    )
+    channel = FakeChannel(identity="fp-email", results=[SendResult.accepted("nope")])
+    registry = ChannelRegistry({"email": channel})
+
+    def change_destination(ch: Any, config: Any, count: int) -> None:
+        if count >= 2:
+            ScheduleStore(db_path).save_channel(
+                channel_config("email", fingerprint="fp-b", confirmed_at=None, enabled=False),
+                at=clock.now(),
+            )
+
+    channel.on_readiness = change_destination
+    outcome = send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+        now_fn=clock.now,
+    )
+
+    assert outcome.status == "skipped"
+    assert outcome.reason == "destination_changed"
+    assert channel.sent == []
+    assert store.list_deliveries(kind="test") == []
+
+
+def test_t5_b11_clear_then_restore_a_bumps_destination_version(tmp_path: Path) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import confirm_test, send_test
+
+    db_path = tmp_path / "clear-restore-a.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    channel = FakeChannel(identity="fp-a")
+    registry = ChannelRegistry({"email": channel})
+
+    def save(fp: str | None) -> None:
+        store.save_channel(
+            channel_config(
+                "email",
+                fingerprint=fp,
+                confirmed_at=clock.now() if fp is not None else None,
+                enabled=False,
+            ),
+            at=clock.now(),
+        )
+
+    save("fp-a")
+    assert store.get_channel("email").destination_fingerprint == "fp-a"
+    channel.results = [SendResult.accepted("a-1")]
+    assert send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+        now_fn=clock.now,
+    ).status == "accepted"
+    clock.advance(timedelta(minutes=1))
+    assert confirm_test(
+        "email", db_path, registry=registry, now_fn=clock.now
+    ).confirmed is True
+
+    clock.advance(timedelta(minutes=1))
+    save(None)
+    cleared = store.get_channel("email")
+    assert cleared is not None
+    assert cleared.destination_fingerprint is None
+    assert cleared.confirmed_at is None
+
+    clock.advance(timedelta(minutes=1))
+    save("fp-a")
+    restored = store.get_channel("email")
+    assert restored is not None
+    assert restored.destination_fingerprint == "v1:fp-a"
+    assert restored.confirmed_at is None
+    stale = confirm_test("email", db_path, registry=registry, now_fn=clock.now)
+    assert stale.confirmed is False
+    assert stale.reason == "test_not_accepted"
+
+    channel.results = [SendResult.accepted("a-2")]
+    assert send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+        now_fn=clock.now,
+    ).status == "accepted"
+    clock.advance(timedelta(minutes=1))
+    fresh = confirm_test("email", db_path, registry=registry, now_fn=clock.now)
+    assert fresh.confirmed is True
+    final = store.get_channel("email")
+    assert final is not None
+    assert final.destination_fingerprint == "v1:fp-a"
+    assert final.confirmed_at == clock.now()
+
+
+def test_t5_b11_clear_restore_through_b_keeps_monotonic_history(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import confirm_test, send_test
+
+    db_path = tmp_path / "clear-restore-aba.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    channel = FakeChannel(identity="fp-a")
+    registry = ChannelRegistry({"email": channel})
+
+    def save(fp: str | None) -> None:
+        store.save_channel(
+            channel_config(
+                "email",
+                fingerprint=fp,
+                confirmed_at=clock.now() if fp is not None else None,
+                enabled=False,
+            ),
+            at=clock.now(),
+        )
+
+    save("fp-a")
+    channel.results = [SendResult.accepted("a-1")]
+    assert send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+        now_fn=clock.now,
+    ).status == "accepted"
+    clock.advance(timedelta(minutes=1))
+    assert confirm_test(
+        "email", db_path, registry=registry, now_fn=clock.now
+    ).confirmed is True
+
+    clock.advance(timedelta(minutes=1))
+    save(None)
+    clock.advance(timedelta(minutes=1))
+    channel.identity = "fp-b"
+    save("fp-b")
+    at_b = store.get_channel("email")
+    assert at_b is not None
+    assert at_b.destination_fingerprint == "v1:fp-b"
+    assert at_b.confirmed_at is None
+
+    clock.advance(timedelta(minutes=1))
+    save(None)
+    clock.advance(timedelta(minutes=1))
+    channel.identity = "fp-a"
+    save("fp-a")
+    back = store.get_channel("email")
+    assert back is not None
+    assert back.destination_fingerprint == "v2:fp-a"
+    assert back.confirmed_at is None
+    stale = confirm_test("email", db_path, registry=registry, now_fn=clock.now)
+    assert stale.confirmed is False
+    assert stale.reason == "test_not_accepted"
+
+
+@pytest.mark.parametrize(
+    "settings_json", ['{"tls_mode": "plaintext"}', "{not-json"]
+)
+def test_t5_b7_corrupt_channel_config_is_isolated_as_invalid_config(
+    tmp_path: Path, settings_json: str
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import (
+        confirm_test,
+        dispatch_scheduled,
+        send_test,
+    )
+
+    db_path = tmp_path / "corrupt-channel.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    seed_schedule(store)
+    store.save_channel(
+        channel_config("wecom", fingerprint="fp-wecom", confirmed_at=clock.now())
+    )
+    seed_digest(db_path)
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE delivery_channels SET enabled = 1, settings_json = ?, "
+            "destination_fingerprint = 'fp-corrupt', confirmed_at = ? "
+            "WHERE channel = 'email'",
+            (settings_json, clock.now().isoformat()),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    wecom = FakeChannel(
+        identity="fp-wecom", results=[SendResult.accepted("wecom-ok")]
+    )
+    registry = ChannelRegistry(
+        {"email": FakeChannel(identity="fp-corrupt"), "wecom": wecom}
+    )
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=registry,
+        admitted_at=clock.now(),
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+        deadline=clock.monotonic() + 1800,
+        monotonic_fn=clock.monotonic,
+    )
+
+    email_out = scheduled_outcomes(outcomes, "email")
+    assert len(email_out) == 1
+    assert email_out[0].status == "failed"
+    assert email_out[0].reason == "invalid_config"
+    assert email_out[0].detail == "invalid_config"
+    assert "plaintext" not in (email_out[0].detail or "")
+    assert "tls_mode" not in (email_out[0].detail or "")
+    assert "not-json" not in (email_out[0].detail or "")
+
+    wecom_out = scheduled_outcomes(outcomes, "wecom")
+    assert len(wecom_out) == 1
+    assert wecom_out[0].status == "accepted"
+    assert len(wecom.sent) == 1
+
+    test_outcome = send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+        now_fn=clock.now,
+    )
+    assert test_outcome.status == "failed"
+    assert test_outcome.reason == "invalid_config"
+    assert test_outcome.detail == "invalid_config"
+
+    confirm = confirm_test(
+        "email", db_path, registry=registry, now_fn=clock.now
+    )
+    assert confirm.confirmed is False
+    assert confirm.reason == "invalid_config"
+
+
+def test_t5_b6_reconcile_past_deadline_does_no_db_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.delivery import dispatch as dispatch_module
+    from ai_news_agent.delivery.dispatch import reconcile_interrupted_deliveries
+
+    db_path = tmp_path / "reconcile-deadline.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    _, digest_id, _, _ = seed_digest(db_path)
+    record_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=DAY,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="submitting",
+            attempt_count=1,
+            created_at=clock.now(),
+            updated_at=clock.now(),
+            last_attempt_at=clock.now(),
+        )
+    )
+    calls: list[dict[str, Any]] = []
+    real_store = dispatch_module.ScheduleStore
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(dict(kwargs))
+        return real_store(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch_module, "ScheduleStore", spy)
+    outcomes = reconcile_interrupted_deliveries(
+        db_path,
+        now_fn=clock.now,
+        deadline=clock.monotonic() - 0.5,
+        monotonic_fn=clock.monotonic,
+    )
+
+    assert outcomes == []
+    assert calls == []
+    con = sqlite3.connect(db_path)
+    try:
+        status = con.execute(
+            "SELECT status FROM delivery_records WHERE id = ?", (record_id,)
+        ).fetchone()[0]
+    finally:
+        con.close()
+    assert status == "submitting"
+
+
+def test_t5_b6_reconcile_near_deadline_uses_bounded_sqlite_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.delivery import dispatch as dispatch_module
+    from ai_news_agent.delivery.dispatch import reconcile_interrupted_deliveries
+
+    db_path = tmp_path / "reconcile-timeout.db"
+    init_db(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    timeouts: list[float | None] = []
+    real_store = dispatch_module.ScheduleStore
+
+    def spy(db_arg: Any, **kwargs: Any) -> Any:
+        timeouts.append(kwargs.get("timeout"))
+        return real_store(db_arg, **kwargs)
+
+    monkeypatch.setattr(dispatch_module, "ScheduleStore", spy)
+    reconcile_interrupted_deliveries(
+        db_path,
+        now_fn=clock.now,
+        deadline=clock.monotonic() + 2.5,
+        monotonic_fn=clock.monotonic,
+    )
+    assert timeouts
+    for timeout in timeouts:
+        assert timeout is not None
+        assert 0 < timeout <= 2.5
+
+    timeouts.clear()
+    reconcile_interrupted_deliveries(
+        db_path,
+        now_fn=clock.now,
+        deadline=clock.monotonic() + 60.0,
+        monotonic_fn=clock.monotonic,
+    )
+    assert timeouts
+    for timeout in timeouts:
+        assert timeout is not None
+        assert 0 < timeout <= 5.0
+
+
+def test_t5_b6_dispatch_scheduled_past_deadline_skips_db_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.delivery import dispatch as dispatch_module
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "dispatch-deadline.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    seed_schedule(store)
+    store.save_channel(channel_config("email", confirmed_at=clock.now()))
+    seed_digest(db_path)
+    calls: list[dict[str, Any]] = []
+    real_store = dispatch_module.ScheduleStore
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(dict(kwargs))
+        return real_store(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch_module, "ScheduleStore", spy)
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": FakeChannel()}),
+        admitted_at=clock.now(),
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+        deadline=clock.monotonic() - 1.0,
+        monotonic_fn=clock.monotonic,
+    )
+
+    assert calls == []
+    assert len(outcomes) == 3
+    assert all(
+        outcome.status == "skipped" and outcome.reason == "deadline"
+        for outcome in outcomes
+    )

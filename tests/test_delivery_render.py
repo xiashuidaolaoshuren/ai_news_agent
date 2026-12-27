@@ -654,6 +654,88 @@ def test_wecom_skips_oversized_headline_and_tries_later_items() -> None:
     assert len(markdown.encode("utf-8")) <= 400
 
 
+def test_wecom_compact_round_robin_uses_next_item_when_first_is_oversized() -> None:
+    entries = [
+        _entry(
+            title="A1 story",
+            source_kind=SourceKind.JUYA,
+            source_name="Juya",
+            source_id="a1",
+            source_url="https://example.com/a1",
+        ),
+        _entry(
+            title="A2 " + "a" * 150,
+            source_kind=SourceKind.JUYA,
+            source_name="Juya",
+            source_id="a2",
+            source_url="https://example.com/a2",
+        ),
+        _entry(
+            title="Huge " + "Z" * 600,
+            source_kind=SourceKind.GITHUB,
+            source_name="GitHub",
+            source_id="b1",
+            source_url="https://github.com/o/b1",
+        ),
+        _entry(
+            title="B2 story",
+            source_kind=SourceKind.GITHUB,
+            source_name="GitHub",
+            source_id="b2",
+            source_url="https://github.com/o/b2",
+        ),
+    ]
+    markdown = render_wecom(_digest(entries), _run(), max_bytes=400).markdown
+
+    assert "**#1 A1 story**" in markdown
+    assert "**#4 B2 story**" in markdown
+    assert "**#2 A2" not in markdown
+    assert "ZZZZZZZZZZ" not in markdown
+    assert "2 saved entries remain in app" in markdown
+    assert len(markdown.encode("utf-8")) <= 400
+
+
+def test_wecom_compact_round_robin_prefilters_unlinkable_items_per_source() -> None:
+    entries = [
+        _entry(
+            title="A1 story",
+            source_kind=SourceKind.JUYA,
+            source_name="Juya",
+            source_id="a1",
+            source_url="https://example.com/a1",
+        ),
+        _entry(
+            title="A2 " + "a" * 150,
+            source_kind=SourceKind.JUYA,
+            source_name="Juya",
+            source_id="a2",
+            source_url="https://example.com/a2",
+        ),
+        _entry(
+            title="B1 unavailable",
+            source_kind=SourceKind.GITHUB,
+            source_name="GitHub",
+            source_id="b1",
+            source_url="not-a-url",
+        ),
+        _entry(
+            title="B2 story",
+            source_kind=SourceKind.GITHUB,
+            source_name="GitHub",
+            source_id="b2",
+            source_url="https://github.com/o/b2",
+        ),
+    ]
+    markdown = render_wecom(_digest(entries), _run(), max_bytes=400).markdown
+
+    assert "**#1 A1 story**" in markdown
+    assert "**#4 B2 story**" in markdown
+    assert "**#2 A2" not in markdown
+    assert "1 entry omitted: no valid source link" in markdown
+    assert "1 saved entry remains in app" in markdown
+    assert len(markdown.encode("utf-8")) <= 400
+
+
 def test_wecom_zero_items_fit_emits_metadata_and_counts() -> None:
     entries = [
         _entry(
@@ -902,6 +984,45 @@ def test_whatsapp_custom_variable_keys_and_char_limit_are_applied() -> None:
         _assert_whatsapp_value_rules(value, 20)
 
 
+def test_whatsapp_compact_round_robin_uses_next_item_when_first_is_oversized() -> None:
+    entries = [
+        _entry(
+            title="Alpha one",
+            source_kind=SourceKind.JUYA,
+            source_name="Juya",
+            source_id="a1",
+        ),
+        _entry(
+            title="A2 " + "a" * 200,
+            source_kind=SourceKind.JUYA,
+            source_name="Juya",
+            source_id="a2",
+        ),
+        _entry(
+            title="B1 " + "z" * 300,
+            source_kind=SourceKind.GITHUB,
+            source_name="GitHub",
+            source_id="b1",
+        ),
+        _entry(
+            title="Beta two",
+            source_kind=SourceKind.GITHUB,
+            source_name="GitHub",
+            source_id="b2",
+        ),
+    ]
+    variables = render_whatsapp(
+        _digest(entries), _run(), max_chars=100
+    ).variables
+
+    headlines = variables["3"]
+    assert headlines == "#1 Juya: Alpha one; #4 GitHub: Beta two"
+    assert "#2 " not in headlines
+    assert "zzzz" not in headlines
+    assert "2 saved entries remain in app" in variables["2"]
+    _assert_whatsapp_value_rules(headlines, 100)
+
+
 def test_whatsapp_sanitizes_tabs_newlines_nulls_and_whitespace() -> None:
     entry = _entry(
         title="Tab\there\nnew\x00 null    five   spaces",
@@ -960,6 +1081,80 @@ def test_whatsapp_strips_urls_adjacent_to_chinese_text() -> None:
     joined = "\n".join(variables.values())
     for forbidden in ("http", "www.", "evil.example", "example.com", "://"):
         assert forbidden not in joined
+
+
+@pytest.mark.parametrize(
+    ("title", "kept"),
+    [
+        ("Release s3://bucket/path now", ("Release", "now")),
+        ("Dataset hf://datasets/foo here", ("Dataset", "here")),
+        ("Run --config.json flag", ("Run", "flag")),
+    ],
+)
+def test_whatsapp_strips_arbitrary_schemes_and_flag_like_domains(
+    title: str, kept: tuple[str, ...]
+) -> None:
+    entry = _entry(
+        title=title,
+        source_name="Src",
+        source_url="https://example.com/ok",
+    )
+
+    variables = render_whatsapp(_digest([entry]), _run()).variables
+
+    joined = "\n".join(variables.values())
+    for token in ("s3://", "hf://", "--config.json", "bucket", "datasets"):
+        assert token not in joined
+    for word in kept:
+        assert word in variables["3"]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "93.184.216.34/pay",
+        "93.184.216.34:8080/pay",
+        "evil.xn--p1ai/pay",
+        "evil.рф/x",
+        "пример.рф/x",
+    ],
+)
+def test_whatsapp_strips_and_detects_ipv4_punycode_and_idn_links(link: str) -> None:
+    from ai_news_agent.delivery.render import (
+        _WHATSAPP_LINK_DETECT_RE,
+        _strip_whatsapp_links,
+    )
+
+    assert _WHATSAPP_LINK_DETECT_RE.search(link)
+    stripped = _strip_whatsapp_links(f"Go {link} now")
+    assert link.split("/")[0] not in stripped
+    assert "Go" in stripped and "now" in stripped
+
+    entry = _entry(
+        title=f"Go {link} now",
+        source_name="Src",
+        source_url="https://example.com/ok",
+    )
+    variables = render_whatsapp(_digest([entry]), _run()).variables
+    joined = "\n".join(variables.values())
+    assert link.split("/")[0] not in joined
+    assert "Go" in variables["3"] and "now" in variables["3"]
+
+
+def test_whatsapp_preserves_non_links_and_cjk_adjacent_text() -> None:
+    from ai_news_agent.delivery.render import (
+        _WHATSAPP_LINK_DETECT_RE,
+        _strip_whatsapp_links,
+    )
+
+    assert not _WHATSAPP_LINK_DETECT_RE.search("v2.0.1")
+    assert _strip_whatsapp_links("v2.0.1") == "v2.0.1"
+    stripped = _strip_whatsapp_links("请看 evil.example/z 和 пример.рф/x 报道")
+    assert "请看" in stripped
+    assert "和" in stripped
+    assert "报道" in stripped
+    assert "evil.example" not in stripped
+    assert "пример.рф" not in stripped
 
 
 @pytest.mark.parametrize(
