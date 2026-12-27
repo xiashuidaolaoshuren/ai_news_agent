@@ -1559,6 +1559,10 @@ def send_test(
                 record_fp = (
                     tx_config.destination_fingerprint or destination.fingerprint
                 )
+                # Adoption is only valid if nothing moves the destination
+                # between this claim and the provider's answer.
+                adopt_if_unset = tx_config.destination_fingerprint is None
+                claim_dest_version = tx.get_destination_version(channel)
                 for stale in tx.list_submitting_deliveries(
                     kind="test", channel=channel
                 ):
@@ -1681,6 +1685,8 @@ def send_test(
             claimed_id=claimed_id,
             result=result,
             response_now=response_now,
+            adopt_if_unset=adopt_if_unset,
+            claim_dest_version=claim_dest_version,
         )
         if finalized and health_observer is not None:
             observation: tuple[Any, ...] | None = None
@@ -1727,18 +1733,28 @@ def send_test(
 
 
 def _adopt_tested_destination(
-    tx: ScheduleStore, record: DeliveryRecord, at: datetime
+    tx: ScheduleStore,
+    record: DeliveryRecord,
+    at: datetime,
+    *,
+    adopt_if_unset: bool,
+    claim_dest_version: int | None,
 ) -> str | None:
     """Give a channel without a destination the one an accepted test used.
 
     Returns the fingerprint as the store saved it (possibly versioned), or None
-    when nothing was saved. A destination already set is never replaced.
+    when nothing was saved. A destination already set is never replaced, and
+    one that was set or moved since the test was claimed is never restored.
     """
+    if not adopt_if_unset:
+        return None
     try:
         config = tx.get_channel(record.channel)
     except (ValueError, TypeError):
         return None
     if config is None or config.destination_fingerprint is not None:
+        return None
+    if tx.get_destination_version(record.channel) != claim_dest_version:
         return None
     tx.save_channel(
         config.model_copy(
@@ -1756,6 +1772,8 @@ def _finalize_test(
     claimed_id: int,
     result: SendResult,
     response_now: datetime,
+    adopt_if_unset: bool,
+    claim_dest_version: int | None,
 ) -> tuple[str, DeliveryRecord | None, bool]:
     store = ScheduleStore(db_path)
     with store.immediate_transaction() as tx:
@@ -1778,7 +1796,13 @@ def _finalize_test(
                     "updated_at": response_now,
                 }
             )
-            saved_fp = _adopt_tested_destination(tx, current, response_now)
+            saved_fp = _adopt_tested_destination(
+                tx,
+                current,
+                response_now,
+                adopt_if_unset=adopt_if_unset,
+                claim_dest_version=claim_dest_version,
+            )
             if saved_fp is not None:
                 updated = updated.model_copy(
                     update={"destination_fingerprint": saved_fp}

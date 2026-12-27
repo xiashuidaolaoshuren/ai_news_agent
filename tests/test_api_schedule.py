@@ -588,6 +588,60 @@ def test_timezone_edit_after_midnight_does_not_reopen_the_missed_date(
     assert store.get_schedule().active_from == next_at
 
 
+def test_timezone_edit_of_a_carried_activation_records_no_earlier_missed_date(
+    tmp_path: Path,
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    _put_at(application, datetime(2026, 3, 10, 0, 0, tzinfo=UTC), "00:30")
+    edit = {**SCHEDULE_BODY, "time": "20:00", "timezone": "America/Los_Angeles"}
+    for minute in (0, 5):
+        now = datetime(2026, 3, 10, 10, minute, tzinfo=UTC)
+        response = _client(_at(application, now)).put(BASE, json=edit)
+        assert response.status_code == 200, response.text
+
+    runs = store.list_runs()
+    assert list(runs) == [date(2026, 3, 10)]
+    assert runs[date(2026, 3, 10)].status == "pending"
+
+
+@pytest.mark.parametrize("new_time", ["07:00", "18:00"])
+def test_edit_during_generation_keeps_today_owed_without_touching_the_row(
+    tmp_path: Path, new_time: str
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    _seed_daily(application, "08:00")
+    day, due_at = NOW.date(), NOW.replace(hour=8)
+    generating = ScheduledRun(
+        scheduled_date=day,
+        status="generating",
+        generation_attempts=1,
+        scheduled_for=due_at,
+    )
+    store.save_run(generating)
+
+    _put_at(application, NOW.replace(hour=8, minute=5), new_time)
+
+    assert store.get_run(day) == generating
+    assert store.get_schedule().active_from == due_at
+
+
+def test_enabling_during_generation_skips_to_the_next_day(tmp_path: Path) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    _put_at(application, NOW.replace(hour=8), "08:00", enabled=False)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=NOW.date(), status="generating", generation_attempts=1
+        )
+    )
+
+    _put_at(application, NOW.replace(hour=8, minute=5), "18:00")
+
+    assert store.get_schedule().active_from == NOW.replace(day=11, hour=18)
+
+
 def _seed_usable_digest(application: Application, day: date) -> None:
     digests = DigestStore(application.db_path)
     run_id = digests.save_run(
@@ -1019,8 +1073,43 @@ def test_confirm_applies_only_to_the_named_test(tmp_path: Path) -> None:
     assert confirmed.json()["pending_test_id"] is None
 
 
+def test_recipient_cleared_during_a_test_is_not_restored_as_tested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(_app(tmp_path))
+    assert client.put(f"{BASE}/channels/email", json=EMAIL_BODY).status_code == 200
+    kept = {k: v for k, v in EMAIL_BODY.items() if k != "password"}
+    cleared = {k: v for k, v in kept.items() if k != "recipient"}
+
+    def send(self: Any, message: Any, destination: Any) -> SendResult:
+        assert client.put(f"{BASE}/channels/email", json=cleared).status_code == 200
+        return SendResult.accepted("fake-id")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "ai_news_agent.services.composition._FakeSendChannel.send", send
+        )
+        tested = client.post(f"{BASE}/channels/email/test")
+    assert tested.json()["status"] == "accepted", tested.text
+
+    assert client.put(f"{BASE}/channels/email", json=kept).status_code == 200
+
+    assert _channel(client, "email")["state"] == "needs_test"
+    assert _confirm(client, "email", tested).status_code == 409
+
+
 @pytest.mark.parametrize(
-    "body", [{}, {"test_id": 0}, {"test_id": 2**53}], ids=["missing", "zero", "huge"]
+    "body",
+    [
+        {},
+        {"test_id": 0},
+        {"test_id": 2**53},
+        {"test_id": True},
+        {"test_id": False},
+        {"test_id": "1"},
+        {"test_id": 1.0},
+    ],
+    ids=["missing", "zero", "huge", "true", "false", "string", "float"],
 )
 def test_confirm_requires_a_valid_test_id(
     tmp_path: Path, body: dict[str, Any]

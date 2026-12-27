@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from ai_news_agent.scheduling.models import (
     ChannelName,
@@ -157,7 +157,7 @@ class ChannelEnabledIn(_Model):
 
 
 class ChannelConfirmIn(_Model):
-    test_id: int = Field(ge=1, le=2**53 - 1)
+    test_id: StrictInt = Field(ge=1, le=2**53 - 1)
     enable: bool = True
 
 

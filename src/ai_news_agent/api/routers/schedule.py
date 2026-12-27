@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, NoReturn, get_args
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
@@ -384,6 +384,22 @@ def _schedule_out(schedule: DigestSchedule) -> dict[str, Any]:
     }
 
 
+def _with_retryable_generation(
+    old: DigestSchedule, runs: Mapping[date, ScheduledRun], now: datetime
+) -> dict[date, ScheduledRun]:
+    """Return a planning view in which today's unfinished generation is retryable.
+
+    A ``generating`` row may belong to a crashed attempt that the runner will
+    turn into a retry, so an edit must not move the activation floor past it.
+    """
+    view = dict(runs)
+    today = now.astimezone(ZoneInfo(old.timezone)).date()
+    run = view.get(today)
+    if run is not None and run.status == "generating" and run.generation_attempts < 2:
+        view[today] = run.model_copy(update={"status": "failed"})
+    return view
+
+
 def _plan_edit(
     store: ScheduleStore, new: DigestSchedule, now: datetime
 ) -> tuple[DigestSchedule, ScheduleEditResult, dict[date, ScheduledRun]]:
@@ -399,7 +415,10 @@ def _plan_edit(
             if store.find_usable_run_id(day) is None
         }
         runs.update(changed)
-    result = apply_schedule_edit(old, new, runs, now)
+    planning = runs
+    if old is not None and old.enabled and new.enabled:
+        planning = _with_retryable_generation(old, runs, now)
+    result = apply_schedule_edit(old, new, planning, now)
     if result.owed_date is not None:
         run = runs.get(result.owed_date)
         if run is None:
@@ -408,7 +427,10 @@ def _plan_edit(
                 status="pending",
                 scheduled_for=result.owed_scheduled_for,
             )
-        elif run.scheduled_for != result.owed_scheduled_for:
+        elif (
+            run.status != "generating"  # only the runner writes these rows
+            and run.scheduled_for != result.owed_scheduled_for
+        ):
             # Only the instant moves; status and attempts keep their limits.
             changed[result.owed_date] = run.model_copy(
                 update={"scheduled_for": result.owed_scheduled_for}

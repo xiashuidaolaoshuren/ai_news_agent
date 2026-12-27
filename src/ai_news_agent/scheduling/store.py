@@ -317,6 +317,11 @@ class ScheduleStore:
             ).fetchall()
         return [ChannelConfig.from_row(row) for row in rows]
 
+    def get_destination_version(self, channel: ChannelName) -> int | None:
+        """Return the channel's destination version counter, if it has one."""
+        with self._conn() as conn:
+            return _read_destination_version(conn, channel)
+
     def save_channel(self, config: ChannelConfig, *, at: datetime | None = None) -> None:
         """Save a channel configuration atomically.
 

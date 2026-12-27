@@ -2272,6 +2272,56 @@ def test_accepted_test_saves_an_unset_destination_with_its_version(
     assert confirm_test("email", db_path, registry=registry, now_fn=clock.now).confirmed
 
 
+@pytest.mark.parametrize(
+    ("initial", "during_send"),
+    [
+        ("fp-email", (None,)),
+        ("fp-email", ("fp-b", None)),
+        (None, ("fp-b", None)),
+    ],
+    ids=["set-then-cleared", "set-moved-then-cleared", "unset-moved-then-cleared"],
+)
+def test_acceptance_does_not_adopt_a_destination_that_moved_during_the_test(
+    tmp_path: Path, initial: str | None, during_send: tuple[str | None, ...]
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import confirm_test, send_test
+
+    db_path = tmp_path / "send-test-moved.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+
+    def save(fingerprint: str | None) -> None:
+        store.save_channel(
+            channel_config("email", fingerprint=fingerprint, enabled=False)
+        )
+
+    def move(*args: Any) -> None:
+        for fingerprint in during_send:
+            save(fingerprint)
+
+    save(initial)
+    channel = FakeChannel(identity="fp-email")
+    channel.on_send = move
+    registry = ChannelRegistry({"email": channel})
+
+    sent = send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+    )
+
+    assert sent.status == "accepted"
+    assert store.get_channel("email").destination_fingerprint is None
+    assert store.get_delivery(sent.record_id).destination_fingerprint == "fp-email"
+    save("fp-email")
+    confirmed = confirm_test(
+        "email", db_path, registry=registry, test_id=sent.record_id
+    )
+    assert not confirmed.confirmed
+
+
 def test_acceptance_is_recorded_when_the_channel_row_is_invalid(
     tmp_path: Path,
 ) -> None:

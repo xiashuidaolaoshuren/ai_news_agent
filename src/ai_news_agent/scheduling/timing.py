@@ -267,6 +267,18 @@ def missed_dates(
             missed.add(run_date)
     if active_from is not None:
         candidate = active_from.astimezone(tz).date() - timedelta(days=1)
+        # A timezone edit can carry ``active_from`` as the instant owed for a
+        # later date than it falls on in the new zone; earlier dates were
+        # never owed.
+        carried_floor = max(
+            (
+                day
+                for day, run in runs.items()
+                if _run_scheduled_for(run) == active_from
+            ),
+            default=candidate,
+        )
+        candidate = max(candidate, carried_floor)
         while candidate < today:
             run = runs.get(candidate)
             superseded_only = run is None or _is_superseded(
