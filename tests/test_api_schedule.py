@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from ai_news_agent.access import AccessConfig
 from ai_news_agent.api.app import create_app
+from ai_news_agent.api.routers import schedule as schedule_router
 from ai_news_agent.credentials import DELIVERY_CREDENTIAL_NAMES
 from ai_news_agent.delivery.channel import CHANNEL_ORDER, SendResult
 from ai_news_agent.models import Digest, DigestEntry, FollowUpAction, SourceKind
@@ -627,6 +628,28 @@ def test_edit_during_generation_keeps_today_owed_without_touching_the_row(
     assert store.get_schedule().active_from == due_at
 
 
+def test_preview_during_generation_reports_today_as_next_due(tmp_path: Path) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    _seed_daily(application, "08:00")
+    due_at = NOW.replace(hour=8)
+    generating = ScheduledRun(
+        scheduled_date=NOW.date(),
+        status="generating",
+        generation_attempts=1,
+        scheduled_for=due_at,
+    )
+    store.save_run(generating)
+    client = _client(_at(application, NOW.replace(hour=8, minute=5)))
+    body = {**SCHEDULE_BODY, "time": "07:00", "timezone": "UTC"}
+
+    preview = client.post(f"{BASE}/preview", json=body).json()
+
+    assert preview["owed_date"] == NOW.date().isoformat()
+    assert datetime.fromisoformat(preview["next_due_at"]) == due_at
+    assert store.get_run(NOW.date()) == generating
+
+
 def test_enabling_during_generation_skips_to_the_next_day(tmp_path: Path) -> None:
     application = _app(tmp_path)
     store = application.schedule_store
@@ -819,6 +842,36 @@ def test_confirm_without_enabling_leaves_the_channel_off(tmp_path: Path) -> None
 
     assert response.status_code == 200
     assert (response.json()["state"], response.json()["enabled"]) == ("off", False)
+
+
+def test_confirm_does_not_enable_a_destination_confirmed_with_enable_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application = _app(tmp_path)
+    client = _client(application)
+    client.put(f"{BASE}/channels/email", json=EMAIL_BODY)
+    real_confirm = schedule_router.confirm_test
+    calls: list[str] = []
+
+    def confirm_then_replace(*args: Any, **kwargs: Any) -> Any:
+        outcome = real_confirm(*args, **kwargs)
+        calls.append("confirm")
+        if len(calls) == 1:
+            # A second request replaces destination A with B and confirms B off.
+            other = _client(application)
+            body = {**EMAIL_BODY, "recipient": "someone.else@example.com"}
+            assert other.put(f"{BASE}/channels/email", json=body).status_code == 200
+            assert _test_and_confirm(other, "email", enable=False).status_code == 200
+        return outcome
+
+    monkeypatch.setattr(schedule_router, "confirm_test", confirm_then_replace)
+
+    response = _test_and_confirm(client, "email", enable=True)
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 2
+    channel = _channel(client, "email")
+    assert (channel["state"], channel["enabled"]) == ("off", False)
 
 
 def test_incomplete_channel_saves_and_its_test_is_not_sent(tmp_path: Path) -> None:

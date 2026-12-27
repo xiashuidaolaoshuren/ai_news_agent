@@ -402,8 +402,16 @@ def _with_retryable_generation(
 
 def _plan_edit(
     store: ScheduleStore, new: DigestSchedule, now: datetime
-) -> tuple[DigestSchedule, ScheduleEditResult, dict[date, ScheduledRun]]:
-    """Return the schedule to save, the edit result, and the run rows to write."""
+) -> tuple[
+    DigestSchedule,
+    ScheduleEditResult,
+    dict[date, ScheduledRun],
+    dict[date, ScheduledRun],
+]:
+    """Return the schedule to save, edit result, rows to write and planning rows.
+
+    The planning rows are for reading only; they are never written.
+    """
     old = store.get_schedule()
     runs = store.list_runs()
     changed: dict[date, ScheduledRun] = {}
@@ -436,7 +444,7 @@ def _plan_edit(
                 update={"scheduled_for": result.owed_scheduled_for}
             )
     saved = new.model_copy(update={"active_from": result.active_from})
-    return saved, result, changed
+    return saved, result, changed, {**planning, **changed}
 
 
 @router.get("", response_model=ScheduleOut)
@@ -452,7 +460,7 @@ def save_schedule(
 ) -> dict[str, Any]:
     new = _schedule_from(body)
     with application.schedule_store.immediate_transaction() as tx:
-        saved, _result, changed = _plan_edit(tx, new, _now(application))
+        saved, _result, changed, _planning = _plan_edit(tx, new, _now(application))
         tx.save_schedule(saved)
         for row in changed.values():
             tx.save_run(row)
@@ -466,8 +474,7 @@ def preview_schedule(
 ) -> dict[str, Any]:
     store = application.schedule_store
     now = _now(application)
-    saved, result, changed = _plan_edit(store, _schedule_from(body), now)
-    runs = {**store.list_runs(), **changed}
+    saved, result, _changed, runs = _plan_edit(store, _schedule_from(body), now)
     return {
         "next_due_at": next_due(saved, runs, now),
         "owed_date": result.owed_date,
@@ -723,12 +730,10 @@ def confirm_channel(
         registry=application.delivery_runtime.registry,
         now_fn=lambda: _now(application),
         test_id=body.test_id,
+        enable=body.enable,
     )
     if not outcome.confirmed:
         _conflict(
             _CONFIRM_CONFLICT.get(outcome.reason or "", "The test cannot be confirmed")
         )
-    if body.enable:
-        # If this fails the channel stays confirmed but off.
-        _enable_if_allowed(application, channel)
     return _channel_view(application, channel)

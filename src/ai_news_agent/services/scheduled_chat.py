@@ -39,6 +39,8 @@ class _ChatExists(Exception):
 
 def start_or_continue_chat(db_path: str | Path, digest_id: int) -> ScheduledChatResult:
     """Return the digest's chat, creating it from saved evidence on first use."""
+    if digest_id < 1 or digest_id > (1 << 63) - 1:  # SQLite integer range
+        raise DigestNotFoundError(digest_id)
     store = DigestStore(db_path)
     context = store.get_followup_context_for_digest(digest_id)
     if context is None or context.digest is None or context.run_id is None:

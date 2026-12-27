@@ -8,6 +8,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import Barrier
 
+import pytest
+
 from ai_news_agent.models import (
     ConfidenceLevel,
     ConnectorWarning,
@@ -194,6 +196,17 @@ def test_unknown_and_unscheduled_digests_are_rejected(tmp_path: Path) -> None:
 
     assert _start(client, 999).status_code == 404
     assert _start(client, digest_id).status_code == 409
+    assert _query(db_path, "SELECT COUNT(*) FROM sessions") == [(0,)]
+
+
+@pytest.mark.parametrize("digest_id", [-1, 0, 2**63])
+def test_out_of_range_digest_ids_are_not_found(
+    tmp_path: Path, digest_id: int
+) -> None:
+    db_path = tmp_path / "range.db"
+    client = _client(db_path)
+
+    assert _start(client, digest_id).status_code == 404
     assert _query(db_path, "SELECT COUNT(*) FROM sessions") == [(0,)]
 
 

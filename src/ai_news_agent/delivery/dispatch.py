@@ -1846,11 +1846,13 @@ def confirm_test(
     registry: ChannelRegistry,
     now_fn: Callable[[], datetime] = _utc_now,
     test_id: int | None = None,
+    enable: bool = False,
 ) -> ConfirmOutcome:
     """Confirm the current destination after an accepted test, atomically.
 
-    Never enables the channel and never accepts a test for a different
-    destination fingerprint. With ``test_id``, only that test counts.
+    Enables the channel only when ``enable`` is set, in the same transaction,
+    and never accepts a test for a different destination fingerprint. With
+    ``test_id``, only that test counts.
     """
     now = _require_aware(now_fn(), "now_fn()")
     store = ScheduleStore(db_path)
@@ -1905,7 +1907,10 @@ def confirm_test(
         ):
             tx.commit()
             return ConfirmOutcome(False, "test_not_accepted")
-        updated = current.model_copy(update={"confirmed_at": now})
+        changes: dict[str, Any] = {"confirmed_at": now}
+        if enable:
+            changes["enabled"] = True
+        updated = current.model_copy(update=changes)
         tx.save_channel(updated, at=now)
         tx.commit()
     return ConfirmOutcome(True, None, now)

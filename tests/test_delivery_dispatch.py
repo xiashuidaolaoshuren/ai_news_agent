@@ -2622,6 +2622,36 @@ def test_t5_b11_confirm_requires_accepted_test_of_current_destination(
     assert loaded.enabled is False  # never auto-enables
 
 
+@pytest.mark.parametrize("enable", [True, False])
+def test_confirm_enables_only_on_request_in_the_confirming_transaction(
+    tmp_path: Path, enable: bool
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import confirm_test
+
+    db_path = tmp_path / "confirm-enable.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    store.save_channel(channel_config("email", fingerprint="fp-email", enabled=False))
+    _insert_record(
+        store, day=None, attempt_count=1, digest_id=None, at=clock.now(),
+        kind="test", channel="email", status="accepted", fingerprint="fp-email",
+    )
+
+    outcome = confirm_test(
+        "email",
+        db_path,
+        registry=ChannelRegistry({"email": FakeChannel(identity="fp-email")}),
+        now_fn=clock.now,
+        enable=enable,
+    )
+
+    assert outcome.confirmed
+    saved = store.get_channel("email")
+    assert (saved.confirmed_at, saved.enabled) == (clock.now(), enable)
+
+
 def test_confirm_with_a_test_id_requires_that_exact_accepted_test(
     tmp_path: Path,
 ) -> None:
