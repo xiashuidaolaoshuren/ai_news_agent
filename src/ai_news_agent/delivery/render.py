@@ -451,8 +451,8 @@ _WHATSAPP_EMAIL_CORE = (
     + _WHATSAPP_ASCII_TLD
 )
 _WHATSAPP_SCHEME_URL_RE = re.compile(
-    r"(?i)(?<![a-z0-9])(?:[a-z][a-z0-9+.\-]*://|"
-    r"(?:mailto|tel|sms|data|javascript|file):)\S*"
+    r"(?i)(?:[a-z][a-z0-9+.\-]*://|"
+    r"(?<![a-z0-9])(?:mailto|tel|sms|data|javascript|file):)\S*"
 )
 _WHATSAPP_WWW_RE = re.compile(r"(?i)(?<![a-z0-9])www\.\S*")
 _WHATSAPP_EMAIL_RE = re.compile(
@@ -470,7 +470,7 @@ _WHATSAPP_LINK_DETECT_RE = re.compile(
     r"(?<![a-z0-9])www\.|"
     rf"(?<![a-z0-9-]){_WHATSAPP_IPV4_CORE}{_WHATSAPP_PORT_OR_PATH}|"
     rf"(?<![a-z0-9-])(?:{_WHATSAPP_DOMAIN_CORE})(?![a-z0-9-])|"
-    rf"(?<![a-z0-9._%+-]){_WHATSAPP_EMAIL_CORE})"
+    rf"(?<![a-z0-9._%+-]){_WHATSAPP_EMAIL_CORE}(?![a-z0-9-]))"
 )
 
 

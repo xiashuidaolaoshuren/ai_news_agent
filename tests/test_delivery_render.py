@@ -1286,3 +1286,40 @@ def test_message_dataclasses_are_frozen_and_wecom_limit_constant() -> None:
         wecom.markdown = "changed"  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
         whatsapp.variables = {}  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("title", "must_exclude"),
+    [
+        ("Top 5https://example.com/x release notes", "https://"),
+        ("Upgrade pkg@v1.rc1 today", "http"),
+        ("Deploy owner/model@v1.beta2 weights", "http"),
+    ],
+)
+def test_r2_whatsapp_strip_and_detect_boundaries_match(
+    title: str, must_exclude: str
+) -> None:
+    entry = DigestEntry(
+        title=title,
+        source_kind=SourceKind.GITHUB,
+        source_id="gh-1",
+        source_name="GitHub",
+        source_url="https://github.com/example/repo",
+        summary="Summary text.",
+        why_it_matters="Matters.",
+        background_knowledge="Background.",
+        follow_up_action="read",
+    )
+    digest = Digest(generated_at=datetime(2026, 12, 26, 8, 5, tzinfo=UTC), entries=[entry])
+    run = ScheduledRun(
+        scheduled_date=date(2026, 12, 26),
+        status="generated",
+        collected_at=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+    )
+
+    msg = render_whatsapp(digest, run)
+
+    for value in msg.variables.values():
+        _assert_whatsapp_value_rules(value, 249)
+        assert must_exclude not in value.lower()
+    assert "Top 5" in msg.variables["3"] or "pkg@v1.rc1" in msg.variables["3"] or "owner/model@v1.beta2" in msg.variables["3"]

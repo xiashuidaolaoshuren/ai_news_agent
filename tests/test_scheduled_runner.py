@@ -4498,3 +4498,35 @@ def test_scheduled_check_skips_parent_delivery_reads_after_deadline(
     assert outcome.delivery_error == "deadline"
     assert len(get_schedule_calls) == 1
     assert inspect_calls == []
+
+
+def test_r2_inspect_delivery_work_stops_when_deadline_expires_mid_inspection(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(8, 0), timezone="UTC")
+    _seed_delivery_channel(db_path, "email")
+    now_mono = [100.0]
+    deadline = 100.1
+    channel_reads: list[str] = []
+    real_get_channel = ScheduleStore.get_channel
+
+    def slow_get_channel(self: ScheduleStore, name: str):  # noqa: ANN202
+        channel_reads.append(name)
+        result = real_get_channel(self, name)  # type: ignore[arg-type]
+        now_mono[0] += 0.2
+        return result
+
+    monkeypatch.setattr(ScheduleStore, "get_channel", slow_get_channel)
+    with pytest.raises(TimeoutError):
+        runner_module._inspect_delivery_work(
+            db_path,
+            date(2026, 12, 26),
+            deadline=deadline,
+            monotonic_fn=lambda: now_mono[0],
+        )
+
+    assert channel_reads == ["email"]

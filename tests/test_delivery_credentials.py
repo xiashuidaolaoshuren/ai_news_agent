@@ -1880,3 +1880,57 @@ def test_wecom_webhook_invalid_url_save_still_succeeds_and_clears_destination(
     record = store.get_delivery(record_id)
     assert record is not None
     assert record.status == "cancelled"
+
+
+def test_r2_wecom_save_with_malformed_settings_still_syncs_and_cancels_retry(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.wecom import wecom_destination_fingerprint
+    from ai_news_agent.scheduling import ScheduleStore
+
+    db = tmp_path / "wecom-sync-corrupt.db"
+    _init(db)
+    provider = _provider(db, {}, key=_key())
+    store = ScheduleStore(db)
+    url_a = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-corrupt-a"
+    url_b = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=wecom-corrupt-b"
+    fp_a = wecom_destination_fingerprint(url_a)
+    fp_b = wecom_destination_fingerprint(url_b)
+    provider.save("WECOM_WEBHOOK_URL", url_a)
+    channel = store.get_channel("wecom")
+    assert channel is not None
+    t0, record_id, _day = _seed_wecom_delivery(
+        db, fingerprint=fp_a, status="retryable"
+    )
+    store.save_channel(
+        channel.model_copy(update={"enabled": True, "confirmed_at": t0}), at=t0
+    )
+
+    # Corrupt settings_json on the wecom row directly.
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            "UPDATE delivery_channels SET settings_json = '{corrupt' WHERE channel = 'wecom'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Changing the webhook secret must STILL bump destination_fingerprint,
+    # clear confirmation, and cancel pending retries.
+    provider.save("WECOM_WEBHOOK_URL", url_b)
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT destination_fingerprint, confirmed_at FROM delivery_channels WHERE channel = 'wecom'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row["destination_fingerprint"] == f"v1:{fp_b}"
+    assert row["confirmed_at"] is None
+    record = store.get_delivery(record_id)
+    assert record is not None
+    assert record.status == "cancelled"
+    assert record.next_attempt_at is None

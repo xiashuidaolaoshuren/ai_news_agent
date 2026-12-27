@@ -456,17 +456,18 @@ class CredentialsProvider:
         self, conn: sqlite3.Connection, webhook_url: str | None
     ) -> None:
         """Keep the WeCom channel destination in sync with a raw secret edit."""
+        from ai_news_agent.delivery.channel import (
+            _version_number,
+            destination_identity,
+        )
         from ai_news_agent.delivery.wecom import wecom_destination_fingerprint
-        from ai_news_agent.scheduling.store import ScheduleStore
+        from ai_news_agent.scheduling.store import (
+            ScheduleStore,
+            _read_destination_version,
+            _write_destination_version,
+        )
 
         if not _table_exists(conn, "delivery_channels"):
-            return
-        store = ScheduleStore(self._db_path, conn=conn)
-        try:
-            existing = store.get_channel("wecom")
-        except (ValueError, TypeError):
-            return
-        if existing is None:
             return
         new_fp: str | None = None
         if webhook_url is not None:
@@ -474,6 +475,85 @@ class CredentialsProvider:
                 new_fp = wecom_destination_fingerprint(webhook_url)
             except (ValueError, TypeError):
                 new_fp = None
+        store = ScheduleStore(self._db_path, conn=conn)
+        try:
+            existing = store.get_channel("wecom")
+        except (ValueError, TypeError):
+            row = conn.execute(
+                "SELECT destination_fingerprint FROM delivery_channels WHERE channel = 'wecom'"
+            ).fetchone()
+            if row is None:
+                return
+            old_fp = row["destination_fingerprint"] if isinstance(row, sqlite3.Row) else row[0]
+            counter = _read_destination_version(conn, "wecom")
+            old_identity: str | None = None
+            old_version = 0
+            if isinstance(old_fp, str) and old_fp:
+                try:
+                    old_identity = destination_identity(old_fp)
+                    old_version = _version_number(old_fp)
+                except ValueError:
+                    old_identity = None
+            new_version: int | None = counter
+            if new_fp is None:
+                stored_fp = None
+                if old_fp is not None:
+                    new_version = max(counter or 0, old_version)
+            elif old_fp is not None and old_identity == destination_identity(new_fp):
+                stored_fp = old_fp
+                if counter is not None:
+                    new_version = max(counter, old_version)
+            elif old_fp is None and counter is None:
+                stored_fp = new_fp
+                new_version = 0
+            else:
+                next_v = max(counter or 0, old_version) + 1
+                stored_fp = f"v{next_v}:{destination_identity(new_fp)}"
+                new_version = next_v
+            if new_version is not None and new_version != counter:
+                _write_destination_version(conn, "wecom", new_version)
+            changed = old_fp is None or stored_fp != old_fp
+            if changed:
+                conn.execute(
+                    """
+                    UPDATE delivery_channels
+                    SET destination_fingerprint = ?, confirmed_at = NULL
+                    WHERE channel = 'wecom'
+                    """,
+                    (stored_fp,),
+                )
+            if _table_exists(conn, "delivery_records"):
+                now_iso = datetime.now(UTC).isoformat()
+                if stored_fp is None:
+                    conn.execute(
+                        """
+                        UPDATE delivery_records SET
+                          status = 'cancelled',
+                          next_attempt_at = NULL,
+                          updated_at = ?,
+                          error_summary = COALESCE(NULLIF(error_summary, ''), 'destination_changed')
+                        WHERE kind = 'scheduled' AND channel = 'wecom'
+                          AND status IN ('pending', 'retryable')
+                        """,
+                        (now_iso,),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE delivery_records SET
+                          status = 'cancelled',
+                          next_attempt_at = NULL,
+                          updated_at = ?,
+                          error_summary = COALESCE(NULLIF(error_summary, ''), 'destination_changed')
+                        WHERE kind = 'scheduled' AND channel = 'wecom'
+                          AND status IN ('pending', 'retryable')
+                          AND (destination_fingerprint IS NULL OR destination_fingerprint != ?)
+                        """,
+                        (now_iso, stored_fp),
+                    )
+            return
+        if existing is None:
+            return
         store.save_channel(
             existing.model_copy(
                 update={

@@ -433,11 +433,17 @@ def reconcile_interrupted_deliveries(
                         )
                     tx.commit()
 
-    if _deadline_passed(deadline, monotonic_fn):
+    retry_store = _bounded_schedule_store(db_path, deadline, monotonic_fn)
+    if retry_store is None:
         return outcomes
-    retryables = store.list_retryable_deliveries(kind="scheduled")
-    schedule = store.get_schedule()
-    if retryables and schedule is not None:
+    retryables = retry_store.list_retryable_deliveries(kind="scheduled")
+    if not retryables:
+        return outcomes
+    sched_store = _bounded_schedule_store(db_path, deadline, monotonic_fn)
+    if sched_store is None:
+        return outcomes
+    schedule = sched_store.get_schedule()
+    if schedule is not None:
         tz = ZoneInfo(schedule.timezone)
         local_today = now.astimezone(tz).date()
         expired: list[DeliveryRecord] = []
@@ -453,9 +459,10 @@ def reconcile_interrupted_deliveries(
             if record.next_attempt_at.astimezone(tz).date() > record.scheduled_date:
                 expired.append(record)
         if expired:
-            if _deadline_passed(deadline, monotonic_fn):
+            tx_store = _bounded_schedule_store(db_path, deadline, monotonic_fn)
+            if tx_store is None:
                 return outcomes
-            with store.immediate_transaction() as tx:
+            with tx_store.immediate_transaction() as tx:
                 for old in expired:
                     if old.id is None:
                         continue
@@ -597,7 +604,12 @@ def dispatch_scheduled(
             outcomes.append(_skip(name, "unreadable", day=scheduled_date))
             continue
         destination = readiness.destination
-        if destination_identity(config.destination_fingerprint) != destination.fingerprint:
+        try:
+            stored_identity = destination_identity(config.destination_fingerprint)
+        except ValueError:
+            outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
+            continue
+        if stored_identity != destination.fingerprint:
             slot = store.get_scheduled_delivery(scheduled_date, name)
             if (
                 slot is not None
@@ -1103,19 +1115,28 @@ def dispatch_scheduled(
             )
             continue
         destination = boundary_destination
-        now_boundary = _require_aware(now_fn(), "now_fn()")
+        fresh_schedule = store.get_schedule()
         try:
             post_config = store.get_channel(name)
         except (ValueError, TypeError):
             _undo_claim(store, claimed_id, claimed_attempt, previous)
             outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
             continue
+        now_boundary = _require_aware(now_fn(), "now_fn()")
+        if post_config is not None and post_config.destination_fingerprint is not None:
+            try:
+                post_identity = destination_identity(post_config.destination_fingerprint)
+            except ValueError:
+                _undo_claim(store, claimed_id, claimed_attempt, previous)
+                outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
+                continue
+        else:
+            post_identity = None
         if (
             post_config is None
             or post_config.destination_fingerprint is None
             or post_config.destination_fingerprint != claimed_fingerprint
-            or destination_identity(post_config.destination_fingerprint)
-            != destination.fingerprint
+            or post_identity != destination.fingerprint
         ):
             cancelled_record = _cancel_claim(
                 store, claimed_id, claimed_attempt, previous, now_boundary
@@ -1137,7 +1158,6 @@ def dispatch_scheduled(
             _undo_claim(store, claimed_id, claimed_attempt, previous)
             outcomes.append(_skip(name, "unconfirmed", day=scheduled_date))
             continue
-        fresh_schedule = store.get_schedule()
         if is_retry:
             if fresh_schedule is None:
                 _undo_claim(store, claimed_id, claimed_attempt, previous)
@@ -1218,6 +1238,8 @@ def dispatch_scheduled(
             claim_time=claim_time,
             result=result,
             response_now=response_now,
+            deadline=deadline,
+            monotonic_fn=monotonic_fn,
         )
         if finalized:
             if health_observer is not None:
@@ -1340,8 +1362,15 @@ def _finalize_scheduled(
     claim_time: datetime,
     result: SendResult,
     response_now: datetime,
+    deadline: float | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
 ) -> tuple[str, DeliveryRecord | None, bool]:
-    store = ScheduleStore(db_path)
+    if deadline is not None:
+        clock = monotonic_fn if monotonic_fn is not None else time.monotonic
+        remaining = deadline - clock()
+        store = ScheduleStore(db_path, timeout=max(0.05, min(5.0, remaining)))
+    else:
+        store = ScheduleStore(db_path)
     with store.immediate_transaction() as tx:
         current = tx.get_delivery(claimed_id)
         if (
@@ -1375,20 +1404,28 @@ def _finalize_scheduled(
             error_text = result.redacted_error or "temporary_failure"
             attempt = current.attempt_count
             schedule_now = tx.get_schedule()
+            invalid_config = False
             try:
                 config_now = tx.get_channel(current.channel)
             except (ValueError, TypeError):
                 config_now = None
+                invalid_config = True
             destination_changed = (
-                config_now is None
-                or config_now.destination_fingerprint is None
-                or config_now.destination_fingerprint
-                != current.destination_fingerprint
+                not invalid_config
+                and (
+                    config_now is None
+                    or config_now.destination_fingerprint is None
+                    or config_now.destination_fingerprint
+                    != current.destination_fingerprint
+                )
             )
             next_at: datetime | None = None
             status = "failed"
             summary = error_text
-            if destination_changed:
+            if invalid_config:
+                status = "failed"
+                summary = "invalid_config"
+            elif destination_changed:
                 status = "cancelled"
                 summary = "destination_changed"
             elif attempt < 3:
@@ -1398,17 +1435,19 @@ def _finalize_scheduled(
                     else timedelta(minutes=60)
                 )
                 delay = max(floor, result.retry_after or timedelta(0))
-                candidate: datetime | None
+                candidate: datetime | None = None
+                can_retry = False
                 try:
                     candidate = response_now + delay
+                    can_retry = (
+                        schedule_now is not None
+                        and current.scheduled_date is not None
+                        and can_start(schedule_now, current.scheduled_date, candidate)
+                    )
                 except (OverflowError, ValueError):
                     candidate = None
-                if (
-                    candidate is not None
-                    and schedule_now is not None
-                    and current.scheduled_date is not None
-                    and can_start(schedule_now, current.scheduled_date, candidate)
-                ):
+                    can_retry = False
+                if candidate is not None and can_retry:
                     next_at = candidate
                     status = "retryable"
             updated = current.model_copy(

@@ -609,33 +609,40 @@ class _DeliveryInspection:
 
 
 def _inspect_delivery_work(
-    db_path: Path, day: date, *, deadline: float | None = None
+    db_path: Path,
+    day: date,
+    *,
+    deadline: float | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
 ) -> _DeliveryInspection:
     """Inspect each persisted channel separately without suppressing errors."""
     from ai_news_agent.delivery.channel import CHANNEL_ORDER
 
+    has_enabled = False
+    invalid: list[str] = []
+    for name in CHANNEL_ORDER:
+        store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
+        try:
+            channel = store.get_channel(name)
+        except (ValueError, TypeError):
+            invalid.append(name)
+            continue
+        except TimeoutError:
+            raise
+        except Exception:
+            return _DeliveryInspection(store_failed=True)
+        if channel is not None and channel.enabled:
+            has_enabled = True
     try:
-        store = _bounded_store(db_path, deadline)
+        run_store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
+        run = run_store.get_run(day)
+        if run is not None and run.status == "generated" and run.run_id is not None:
+            usable_store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
+            has_usable = usable_store.find_usable_run_id(day) == run.run_id
+        else:
+            has_usable = False
     except TimeoutError:
         raise
-    try:
-        has_enabled = False
-        invalid: list[str] = []
-        for name in CHANNEL_ORDER:
-            try:
-                channel = store.get_channel(name)
-            except (ValueError, TypeError):
-                invalid.append(name)
-                continue
-            if channel is not None and channel.enabled:
-                has_enabled = True
-        run = store.get_run(day)
-        has_usable = (
-            run is not None
-            and run.status == "generated"
-            and run.run_id is not None
-            and store.find_usable_run_id(day) == run.run_id
-        )
     except Exception:
         return _DeliveryInspection(store_failed=True)
     return _DeliveryInspection(
@@ -930,11 +937,17 @@ def _llm_failure_row(
 _CLEANUP_DB_TIMEOUT_SECONDS = 0.25
 
 
-def _bounded_store(db_path: Path, deadline: float | None) -> ScheduleStore:
+def _bounded_store(
+    db_path: Path,
+    deadline: float | None,
+    *,
+    monotonic_fn: Callable[[], float] | None = None,
+) -> ScheduleStore:
     """Build a cleanup store whose SQLite busy wait cannot outlive ``deadline``."""
     if deadline is None:
         return ScheduleStore(db_path)
-    remaining = deadline - time.monotonic()
+    clock = monotonic_fn if monotonic_fn is not None else time.monotonic
+    remaining = deadline - clock()
     if remaining <= 0:
         raise TimeoutError("cleanup deadline exceeded")
     return ScheduleStore(
@@ -1725,7 +1738,9 @@ def run_scheduled_check(
         schedule: DigestSchedule | None = None
         store_failed = False
         try:
-            schedule = _bounded_store(db, deadline).get_schedule()
+            schedule = _bounded_store(
+                db, deadline, monotonic_fn=monotonic_fn
+            ).get_schedule()
         except TimeoutError:
             delivery_error = "deadline"
         except Exception:
@@ -1745,7 +1760,7 @@ def run_scheduled_check(
                 inspection: _DeliveryInspection | None
                 try:
                     inspection = _inspect_delivery_work(
-                        db, day, deadline=deadline
+                        db, day, deadline=deadline, monotonic_fn=monotonic_fn
                     )
                 except TimeoutError:
                     delivery_error = "deadline"

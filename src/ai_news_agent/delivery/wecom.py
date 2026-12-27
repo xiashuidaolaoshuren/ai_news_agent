@@ -219,10 +219,14 @@ def _parse_retry_after(response: httpx.Response) -> timedelta | None:
         when = when.astimezone(UTC)
     try:
         delay = when - datetime.now(UTC)
-    except (OverflowError, ValueError):
+    except OverflowError:
+        return timedelta.max
+    except ValueError:
         return None
     if delay <= timedelta(0):
         return timedelta(0)
+    if delay > timedelta(days=36500):
+        return timedelta.max
     return delay
 
 

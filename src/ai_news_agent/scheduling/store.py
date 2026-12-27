@@ -336,6 +336,11 @@ class ScheduleStore:
         if when.tzinfo is None or when.utcoffset() is None:
             raise ValueError("at must be timezone-aware")
         when = when.astimezone(UTC)
+        if self._bound_conn is None:
+            with self.immediate_transaction() as tx:
+                tx.save_channel(config, at=when)
+                tx.commit()
+            return
         with self._conn(write=True) as conn:
             row = conn.execute(
                 """
