@@ -72,11 +72,11 @@ Python paths are under `src/ai_news_agent/`. Existing paths were read on 2026-12
 | T9 | `scheduling/runner.py`, `cli.py` | modify | Dispatch after persistence; exit codes |
 | T10 | `api/auth.py`, `api/app.py`, `api/deps.py`, `services/composition.py` | modify | Loopback rule, router, and store wiring |
 | T10 | `api/routers/schedule.py`, `api/schemas/schedule.py`, `tests/test_api_schedule.py` | create | `/api/v1/schedule` |
-| T11 | `scheduling/setup_script.py`, `tests/test_setup_script.py` | create | `generate_setup_script` |
+| T11 | `scheduling/setup_script.py`, `scheduling/__init__.py`, `tests/test_setup_script.py` | create / modify | `generate_setup_script` and package re-export |
 | T11 | `README.md` | modify | Windows setup section |
 | T12 | `services/scheduled_chat.py`, `tests/test_scheduled_chat.py` | create | Start and continue chat |
-| T12 | `api/routers/history.py`, `api/schemas/history.py`, `history.py`, `history_search.py`, `services/digest_views.py`, `api/schemas/digests.py` | modify | Chat route, scheduled tag, scheduled and collection times |
-| T10, T12 | `frontend/src/api/generated/*` | regenerate | Client for the new routes |
+| T12 | `repositories/digest_store.py`, `repositories/unit_of_work.py`, `api/routers/history.py`, `api/routers/sessions.py`, `api/schemas/history.py`, `history.py`, `history_search.py`, `services/digest_views.py`, `api/schemas/digests.py` | modify | Chat route, scheduled tag, scheduled and collection times |
+| T10, T12 | `frontend/openapi.json`, `frontend/src/api/generated/*` | regenerate | OpenAPI spec and client for the new routes |
 | T13 | `frontend/src/vm/schedule.ts`, `frontend/src/stores/schedule.ts`, and their tests | create | `ScheduleVm`, `useScheduleStore` |
 | T14 | `frontend/src/components/settings/SchedulePanel.vue`, `ChannelCard.vue`, and their tests | create | Schedule tab |
 | T14 | `frontend/src/components/settings/SettingsDialog.vue`, `frontend/src/styles/settings.css` | modify | Tab entry and styles |
@@ -269,6 +269,7 @@ Backend first, because its recovery rules limit what the UI can promise.
   - Another website open in the owner's browser cannot trigger a test or a change.
   - Unknown timezones, unknown sources, and invalid TLS settings are rejected. A channel cannot be enabled until it is complete and confirmed, but an incomplete one can be saved and tested.
   - Changing a destination clears confirmation and cancels pending retries via the shared `ScheduleStore` edit path. Changing the SMTP host or port without a new password is refused (following T7's SMTP environment-password authorization rules).
+  - Remote mode refuses every control, whatever the client address. Confirming a test enables the channel unless the request says otherwise; a destination change turns it off. A schedule edit persists a date still owed. Fake mode sends nothing and returns no setup script.
 - **Compatibility:** existing routes keep their access rules, and CORS is unchanged.
 - **Blocked by:** T3, T5, T7, T11
 - **TDD suitable:** yes
@@ -277,7 +278,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T11 — Windows setup script
 
-- [ ] **Do:** Generate an inspectable PowerShell script that registers the 15-minute task, and document setup in the README.
+- [x] **Do:** Generate an inspectable PowerShell script that registers the 15-minute task, and document setup in the README.
 - **Category:** other — PowerShell setup script + docs
 - **Consumes:** T3 command contract.
 - **Produces:** `generate_setup_script(executable, working_directory, db_path) -> str`.
@@ -379,3 +380,5 @@ Backend first, because its recovery rules limit what the UI can promise.
 | 2026-12-26 | T4 extends the Juya confirmation gate for enforced caps (`source_settings.py`), preserves sanitized connector failure identity across crash recovery (`graph/state.py`, `graph/nodes/collect.py`), and supervises scheduled work across a process boundary | Material |
 | 2026-12-26 | T5 enforces destination-change cancellation in `ScheduleStore` shared by local edits; T9 reconciles interrupted submissions on every real locked check | Material |
 | 2026-12-26 | Clarified T7/T10 SMTP environment authorization: bind on first local setup only, re-enter on host or port changes, never inherit a deleted override's authorization | Material |
+| 2026-12-27 | T12 file map adds the history query, the unit of work schedule store, and the session router that builds digest views; the regenerate row lists `frontend/openapi.json` | Equivalent |
+| 2026-12-27 | T10 refuses all schedule controls in remote mode (a header-less local proxy cannot be detected), enables a channel on confirmation, turns it off on a destination change, persists an owed date on schedule edits, and keeps fake mode from sending or issuing a setup script | Material |

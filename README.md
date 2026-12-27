@@ -192,6 +192,46 @@ You can override toggles per message with natural language (`Give me today's AI 
 
 > **Juya targeting is website-only.** The legacy GitHub repo `jujuyaya/juya-ai-daily` is rejected with an actionable error pointing to `https://daily.juya.uk/` (see [`intent.py`](src/ai_news_agent/intent.py)).
 
+### Scheduled Digest Delivery (Windows)
+
+On Windows, the app never installs a background task automatically. Instead, you generate and inspect a PowerShell script and run it yourself to register a user-level Task Scheduler entry that runs `ai-news-agent scheduled-run --db-path <abs-path>` every 15 minutes.
+
+**Setup:**
+
+1. Open the local **Settings → Schedule** page (loopback only; remote clients cannot change schedule settings or fetch the setup script), configure your schedule and delivery channels, and download/copy the generated PowerShell setup script.
+2. Inspect the script before running it. It contains **no secrets** (it never embeds API keys, tokens, or passwords and does not read environment variables).
+3. Run the script in PowerShell:
+   ```powershell
+   powershell.exe -ExecutionPolicy Bypass -File .\setup-ai-news-agent-schedule.ps1
+   ```
+4. The registered task (`AI News Agent Scheduled Digest` in `\`) runs for the current user while signed in or locked (`Interactive`), without elevation (`Limited`) and without wake timers (`WakeToRun = False`). It recovers missed starts (`StartWhenAvailable`), skips overlapping runs (`IgnoreNew`), and stops after 30 minutes.
+5. **Working directory matters:** `.env` auto-loading and the default rotating log path (`logs/ai-news-agent.log`) both resolve relative to the current working directory. Always keep the task's working directory set to the same directory your service uses.
+6. **Re-running the script is safe:**
+   - If the existing task matches the desired settings, the script prints that it is up to date and exits without making changes.
+   - If the existing task carries the `[ai-news-agent:scheduled-digest:v1]` marker in its description and differs, the script prints every differing field (`current` vs. `desired`) and asks for confirmation before updating.
+   - If an unrelated task already exists with the same name (missing the ownership marker), the script refuses to modify it and exits `1`.
+7. To check what the scheduled runner would do without running generation or delivery:
+   ```powershell
+   uv run ai-news-agent scheduled-run --db-path C:\path\to\digest.sqlite --dry-run
+   ```
+
+**Removal:**
+
+Run in PowerShell:
+
+```powershell
+Unregister-ScheduledTask -TaskName 'AI News Agent Scheduled Digest'
+```
+
+Or open `taskschd.msc`, find `AI News Agent Scheduled Digest` in the root Task Scheduler Library folder (`\`), and delete it.
+
+**Where failures appear:**
+
+- **Settings → Schedule tab:** Keeps the last check time/status separate from the last delivery outcome. Successful hand-offs are reported as **accepted by provider** (never "delivered").
+- **Application log:** `logs/ai-news-agent.log` (relative to the task working directory, or overridden by `AI_NEWS_AGENT_LOG_PATH`).
+- **Windows Task Scheduler (`taskschd.msc`):** Check the task's **Last Run Result** column and **History** tab.
+- **CLI exit codes (`scheduled-run`):** `0` when not due, skipped because another check is running, quiet, generated, or dry run succeeded; `1` on runtime, lock, generation, or delivery failures (including `failed`, `unknown`, or deadline-skipped); `2` on invalid schedule configuration or CLI arguments.
+
 <details>
 <summary>Troubleshooting Bilibili HTTP 412</summary>
 
@@ -368,7 +408,7 @@ RUN_LIVE_BILIBILI=1 uv run pytest -m live tests/test_connectors_bilibili_live.py
   - **Bilibili:** Metadata-first at digest time; follow-up enrichment adds subtitles when available (`subtitle_unavailable` otherwise; see [`connectors/bilibili.py`](src/ai_news_agent/connectors/bilibili.py)).
 - **Tool layer:** Bounded iteration cap; fake mode does not run a real tool-calling model or live connector search.
 - **Web API:** Single-owner local/remote model (no multi-user accounts or visitor isolation); session search is lexical (embeddings/memory RAG are out of scope).
-- **Out of scope:** Scheduled runs, cloud deployment automation, arXiv / generic RSS connectors, vector RAG.
+- **Out of scope:** Linux/macOS scheduling, cloud deployment automation, arXiv / generic RSS connectors, vector RAG.
 
 ---
 
