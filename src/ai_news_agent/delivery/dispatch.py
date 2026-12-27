@@ -1726,6 +1726,30 @@ def send_test(
         )
 
 
+def _adopt_tested_destination(
+    tx: ScheduleStore, record: DeliveryRecord, at: datetime
+) -> str | None:
+    """Give a channel without a destination the one an accepted test used.
+
+    Returns the fingerprint as the store saved it (possibly versioned), or None
+    when nothing was saved. A destination already set is never replaced.
+    """
+    try:
+        config = tx.get_channel(record.channel)
+    except (ValueError, TypeError):
+        return None
+    if config is None or config.destination_fingerprint is not None:
+        return None
+    tx.save_channel(
+        config.model_copy(
+            update={"destination_fingerprint": record.destination_fingerprint}
+        ),
+        at=at,
+    )
+    saved = tx.get_channel(record.channel)
+    return saved.destination_fingerprint if saved is not None else None
+
+
 def _finalize_test(
     db_path: str | Path,
     *,
@@ -1754,6 +1778,11 @@ def _finalize_test(
                     "updated_at": response_now,
                 }
             )
+            saved_fp = _adopt_tested_destination(tx, current, response_now)
+            if saved_fp is not None:
+                updated = updated.model_copy(
+                    update={"destination_fingerprint": saved_fp}
+                )
         elif result.kind == "unknown":
             updated = current.model_copy(
                 update={
@@ -1792,11 +1821,12 @@ def confirm_test(
     *,
     registry: ChannelRegistry,
     now_fn: Callable[[], datetime] = _utc_now,
+    test_id: int | None = None,
 ) -> ConfirmOutcome:
     """Confirm the current destination after an accepted test, atomically.
 
     Never enables the channel and never accepts a test for a different
-    destination fingerprint.
+    destination fingerprint. With ``test_id``, only that test counts.
     """
     now = _require_aware(now_fn(), "now_fn()")
     store = ScheduleStore(db_path)
@@ -1838,7 +1868,17 @@ def confirm_test(
         if current.destination_fingerprint != checked_fp:
             tx.commit()
             return ConfirmOutcome(False, "destination_changed")
-        if tx.find_accepted_test_delivery(channel, checked_fp) is None:
+        if test_id is None:
+            test = tx.find_accepted_test_delivery(channel, checked_fp)
+        else:
+            test = tx.get_delivery(test_id)
+        if (
+            test is None
+            or test.kind != "test"
+            or test.channel != channel
+            or test.status != "accepted"
+            or test.destination_fingerprint != checked_fp
+        ):
             tx.commit()
             return ConfirmOutcome(False, "test_not_accepted")
         updated = current.model_copy(update={"confirmed_at": now})

@@ -17,7 +17,8 @@ from fastapi.testclient import TestClient
 from ai_news_agent.access import AccessConfig
 from ai_news_agent.api.app import create_app
 from ai_news_agent.credentials import DELIVERY_CREDENTIAL_NAMES
-from ai_news_agent.delivery.channel import CHANNEL_ORDER
+from ai_news_agent.delivery.channel import CHANNEL_ORDER, SendResult
+from ai_news_agent.models import Digest, DigestEntry, FollowUpAction, SourceKind
 from ai_news_agent.scheduling.models import (
     ChannelConfig,
     DeliveryRecord,
@@ -26,7 +27,9 @@ from ai_news_agent.scheduling.models import (
     ScheduledRun,
 )
 from ai_news_agent.scheduling.store import ScheduleStore
+from ai_news_agent.scheduling.timing import due_target
 from ai_news_agent.services.composition import Application, build_application
+from ai_news_agent.storage import DigestStore
 
 BASE = "/api/v1/schedule"
 LOCAL_URL = "http://127.0.0.1:8765"
@@ -66,7 +69,7 @@ CONTROLS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("PUT", "/channels/email/enabled", {"enabled": False}),
     ("DELETE", "/secrets/SMTP_PASSWORD", None),
     ("POST", "/channels/email/test", None),
-    ("POST", "/channels/email/confirm", {}),
+    ("POST", "/channels/email/confirm", {"test_id": 1}),
     ("GET", "/dry-run", None),
     ("GET", "/setup-script", None),
 ]
@@ -124,10 +127,22 @@ def _channel(client: TestClient, name: str) -> dict[str, Any]:
     return next(row for row in channels if row["channel"] == name)
 
 
+def _confirm(client: TestClient, name: str, tested: Any, **body: Any):
+    return client.post(
+        f"{BASE}/channels/{name}/confirm",
+        json={"test_id": tested.json()["test_id"], **body},
+    )
+
+
+def _test_and_confirm(client: TestClient, name: str, **body: Any):
+    tested = client.post(f"{BASE}/channels/{name}/test")
+    assert tested.json()["status"] == "accepted", tested.text
+    return _confirm(client, name, tested, **body)
+
+
 def _activate_email(client: TestClient) -> None:
     assert client.put(f"{BASE}/channels/email", json=EMAIL_BODY).status_code == 200
-    assert client.post(f"{BASE}/channels/email/test").json()["status"] == "accepted"
-    assert client.post(f"{BASE}/channels/email/confirm", json={}).status_code == 200
+    assert _test_and_confirm(client, "email").status_code == 200
 
 
 def _assert_no_secrets(text: str) -> None:
@@ -394,6 +409,211 @@ def test_edit_persists_a_date_still_owed(tmp_path: Path) -> None:
     assert datetime.fromisoformat(status["next_due_at"]) == owed_at
 
 
+def _put_at(
+    application: Application, now: datetime, at_time: str, *, enabled: bool = True
+) -> None:
+    client = _client(_at(application, now))
+    body = {**SCHEDULE_BODY, "enabled": enabled, "time": at_time, "timezone": "UTC"}
+    response = client.put(BASE, json=body)
+    assert response.status_code == 200, response.text
+
+
+def _seed_daily(application: Application, at_time: str) -> None:
+    application.schedule_store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=at_time,
+            timezone="UTC",
+            active_from=NOW - timedelta(days=2),
+        )
+    )
+
+
+def test_edit_rebases_a_superseded_failed_row_to_the_owed_instant(
+    tmp_path: Path,
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    day = NOW.date()
+    _seed_daily(application, "08:00")
+    failed = ScheduledRun(
+        scheduled_date=day,
+        status="failed",
+        generation_attempts=1,
+        reason="timeout",
+        scheduled_for=NOW.replace(hour=8),
+    )
+    store.save_run(failed)
+    _put_at(application, NOW.replace(hour=8, minute=10), "08:00", enabled=False)
+    _put_at(application, NOW.replace(hour=8, minute=15), "09:00")
+    later = NOW.replace(hour=9, minute=5)
+    owed_at = NOW.replace(hour=9)
+    target = due_target(store.get_schedule(), store.list_runs(), later)
+    assert (target.scheduled_date, target.scheduled_for) == (day, owed_at)
+    edit = {**SCHEDULE_BODY, "time": "07:00", "timezone": "UTC"}
+    client = _client(_at(application, later))
+
+    preview = client.post(f"{BASE}/preview", json=edit).json()
+    assert store.get_run(day) == failed
+    assert client.put(BASE, json=edit).status_code == 200
+
+    assert preview["owed_date"] == day.isoformat()
+    assert datetime.fromisoformat(preview["next_due_at"]) == owed_at
+    assert store.get_run(day) == failed.model_copy(update={"scheduled_for": owed_at})
+    target = due_target(store.get_schedule(), store.list_runs(), later)
+    assert (target.scheduled_date, target.scheduled_for) == (day, owed_at)
+
+
+def test_edit_rebases_a_superseded_pending_row_to_the_owed_instant(
+    tmp_path: Path,
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    day = NOW.date()
+    _seed_daily(application, "08:00")
+    _put_at(application, NOW.replace(hour=9), "11:00")
+    _put_at(application, NOW.replace(hour=9, minute=30), "11:00", enabled=False)
+    _put_at(application, NOW.replace(hour=10), "11:00")
+
+    _put_at(application, NOW, "15:00")
+
+    owed_at = NOW.replace(hour=11)
+    assert store.get_run(day).scheduled_for == owed_at
+    target = due_target(store.get_schedule(), store.list_runs(), NOW)
+    assert (target.scheduled_date, target.scheduled_for) == (day, owed_at)
+
+
+@pytest.mark.parametrize(
+    "change", [{"time": "18:00"}, {"enabled": False}], ids=["time", "disable"]
+)
+def test_edit_records_dates_the_old_schedule_already_missed(
+    tmp_path: Path, change: dict[str, Any]
+) -> None:
+    application = _at(_app(tmp_path), NOW)
+    store = application.schedule_store
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day="08:00",
+            timezone="UTC",
+            active_from=NOW - timedelta(days=3),
+        )
+    )
+    absent, failed_day = date(2026, 3, 8), date(2026, 3, 9)
+    failed = ScheduledRun(
+        scheduled_date=failed_day,
+        status="failed",
+        generation_attempts=1,
+        reason="timeout",
+        scheduled_for=datetime(2026, 3, 9, 8, 0, tzinfo=UTC),
+    )
+    store.save_run(failed)
+    client = _client(application)
+    edit = {**SCHEDULE_BODY, "time": "08:00", "timezone": "UTC", **change}
+
+    assert client.post(f"{BASE}/preview", json=edit).status_code == 200
+    assert store.list_runs() == {failed_day: failed}
+    assert client.put(BASE, json=edit).status_code == 200
+
+    assert store.get_run(absent) == ScheduledRun(
+        scheduled_date=absent,
+        status="missed",
+        scheduled_for=datetime(2026, 3, 8, 8, 0, tzinfo=UTC),
+    )
+    assert store.get_run(failed_day) == failed.model_copy(update={"status": "missed"})
+
+
+def test_edit_leaves_digested_and_generating_dates_alone(tmp_path: Path) -> None:
+    application = _at(_app(tmp_path), NOW)
+    store = application.schedule_store
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day="08:00",
+            timezone="UTC",
+            active_from=NOW - timedelta(days=3),
+        )
+    )
+    digested, generating_day = date(2026, 3, 8), date(2026, 3, 9)
+    _seed_usable_digest(application, digested)
+    rows = {
+        digested: ScheduledRun(
+            scheduled_date=digested, status="failed", generation_attempts=1
+        ),
+        generating_day: ScheduledRun(
+            scheduled_date=generating_day, status="generating", generation_attempts=1
+        ),
+    }
+    for row in rows.values():
+        store.save_run(row)
+
+    _put_at(application, NOW, "18:00", enabled=False)
+
+    assert store.list_runs() == rows
+
+
+def test_timezone_edit_after_midnight_does_not_reopen_the_missed_date(
+    tmp_path: Path,
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    # 00:05 on 2026-03-10 in Shanghai, still 2026-03-09 in New York.
+    now = datetime(2026, 3, 9, 16, 5, tzinfo=UTC)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day="08:00",
+            timezone="Asia/Shanghai",
+            active_from=now - timedelta(days=2),
+        )
+    )
+    day = date(2026, 3, 9)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="failed",
+            generation_attempts=1,
+            scheduled_for=datetime(2026, 3, 9, 0, 0, tzinfo=UTC),
+        )
+    )
+    client = _client(_at(application, now))
+    edit = {**SCHEDULE_BODY, "time": "20:00", "timezone": "America/New_York"}
+    next_at = datetime(2026, 3, 11, 0, 0, tzinfo=UTC)
+
+    preview = client.post(f"{BASE}/preview", json=edit).json()
+    assert client.put(BASE, json=edit).status_code == 200
+
+    assert datetime.fromisoformat(preview["next_due_at"]) == next_at
+    assert store.get_run(day).status == "missed"
+    assert store.get_schedule().active_from == next_at
+
+
+def _seed_usable_digest(application: Application, day: date) -> None:
+    digests = DigestStore(application.db_path)
+    run_id = digests.save_run(
+        requested_at=NOW,
+        timeframe="today",
+        topics=["RAG"],
+        connector_names=["github"],
+        scheduled_date=day,
+    )
+    entry = DigestEntry(
+        source_kind=SourceKind.GITHUB,
+        source_id="repo",
+        title="Title",
+        source_name="GitHub",
+        source_url="https://github.com/a/repo",
+        summary="S",
+        why_it_matters="W",
+        background_knowledge="B",
+        follow_up_action=FollowUpAction.READ,
+    )
+    digests.save_digest(
+        run_id,
+        Digest(generated_at=NOW, entries=[entry], topics=["RAG"], timeframe="today"),
+    )
+
+
 def test_dry_run_reports_without_changing_anything(tmp_path: Path) -> None:
     application = _app(tmp_path)
     client = _client(application)
@@ -513,14 +733,15 @@ def test_email_setup_test_confirm_and_enable(tmp_path: Path) -> None:
     assert "authorized_host" not in saved.text
     enable = client.put(f"{BASE}/channels/email/enabled", json={"enabled": True})
     assert enable.status_code == 400
-    assert client.post(f"{BASE}/channels/email/confirm", json={}).status_code == 409
+    untested = client.post(f"{BASE}/channels/email/confirm", json={"test_id": 1})
+    assert untested.status_code == 409
 
     tested = client.post(f"{BASE}/channels/email/test")
     assert tested.status_code == 200
     assert tested.json()["status"] == "accepted"
     assert _channel(client, "email")["state"] == "awaiting_confirmation"
 
-    confirmed = client.post(f"{BASE}/channels/email/confirm", json={})
+    confirmed = _confirm(client, "email", tested)
     assert confirmed.status_code == 200
     assert confirmed.json()["state"] == "active"
     assert confirmed.json()["enabled"] is True
@@ -540,9 +761,7 @@ def test_email_setup_test_confirm_and_enable(tmp_path: Path) -> None:
 def test_confirm_without_enabling_leaves_the_channel_off(tmp_path: Path) -> None:
     client = _client(_app(tmp_path))
     client.put(f"{BASE}/channels/email", json=EMAIL_BODY)
-    client.post(f"{BASE}/channels/email/test")
-
-    response = client.post(f"{BASE}/channels/email/confirm", json={"enable": False})
+    response = _test_and_confirm(client, "email", enable=False)
 
     assert response.status_code == 200
     assert (response.json()["state"], response.json()["enabled"]) == ("off", False)
@@ -568,7 +787,8 @@ def test_unconfigured_channel_cannot_be_tested_or_confirmed(tmp_path: Path) -> N
     client = _client(_app(tmp_path))
 
     assert client.post(f"{BASE}/channels/wecom/test").status_code == 400
-    assert client.post(f"{BASE}/channels/wecom/confirm", json={}).status_code == 409
+    confirm = client.post(f"{BASE}/channels/wecom/confirm", json={"test_id": 1})
+    assert confirm.status_code == 409
     enable = client.put(f"{BASE}/channels/wecom/enabled", json={"enabled": True})
     assert enable.status_code == 400
 
@@ -700,8 +920,7 @@ def test_wecom_webhook_is_write_only_and_replacing_it_turns_the_channel_off(
     assert saved.status_code == 200, saved.text
     assert saved.json()["state"] == "needs_test"
     assert "hook-secret" not in saved.text
-    client.post(f"{BASE}/channels/wecom/test")
-    client.post(f"{BASE}/channels/wecom/confirm", json={})
+    _test_and_confirm(client, "wecom")
 
     kept = client.put(f"{BASE}/channels/wecom", json={})
     assert kept.json()["state"] == "active"
@@ -723,8 +942,7 @@ def test_wecom_environment_webhook_is_fingerprinted_and_restored_after_delete(
     assert env_fingerprint is not None
 
     client.put(f"{BASE}/channels/wecom", json={"webhook_url": WEBHOOK_2})
-    client.post(f"{BASE}/channels/wecom/test")
-    client.post(f"{BASE}/channels/wecom/confirm", json={})
+    _test_and_confirm(client, "wecom")
     deleted = client.delete(f"{BASE}/secrets/WECOM_WEBHOOK_URL")
 
     assert deleted.status_code == 204
@@ -732,8 +950,86 @@ def test_wecom_environment_webhook_is_fingerprinted_and_restored_after_delete(
     config = store.get_channel("wecom")
     assert config.enabled is False
     assert config.destination_fingerprint.endswith(env_fingerprint)
+    assert _test_and_confirm(client, "wecom").status_code == 200
+
+
+def test_environment_only_webhook_can_be_tested_and_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WECOM_WEBHOOK_URL", WEBHOOK)
+    client = _client(_app(tmp_path))
+
+    tested = client.post(f"{BASE}/channels/wecom/test")
+    assert tested.json()["status"] == "accepted"
+    assert _channel(client, "wecom")["state"] == "awaiting_confirmation"
+    confirmed = _confirm(client, "wecom", tested)
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["state"] == "active"
+    monkeypatch.setenv("WECOM_WEBHOOK_URL", WEBHOOK_2)
+    assert _channel(client, "wecom")["state"] == "needs_test"
+    moved = client.post(f"{BASE}/channels/wecom/test")
+    assert moved.status_code == 409
+    assert moved.json()["detail"] == "The destination changed; save the channel again"
+
+
+def test_rejected_environment_test_leaves_the_destination_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WECOM_WEBHOOK_URL", WEBHOOK)
+    application = _app(tmp_path)
+    client = _client(application)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "ai_news_agent.services.composition._FakeSendChannel.send",
+            lambda self, message, destination: SendResult.permanent(
+                error_code="invalid_request", error_summary="rejected"
+            ),
+        )
+        assert client.post(f"{BASE}/channels/wecom/test").json()["status"] == "failed"
+
+    config = application.schedule_store.get_channel("wecom")
+    assert config.destination_fingerprint is None
+    monkeypatch.setenv("WECOM_WEBHOOK_URL", WEBHOOK_2)
     assert client.post(f"{BASE}/channels/wecom/test").json()["status"] == "accepted"
-    assert client.post(f"{BASE}/channels/wecom/confirm", json={}).status_code == 200
+    assert _channel(client, "wecom")["state"] == "awaiting_confirmation"
+
+
+def test_confirm_applies_only_to_the_named_test(tmp_path: Path) -> None:
+    client = _client(_app(tmp_path))
+    client.put(f"{BASE}/channels/wecom", json={"webhook_url": WEBHOOK})
+    tested_a = client.post(f"{BASE}/channels/wecom/test")
+    client.put(f"{BASE}/channels/wecom", json={"webhook_url": WEBHOOK_2})
+    assert _channel(client, "wecom")["pending_test_id"] is None
+    tested_b = client.post(f"{BASE}/channels/wecom/test")
+    id_a, id_b = tested_a.json()["test_id"], tested_b.json()["test_id"]
+    assert id_a != id_b
+    assert _channel(client, "wecom")["pending_test_id"] == id_b
+    status = client.get(f"{BASE}/status")
+    assert "pending_test_id" not in status.text
+
+    stale = _confirm(client, "wecom", tested_a)
+    unknown = client.post(f"{BASE}/channels/wecom/confirm", json={"test_id": 9999})
+
+    assert (stale.status_code, unknown.status_code) == (409, 409)
+    assert _channel(client, "wecom")["state"] == "awaiting_confirmation"
+    confirmed = _confirm(client, "wecom", tested_b)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["state"] == "active"
+    assert confirmed.json()["pending_test_id"] is None
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"test_id": 0}, {"test_id": 2**53}], ids=["missing", "zero", "huge"]
+)
+def test_confirm_requires_a_valid_test_id(
+    tmp_path: Path, body: dict[str, Any]
+) -> None:
+    client = _client(_app(tmp_path))
+
+    response = client.post(f"{BASE}/channels/email/confirm", json=body)
+
+    assert response.status_code == 400, response.text
 
 
 def test_whatsapp_destination_changes_but_not_credentials_clear_confirmation(
@@ -751,8 +1047,7 @@ def test_whatsapp_destination_changes_but_not_credentials_clear_confirmation(
     )
     assert saved.status_code == 200, saved.text
     assert TWILIO_TOKEN not in saved.text and TWILIO_SID not in saved.text
-    client.post(f"{BASE}/channels/whatsapp/test")
-    client.post(f"{BASE}/channels/whatsapp/confirm", json={})
+    _test_and_confirm(client, "whatsapp")
 
     rotated = client.put(
         f"{BASE}/channels/whatsapp", json={**body, "auth_token": "rotated-token"}

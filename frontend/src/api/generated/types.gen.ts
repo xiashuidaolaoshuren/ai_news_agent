@@ -9,6 +9,10 @@ export type ClientOptions = {
  */
 export type ChannelConfirmIn = {
     /**
+     * Test Id
+     */
+    test_id: number;
+    /**
      * Enable
      */
     enable?: boolean;
@@ -69,6 +73,10 @@ export type ChannelOut = {
      */
     reason: string | null;
     settings: ChannelSettingsOut;
+    /**
+     * Pending Test Id
+     */
+    pending_test_id?: number | null;
 };
 
 /**
@@ -153,6 +161,10 @@ export type ChannelTestOut = {
      * Error
      */
     error: string | null;
+    /**
+     * Test Id
+     */
+    test_id: number;
 };
 
 /**
@@ -3244,7 +3256,7 @@ export type TestChannelApiV1ScheduleChannelsChannelTestPostResponses = {
 export type TestChannelApiV1ScheduleChannelsChannelTestPostResponse = TestChannelApiV1ScheduleChannelsChannelTestPostResponses[keyof TestChannelApiV1ScheduleChannelsChannelTestPostResponses];
 
 export type ConfirmChannelApiV1ScheduleChannelsChannelConfirmPostData = {
-    body?: ChannelConfirmIn;
+    body: ChannelConfirmIn;
     path: {
         /**
          * Channel

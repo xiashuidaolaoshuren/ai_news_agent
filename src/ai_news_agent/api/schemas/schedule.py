@@ -122,6 +122,7 @@ class ChannelSettingsOut(_Model):
 
 class ChannelOut(ChannelStatusOut):
     settings: ChannelSettingsOut
+    pending_test_id: int | None = None
 
 
 class ChannelListOut(_Model):
@@ -156,6 +157,7 @@ class ChannelEnabledIn(_Model):
 
 
 class ChannelConfirmIn(_Model):
+    test_id: int = Field(ge=1, le=2**53 - 1)
     enable: bool = True
 
 
@@ -163,6 +165,7 @@ class ChannelTestOut(_Model):
     channel: ChannelName
     status: DeliveryStatus
     error: str | None
+    test_id: int
 
 
 class DryRunOut(_Model):

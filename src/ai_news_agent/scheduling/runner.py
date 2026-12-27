@@ -28,7 +28,7 @@ from ai_news_agent.scheduling.timing import (
     can_start,
     due_target,
     effective_due_instant,
-    missed_dates,
+    missed_run_rows,
 )
 from ai_news_agent.source_settings import SourceSettingsService
 from ai_news_agent.storage import DigestStore
@@ -1381,19 +1381,8 @@ def _mark_missed_dates(
     now_utc: datetime,
 ) -> None:
     store = ScheduleStore(db_path)
-    for missed_day in missed_dates(schedule, runs, now_utc):
-        existing = runs.get(missed_day)
-        if existing is None:
-            store.save_run(
-                ScheduledRun(
-                    scheduled_date=missed_day,
-                    status="missed",
-                    generation_attempts=0,
-                    scheduled_for=effective_due_instant(schedule, missed_day),
-                )
-            )
-        elif existing.status != "missed":
-            store.save_run(existing.model_copy(update={"status": "missed"}))
+    for row in missed_run_rows(schedule, runs, now_utc).values():
+        store.save_run(row)
 
 
 def _stop_worker(proc: Any, *, deadline: float | None = None) -> None:

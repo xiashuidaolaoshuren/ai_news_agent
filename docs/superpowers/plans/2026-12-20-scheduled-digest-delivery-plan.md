@@ -269,7 +269,7 @@ Backend first, because its recovery rules limit what the UI can promise.
   - Another website open in the owner's browser cannot trigger a test or a change.
   - Unknown timezones, unknown sources, and invalid TLS settings are rejected. A channel cannot be enabled until it is complete and confirmed, but an incomplete one can be saved and tested.
   - Changing a destination clears confirmation and cancels pending retries via the shared `ScheduleStore` edit path. Changing the SMTP host or port without a new password is refused (following T7's SMTP environment-password authorization rules).
-  - Remote mode refuses every control, whatever the client address. Confirming a test enables the channel unless the request says otherwise; a destination change turns it off. A schedule edit persists a date still owed. Fake mode sends nothing and returns no setup script.
+  - Remote mode refuses every control, whatever the client address. Confirming a test names the accepted `test_id` (also exposed as `pending_test_id` on local channel reads) and enables the channel unless the request says otherwise; a destination change turns it off. A schedule edit records already-missed dates first and persists any date still owed. Fake mode sends nothing and returns no setup script.
 - **Compatibility:** existing routes keep their access rules, and CORS is unchanged.
 - **Blocked by:** T3, T5, T7, T11
 - **TDD suitable:** yes
@@ -382,3 +382,4 @@ Backend first, because its recovery rules limit what the UI can promise.
 | 2026-12-26 | Clarified T7/T10 SMTP environment authorization: bind on first local setup only, re-enter on host or port changes, never inherit a deleted override's authorization | Material |
 | 2026-12-27 | T12 file map adds the history query, the unit of work schedule store, and the session router that builds digest views; the regenerate row lists `frontend/openapi.json` | Equivalent |
 | 2026-12-27 | T10 refuses all schedule controls in remote mode (a header-less local proxy cannot be detected), enables a channel on confirmation, turns it off on a destination change, persists an owed date on schedule edits, and keeps fake mode from sending or issuing a setup script | Material |
+| 2026-12-27 | T10 confirmation names the accepted test it confirms (`test_id`, with `pending_test_id` on local channel reads), so one tab cannot confirm another tab's destination; T5 binds a channel with no saved destination when its test is accepted, so an environment WeCom webhook can be confirmed; schedule edits record already-missed dates first. T13/T14 send `test_id` | Material |

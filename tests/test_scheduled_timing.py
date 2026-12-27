@@ -467,6 +467,28 @@ def test_missed_dates_ignores_stale_generating_rows() -> None:
     assert missed_dates(schedule, runs, now) == ()
 
 
+def test_missed_run_rows_returns_only_the_rows_that_change() -> None:
+    from ai_news_agent.scheduling.timing import missed_run_rows
+
+    active = datetime(2026, 6, 14, 0, 0, tzinfo=UTC)  # 08:00 Shanghai Jun 14
+    schedule = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI, active_from=active)
+    failed = _run(
+        date(2026, 6, 15), status="failed", generation_attempts=1, reason="timeout"
+    )
+    runs = {
+        date(2026, 6, 15): failed,
+        date(2026, 6, 16): _run(date(2026, 6, 16), status="generating"),
+    }
+    now = datetime(2026, 6, 17, 1, 0, tzinfo=UTC)  # 09:00 Shanghai Jun 17
+
+    assert missed_run_rows(schedule, runs, now) == {
+        date(2026, 6, 14): _run(
+            date(2026, 6, 14), status="missed", scheduled_for=active
+        ),
+        date(2026, 6, 15): failed.model_copy(update={"status": "missed"}),
+    }
+
+
 # --- apply_schedule_edit ---
 
 

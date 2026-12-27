@@ -73,6 +73,7 @@ from ai_news_agent.scheduling.store import ScheduleStore
 from ai_news_agent.scheduling.timing import (
     ScheduleEditResult,
     apply_schedule_edit,
+    missed_run_rows,
     next_due,
 )
 from ai_news_agent.services.composition import Application
@@ -182,6 +183,7 @@ def _channel_view(application: Application, name: ChannelName) -> dict[str, Any]
         "confirmed_at": None,
         "reason": None,
         "settings": {},
+        "pending_test_id": None,
     }
     store = application.schedule_store
     try:
@@ -207,8 +209,10 @@ def _channel_view(application: Application, name: ChannelName) -> dict[str, Any]
         view["state"] = "needs_test"
     elif config.confirmed_at is not None:
         view["state"] = "active" if config.enabled else "off"
-    elif store.find_accepted_test_delivery(name, config.destination_fingerprint):
-        view["state"] = "awaiting_confirmation"
+    elif test := store.find_accepted_test_delivery(
+        name, config.destination_fingerprint
+    ):
+        view.update(state="awaiting_confirmation", pending_test_id=test.id)
     else:
         view["state"] = "needs_test"
     return view
@@ -302,7 +306,7 @@ def get_status(
     channels = []
     for name in CHANNEL_ORDER:
         view = _channel_view(application, name)
-        del view["settings"]
+        del view["settings"], view["pending_test_id"]
         channels.append(view)
     return {
         "can_manage": local_control_denial(request.scope, application.access) is None,
@@ -382,23 +386,35 @@ def _schedule_out(schedule: DigestSchedule) -> dict[str, Any]:
 
 def _plan_edit(
     store: ScheduleStore, new: DigestSchedule, now: datetime
-) -> tuple[DigestSchedule, ScheduleEditResult, ScheduledRun | None]:
-    """Return the schedule to save, the edit result, and the owed row to write."""
+) -> tuple[DigestSchedule, ScheduleEditResult, dict[date, ScheduledRun]]:
+    """Return the schedule to save, the edit result, and the run rows to write."""
+    old = store.get_schedule()
     runs = store.list_runs()
-    result = apply_schedule_edit(store.get_schedule(), new, runs, now)
-    owed: ScheduledRun | None = None
+    changed: dict[date, ScheduledRun] = {}
+    if old is not None:
+        # Record what the old schedule already missed before it is replaced.
+        changed = {
+            day: row
+            for day, row in missed_run_rows(old, runs, now).items()
+            if store.find_usable_run_id(day) is None
+        }
+        runs.update(changed)
+    result = apply_schedule_edit(old, new, runs, now)
     if result.owed_date is not None:
         run = runs.get(result.owed_date)
         if run is None:
-            owed = ScheduledRun(
+            changed[result.owed_date] = ScheduledRun(
                 scheduled_date=result.owed_date,
                 status="pending",
                 scheduled_for=result.owed_scheduled_for,
             )
-        elif run.scheduled_for is None:
-            owed = run.model_copy(update={"scheduled_for": result.owed_scheduled_for})
+        elif run.scheduled_for != result.owed_scheduled_for:
+            # Only the instant moves; status and attempts keep their limits.
+            changed[result.owed_date] = run.model_copy(
+                update={"scheduled_for": result.owed_scheduled_for}
+            )
     saved = new.model_copy(update={"active_from": result.active_from})
-    return saved, result, owed
+    return saved, result, changed
 
 
 @router.get("", response_model=ScheduleOut)
@@ -414,10 +430,10 @@ def save_schedule(
 ) -> dict[str, Any]:
     new = _schedule_from(body)
     with application.schedule_store.immediate_transaction() as tx:
-        saved, _result, owed = _plan_edit(tx, new, _now(application))
+        saved, _result, changed = _plan_edit(tx, new, _now(application))
         tx.save_schedule(saved)
-        if owed is not None:
-            tx.save_run(owed)
+        for row in changed.values():
+            tx.save_run(row)
         tx.commit()
     return _schedule_out(saved)
 
@@ -428,10 +444,8 @@ def preview_schedule(
 ) -> dict[str, Any]:
     store = application.schedule_store
     now = _now(application)
-    saved, result, owed = _plan_edit(store, _schedule_from(body), now)
-    runs = store.list_runs()
-    if owed is not None:
-        runs[owed.scheduled_date] = owed
+    saved, result, changed = _plan_edit(store, _schedule_from(body), now)
+    runs = {**store.list_runs(), **changed}
     return {
         "next_due_at": next_due(saved, runs, now),
         "owed_date": result.owed_date,
@@ -667,13 +681,18 @@ def test_channel(
         if reason in _TEST_BAD_REQUEST:
             _bad_request(outcome.detail or _TEST_BAD_REQUEST[reason])
         _conflict(_TEST_CONFLICT.get(reason, "The test was not sent"))
-    return {"channel": channel, "status": outcome.status, "error": outcome.detail}
+    return {
+        "channel": channel,
+        "status": outcome.status,
+        "error": outcome.detail,
+        "test_id": outcome.record_id,
+    }
 
 
 @router.post("/channels/{channel}/confirm", response_model=ChannelOut)
 def confirm_channel(
     channel: ChannelName,
-    body: ChannelConfirmIn = ChannelConfirmIn(),
+    body: ChannelConfirmIn,
     application: Application = Depends(get_application),
 ) -> dict[str, Any]:
     outcome = confirm_test(
@@ -681,6 +700,7 @@ def confirm_channel(
         application.db_path,
         registry=application.delivery_runtime.registry,
         now_fn=lambda: _now(application),
+        test_id=body.test_id,
     )
     if not outcome.confirmed:
         _conflict(

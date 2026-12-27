@@ -4667,13 +4667,11 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChannelConfirmIn",
-                "default": {
-                  "enable": true
-                }
+                "$ref": "#/components/schemas/ChannelConfirmIn"
               }
             }
           }
@@ -4707,6 +4705,12 @@
     "schemas": {
       "ChannelConfirmIn": {
         "properties": {
+          "test_id": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Test Id"
+          },
           "enable": {
             "type": "boolean",
             "title": "Enable",
@@ -4715,6 +4719,9 @@
         },
         "additionalProperties": false,
         "type": "object",
+        "required": [
+          "test_id"
+        ],
         "title": "ChannelConfirmIn"
       },
       "ChannelEnabledIn": {
@@ -4819,6 +4826,17 @@
           },
           "settings": {
             "$ref": "#/components/schemas/ChannelSettingsOut"
+          },
+          "pending_test_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Test Id"
           }
         },
         "additionalProperties": false,
@@ -5027,6 +5045,10 @@
               }
             ],
             "title": "Error"
+          },
+          "test_id": {
+            "type": "integer",
+            "title": "Test Id"
           }
         },
         "additionalProperties": false,
@@ -5034,7 +5056,8 @@
         "required": [
           "channel",
           "status",
-          "error"
+          "error",
+          "test_id"
         ],
         "title": "ChannelTestOut"
       },

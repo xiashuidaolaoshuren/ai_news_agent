@@ -280,6 +280,31 @@ def missed_dates(
     return tuple(sorted(missed))
 
 
+def missed_run_rows(
+    schedule: DigestSchedule,
+    runs: Mapping[date, ScheduledRun],
+    now: datetime,
+) -> dict[date, ScheduledRun]:
+    """Return the rows to write so that every missed date is recorded.
+
+    Only changed rows are returned; ``generating`` rows are left for the runner
+    to reconcile.
+    """
+    rows: dict[date, ScheduledRun] = {}
+    for day in missed_dates(schedule, runs, now):
+        existing = runs.get(day)
+        if existing is None:
+            rows[day] = ScheduledRun(
+                scheduled_date=day,
+                status="missed",
+                generation_attempts=0,
+                scheduled_for=effective_due_instant(schedule, day),
+            )
+        elif existing.status not in ("missed", "generating"):
+            rows[day] = existing.model_copy(update={"status": "missed"})
+    return rows
+
+
 def _first_future_due(
     schedule: DigestSchedule,
     runs: Mapping[date, ScheduledRun],
