@@ -263,6 +263,13 @@ def compose_scheduled_runtime(
     return connectors, model
 
 
+def compose_scheduled_delivery(db_path: Path) -> Any:
+    """Build the default scheduled delivery runtime (injectable in tests)."""
+    from ai_news_agent.scheduling.runner import default_delivery_runtime
+
+    return default_delivery_runtime(Path(db_path))
+
+
 def _add_digest_parser(sub: Any) -> argparse.ArgumentParser:
     p = sub.add_parser("digest", help="Generate an AI news digest")
     p.add_argument(
@@ -458,7 +465,7 @@ _FAILED_CHECK_MESSAGES: dict[str, str] = {
 }
 
 
-def _write_check_outcome(
+def _write_generation_outcome(
     db_path: Path, *, now: datetime, outcome: CheckOutcome, stdout: TextIO
 ) -> int:
     if outcome.status == "not_due":
@@ -511,6 +518,80 @@ def _write_check_outcome(
     return 1
 
 
+_INFORMATIVE_DELIVERY_SKIPS = frozenset(
+    {
+        "not_ready",
+        "unreadable",
+        "unconfirmed",
+        "destination_changed",
+        "channel_unavailable",
+        "renderer_unavailable",
+    }
+)
+
+
+def _write_deliveries(outcome: CheckOutcome, stdout: TextIO) -> None:
+    for delivery in getattr(outcome, "deliveries", ()):
+        status = delivery.status
+        if status == "skipped":
+            if delivery.reason in _INFORMATIVE_DELIVERY_SKIPS:
+                stdout.write(
+                    f"Delivery {delivery.channel}: skipped ({delivery.reason})\n"
+                )
+            continue
+        channel = delivery.channel
+        if status == "accepted":
+            stdout.write(f"Delivery {channel}: accepted by provider\n")
+        elif status == "retryable":
+            next_at = delivery.next_attempt_at
+            if next_at is not None:
+                stdout.write(
+                    f"Delivery {channel}: temporary failure; next attempt "
+                    f"{next_at.astimezone(UTC).isoformat()}\n"
+                )
+            else:
+                stdout.write(f"Delivery {channel}: temporary failure\n")
+        elif status == "failed":
+            suffix = f" ({delivery.reason})" if delivery.reason else ""
+            stdout.write(f"Delivery {channel}: failed{suffix}\n")
+        elif status == "unknown":
+            stdout.write(f"Delivery {channel}: unknown outcome\n")
+        elif status == "cancelled":
+            stdout.write(f"Delivery {channel}: cancelled (destination changed)\n")
+        else:
+            stdout.write(f"Delivery {channel}: {status}\n")
+
+
+def _delivery_failed(outcome: CheckOutcome) -> bool:
+    if getattr(outcome, "delivery_error", None):
+        return True
+    for delivery in getattr(outcome, "deliveries", ()):
+        if delivery.status in ("failed", "unknown"):
+            return True
+        if delivery.status == "skipped" and delivery.reason == "deadline":
+            return True
+    return False
+
+
+def _write_check_outcome(
+    db_path: Path, *, now: datetime, outcome: CheckOutcome, stdout: TextIO
+) -> int:
+    code = _write_generation_outcome(
+        db_path, now=now, outcome=outcome, stdout=stdout
+    )
+    _write_deliveries(outcome, stdout)
+    delivery_error = getattr(outcome, "delivery_error", None)
+    if delivery_error:
+        print(
+            f"scheduled-run failed: delivery {delivery_error}", file=sys.stderr
+        )
+    if code != 0:
+        return code
+    if _delivery_failed(outcome):
+        return 1
+    return 0
+
+
 def _run_locked_scheduled_check(
     db_path: Path, *, stdout: TextIO, invocation_started: float
 ) -> int:
@@ -550,6 +631,7 @@ def _evaluate_scheduled_check(
         invocation_started=invocation_started,
         composition=compose_scheduled_runtime,
         now_fn=_utc_now,
+        delivery_factory=compose_scheduled_delivery,
     )
 
 
