@@ -243,7 +243,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T9 — Delivery in `scheduled-run`
 
-- [ ] **Do:** Deliver after the digest is saved, pick up pending deliveries on later checks, and reconcile interrupted `submitting` deliveries on every real locked check (even when no digest is newly generated or not due).
+- [x] **Do:** Deliver after the digest is saved, pick up pending deliveries on later checks, and reconcile interrupted `submitting` deliveries on every real locked check (even when no digest is newly generated or not due).
 - **Category:** backend — CLI dispatch + exit codes
 - **Consumes:** T4 `run_scheduled_check`, `CheckOutcome`; T5 `dispatch_scheduled`; the channel registry.
 - **Produces:** the complete command; exit code 0 when nothing was due, every attempted channel was accepted, or the day was quiet, and non-zero when generation failed, a channel ended failed or `Unknown`, or configuration was invalid.
