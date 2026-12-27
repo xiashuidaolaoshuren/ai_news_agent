@@ -211,6 +211,7 @@ function Get-NormalizedTaskState {{
         StopIfGoingOnBatteries     = ConvertTo-NormalizedBool (Get-SafeProperty $settings 'StopIfGoingOnBatteries')
         MultipleInstances          = ConvertTo-NormalizedString (Get-SafeProperty $settings 'MultipleInstances')
         RunOnlyIfIdle              = ConvertTo-NormalizedBool (Get-SafeProperty $settings 'RunOnlyIfIdle')
+        RunOnlyIfNetworkAvailable  = ConvertTo-NormalizedBool (Get-SafeProperty $settings 'RunOnlyIfNetworkAvailable')
     }}
 }}
 

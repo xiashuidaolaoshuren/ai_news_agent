@@ -528,6 +528,7 @@ def _make_matching_task_ps(
     description_override: str | None = None,
     exec_limit_minutes: int = 30,
     wake_to_run: bool = False,
+    run_only_if_network_available: bool = False,
 ) -> str:
     arg = f'scheduled-run --db-path "{db}"'
     desc = (
@@ -541,6 +542,7 @@ def _make_matching_task_ps(
         else "[System.Security.Principal.WindowsIdentity]::GetCurrent().Name"
     )
     wake_flag = " -WakeToRun" if wake_to_run else ""
+    net_flag = " -RunOnlyIfNetworkAvailable" if run_only_if_network_available else ""
     return f"""
 $global:ExistingTask = [pscustomobject]@{{
     TaskName    = {_ps_quote(task_name)}
@@ -549,7 +551,7 @@ $global:ExistingTask = [pscustomobject]@{{
     Principal   = (New-ScheduledTaskPrincipal -UserId ({user_expr}) -LogonType Interactive -RunLevel Limited)
     Triggers    = @(New-ScheduledTaskTrigger -Once -At ((Get-Date).Date.AddDays({start_date_offset_days})) -RepetitionInterval (New-TimeSpan -Minutes 15))
     Actions     = @(New-ScheduledTaskAction -Execute {_ps_quote(exe)} -Argument {_ps_quote(arg)} -WorkingDirectory {_ps_quote(cwd)})
-    Settings    = (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes {exec_limit_minutes}) -MultipleInstances IgnoreNew{wake_flag})
+    Settings    = (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes {exec_limit_minutes}) -MultipleInstances IgnoreNew{wake_flag}{net_flag})
 }}
 """
 
@@ -964,6 +966,43 @@ def test_stubbed_runtime_missing_or_invalid_start_boundary_prompts(
 def test_stubbed_runtime_past_or_today_start_boundary_is_up_to_date(start_expr: str) -> None:
     script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
     setup_ps = _make_task_with_start_boundary_ps(start_expr)
+
+    stdout = _run_stubbed_script(script, existing_setup_ps=setup_ps)
+    exit_code, calls, body = _extract_harness_parts(stdout)
+    assert exit_code == 0
+    assert calls == [f"GET:{TASK_PATH}{STUB_TASK_NAME}"]
+    assert "up to date" in body.lower()
+
+
+def test_stubbed_runtime_run_only_if_network_available_true_prompts_and_respects_reply() -> None:
+    script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
+    setup_ps = _make_matching_task_ps(run_only_if_network_available=True)
+
+    # Declined -> prompt shown, diff shows True vs False, no registration
+    stdout_no = _run_stubbed_script(script, existing_setup_ps=setup_ps, read_host_reply="n")
+    exit_no, calls_no, body_no = _extract_harness_parts(stdout_no)
+    assert exit_no == 0
+    assert any(c.startswith("PROMPT:") for c in calls_no), f"Did not prompt:\n{body_no}"
+    assert not any(c.startswith("REG:") for c in calls_no), f"Registered after 'n':\n{calls_no}"
+    assert "RunOnlyIfNetworkAvailable" in body_no
+    assert "current: True" in body_no
+    assert "desired: False" in body_no
+    assert "cancelled" in body_no.lower()
+
+    # Confirmed -> updates with -Force
+    stdout_yes = _run_stubbed_script(script, existing_setup_ps=setup_ps, read_host_reply="y")
+    exit_yes, calls_yes, body_yes = _extract_harness_parts(stdout_yes)
+    assert exit_yes == 0
+    assert any(c.startswith("PROMPT:") for c in calls_yes)
+    assert f"REG:force=True:{TASK_PATH}{STUB_TASK_NAME}" in calls_yes
+    assert "RunOnlyIfNetworkAvailable" in body_yes
+    assert "current: True" in body_yes
+    assert "desired: False" in body_yes
+
+
+def test_stubbed_runtime_run_only_if_network_available_false_is_up_to_date() -> None:
+    script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
+    setup_ps = _make_matching_task_ps(run_only_if_network_available=False)
 
     stdout = _run_stubbed_script(script, existing_setup_ps=setup_ps)
     exit_code, calls, body = _extract_harness_parts(stdout)
