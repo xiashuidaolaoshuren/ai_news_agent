@@ -202,7 +202,7 @@ On Windows, the app never installs a background task automatically. Instead, you
 2. Inspect the script before running it. It contains **no secrets** (it never embeds API keys, tokens, or passwords and does not read environment variables).
 3. Run the script in PowerShell:
    ```powershell
-   powershell.exe -ExecutionPolicy Bypass -File .\setup-ai-news-agent-schedule.ps1
+   powershell.exe -ExecutionPolicy Bypass -File .\setup-scheduled-digest.ps1
    ```
 4. The registered task (`AI News Agent Scheduled Digest` in `\`) runs for the current user while signed in or locked (`Interactive`), without elevation (`Limited`) and without wake timers (`WakeToRun = False`). It recovers missed starts (`StartWhenAvailable`), skips overlapping runs (`IgnoreNew`), and stops after 30 minutes.
 5. **Working directory matters:** `.env` auto-loading and the default rotating log path (`logs/ai-news-agent.log`) both resolve relative to the current working directory. Always keep the task's working directory set to the same directory your service uses.

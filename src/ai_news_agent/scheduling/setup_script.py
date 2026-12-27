@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PureWindowsPath
 
 DEFAULT_TASK_NAME = "AI News Agent Scheduled Digest"
+SETUP_SCRIPT_FILENAME = "setup-scheduled-digest.ps1"
 TASK_PATH = "\\"
 TASK_MARKER = "[ai-news-agent:scheduled-digest:v1]"
 TASK_DESCRIPTION = (
@@ -18,7 +19,6 @@ TASK_DESCRIPTION = (
 )
 
 _PYTHON_STEMS = frozenset({"python", "pythonw", "python3"})
-_PS_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
 
 _SCRIPT_TEMPLATE = """\
 # Setup script for AI News Agent Scheduled Digest (Windows Task Scheduler)
@@ -94,6 +94,36 @@ function ConvertTo-NormalizedRepetitionDuration {{
     return (ConvertTo-NormalizedDuration $text)
 }}
 
+function ConvertTo-NormalizedStartBoundary {{
+    param($Value, [DateTimeOffset]$ReferenceTime)
+    if ($null -eq $Value) {{
+        return 'Missing'
+    }}
+    $parsed = [DateTimeOffset]::MinValue
+    $raw = ''
+    if ($Value -is [DateTimeOffset]) {{
+        $parsed = $Value
+        $raw = $parsed.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+    }} elseif ($Value -is [DateTime]) {{
+        $parsed = [DateTimeOffset]$Value
+        $raw = $parsed.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+    }} else {{
+        $raw = [string]$Value
+        if ([string]::IsNullOrWhiteSpace($raw)) {{
+            return 'Missing'
+        }}
+        $raw = $raw.Trim()
+        $styles = [System.Globalization.DateTimeStyles]::AssumeLocal -bor [System.Globalization.DateTimeStyles]::AllowWhiteSpaces
+        if (-not [DateTimeOffset]::TryParse($raw, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) {{
+            return "Invalid ($raw)"
+        }}
+    }}
+    if ($parsed -le $ReferenceTime) {{
+        return 'Active (<= now)'
+    }}
+    return "Future ($raw)"
+}}
+
 function ConvertTo-NormalizedSid {{
     param([string]$UserId)
     if ([string]::IsNullOrWhiteSpace($UserId)) {{
@@ -129,7 +159,7 @@ function Get-CimClassName {{
 }}
 
 function Get-NormalizedTaskState {{
-    param($Task)
+    param($Task, [DateTimeOffset]$ReferenceTime)
     $principal = Get-SafeProperty $Task 'Principal'
     $settings = Get-SafeProperty $Task 'Settings'
 
@@ -162,6 +192,7 @@ function Get-NormalizedTaskState {{
         TriggerCount               = [string]$triggers.Count
         TriggerType                = Get-CimClassName $firstTrigger
         TriggerEnabled             = ConvertTo-NormalizedBool (Get-SafeProperty $firstTrigger 'Enabled')
+        TriggerStartBoundary       = ConvertTo-NormalizedStartBoundary (Get-SafeProperty $firstTrigger 'StartBoundary') $ReferenceTime
         RepetitionInterval         = ConvertTo-NormalizedDuration (Get-SafeProperty $repetition 'Interval')
         RepetitionDuration         = ConvertTo-NormalizedRepetitionDuration (Get-SafeProperty $repetition 'Duration')
         TriggerEndBoundary         = ConvertTo-NormalizedString (Get-SafeProperty $firstTrigger 'EndBoundary')
@@ -186,6 +217,7 @@ function Get-NormalizedTaskState {{
 $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $Action = New-ScheduledTaskAction -Execute $Executable -Argument $Argument -WorkingDirectory $WorkingDirectory
 $Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)
+$ReferenceTime = [DateTimeOffset]::Now
 $Principal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Limited
 $Settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
@@ -222,8 +254,8 @@ if ([string]::IsNullOrEmpty($existingDescription) -or -not $existingDescription.
     exit 1
 }}
 
-$currentState = Get-NormalizedTaskState $existing
-$desiredState = Get-NormalizedTaskState $DesiredTask
+$currentState = Get-NormalizedTaskState $existing $ReferenceTime
+$desiredState = Get-NormalizedTaskState $DesiredTask $ReferenceTime
 $desiredState['TriggerType'] = 'MSFT_TaskTimeTrigger'
 $desiredState['ActionType'] = 'MSFT_TaskExecAction'
 $diffs = @()
@@ -279,6 +311,8 @@ def _coerce_and_validate_text(value: str | Path, label: str) -> str:
         raise ValueError(f"{label} must not be empty")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
         raise ValueError(f"{label} must not contain ASCII control characters")
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        raise ValueError(f"{label} must not contain lone surrogate code points")
     return text
 
 
@@ -297,11 +331,42 @@ def _validate_task_name(value: str) -> str:
 
 
 def _ps_single_quote(value: str) -> str:
-    """Wrap value in a PowerShell single-quoted literal, escaping all quote aliases."""
-    escaped = value
-    for quote_char in _PS_SINGLE_QUOTES:
-        escaped = escaped.replace(quote_char, quote_char + quote_char)
-    return f"'{escaped}'"
+    """Emit a pure-ASCII PowerShell literal preserving the exact Unicode string.
+
+    Printable ASCII strings use a verbatim single-quoted literal (with ``'``
+    doubled). Strings containing any non-ASCII code point are chunked into
+    maximal printable-ASCII ``'...'`` runs, ``[char]0xHHHH`` casts (BMP), and
+    ``[char]::ConvertFromUtf32(0x...)`` calls (non-BMP), joined with
+    ``-join @(...)`` so Windows PowerShell 5.1 parses BOM-less files identically
+    under every ANSI codepage.
+    """
+    if all(0x20 <= ord(ch) <= 0x7E for ch in value):
+        return f"'{value.replace(chr(39), chr(39) * 2)}'"
+
+    parts: list[str] = []
+    ascii_run: list[str] = []
+
+    def _flush_ascii() -> None:
+        if ascii_run:
+            chunk = "".join(ascii_run).replace("'", "''")
+            parts.append(f"'{chunk}'")
+            ascii_run.clear()
+
+    for ch in value:
+        cp = ord(ch)
+        if 0x20 <= cp <= 0x7E:
+            ascii_run.append(ch)
+        elif 0xD800 <= cp <= 0xDFFF:
+            raise ValueError("value must not contain lone surrogate code points")
+        elif cp <= 0xFFFF:
+            _flush_ascii()
+            parts.append(f"[char]0x{cp:04X}")
+        else:
+            _flush_ascii()
+            parts.append(f"[char]::ConvertFromUtf32(0x{cp:X})")
+
+    _flush_ascii()
+    return f"-join @({', '.join(parts)})"
 
 
 def _quote_windows_arg(value: str) -> str:

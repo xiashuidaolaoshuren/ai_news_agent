@@ -57,7 +57,14 @@ def _ps_quote(value: str) -> str:
 
 
 def _parse_ps_and_extract_vars(script: str, names: tuple[str, ...]) -> dict[str, str]:
-    """Parse script with real PS 5.1 parser and extract single-quoted literal assignments."""
+    """Parse script with real PS 5.1 parser and extract whitelisted string assignments.
+
+    Each target variable's RHS must be either:
+      - a SingleQuoted StringConstantExpressionAst, or
+      - a unary ``-join @(...)`` whose elements are strictly SingleQuoted
+        strings, ``[char]0xHHHH`` casts, or ``[char]::ConvertFromUtf32(0x...)``
+        calls (zero variables, subexpressions, or arbitrary commands).
+    """
     names_array = ", ".join(_ps_quote(n) for n in names)
     driver = f"""
 $ErrorActionPreference = 'Stop'
@@ -71,6 +78,73 @@ if ($errors -and $errors.Count -gt 0) {{
     }}
     exit 2
 }}
+
+function Read-SafeStringExpr {{
+    param($Expr, [string]$VarName)
+    if ($Expr -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $Expr.StringConstantType -eq 'SingleQuoted') {{
+        return $Expr.Value
+    }}
+    if ($Expr -is [System.Management.Automation.Language.UnaryExpressionAst] -and $Expr.TokenKind -eq 'Join') {{
+        $child = $Expr.Child
+        if ($child -isnot [System.Management.Automation.Language.ArrayExpressionAst]) {{
+            [Console]::Error.WriteLine("Variable `$$VarName -join operand is not an array expression @(...)")
+            exit 3
+        }}
+        $stmts = $child.SubExpression.Statements
+        if ($stmts.Count -ne 1 -or $stmts[0] -isnot [System.Management.Automation.Language.PipelineAst]) {{
+            [Console]::Error.WriteLine("Variable `$$VarName -join @(...) must contain exactly one expression statement")
+            exit 3
+        }}
+        $pipe = $stmts[0]
+        if ($pipe.PipelineElements.Count -ne 1 -or $pipe.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandExpressionAst]) {{
+            [Console]::Error.WriteLine("Variable `$$VarName -join @(...) contains non-expression pipeline element")
+            exit 3
+        }}
+        $inner = $pipe.PipelineElements[0].Expression
+        if ($inner -is [System.Management.Automation.Language.ArrayLiteralAst]) {{
+            $elements = $inner.Elements
+        }} else {{
+            $elements = @($inner)
+        }}
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($el in $elements) {{
+            if ($el -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $el.StringConstantType -eq 'SingleQuoted') {{
+                [void]$sb.Append($el.Value)
+            }} elseif ($el -is [System.Management.Automation.Language.ConvertExpressionAst] -and $el.Type.TypeName.FullName -ieq 'char') {{
+                $arg = $el.Child
+                if ($arg -isnot [System.Management.Automation.Language.ConstantExpressionAst] -or $arg.Extent.Text -notmatch '^0[xX][0-9A-Fa-f]{{4}}$') {{
+                    [Console]::Error.WriteLine("Variable `$$VarName contains disallowed [char] cast: $($el.Extent.Text)")
+                    exit 3
+                }}
+                $cp = [int]$arg.Value
+                if ($cp -lt 0 -or $cp -gt 0xFFFF -or ($cp -ge 0xD800 -and $cp -le 0xDFFF)) {{
+                    [Console]::Error.WriteLine("Variable `$$VarName contains invalid BMP code point: $($el.Extent.Text)")
+                    exit 3
+                }}
+                [void]$sb.Append([char]$cp)
+            }} elseif ($el -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $el.Static -and $el.Expression -is [System.Management.Automation.Language.TypeExpressionAst] -and $el.Expression.TypeName.FullName -ieq 'char' -and $el.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $el.Member.Value -ieq 'ConvertFromUtf32' -and $el.Arguments.Count -eq 1) {{
+                $arg = $el.Arguments[0]
+                if ($arg -isnot [System.Management.Automation.Language.ConstantExpressionAst] -or $arg.Extent.Text -notmatch '^0[xX][0-9A-Fa-f]+$') {{
+                    [Console]::Error.WriteLine("Variable `$$VarName contains disallowed ConvertFromUtf32 argument: $($el.Extent.Text)")
+                    exit 3
+                }}
+                $cp = [int]$arg.Value
+                if ($cp -lt 0x10000 -or $cp -gt 0x10FFFF) {{
+                    [Console]::Error.WriteLine("Variable `$$VarName contains out-of-range non-BMP code point: $($el.Extent.Text)")
+                    exit 3
+                }}
+                [void]$sb.Append([char]::ConvertFromUtf32($cp))
+            }} else {{
+                [Console]::Error.WriteLine("Variable `$$VarName contains disallowed -join element: $($el.GetType().Name) '$($el.Extent.Text)'")
+                exit 3
+            }}
+        }}
+        return $sb.ToString()
+    }}
+    [Console]::Error.WriteLine("Variable `$$VarName is not a whitelisted single-quoted string or -join @(...) literal")
+    exit 3
+}}
+
 $wanted = @({names_array})
 $found = @{{}}
 $assignments = $ast.FindAll({{ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] }}, $true)
@@ -78,17 +152,14 @@ foreach ($a in $assignments) {{
     if ($a.Left -is [System.Management.Automation.Language.VariableExpressionAst]) {{
         $varName = $a.Left.VariablePath.UserPath
         if ($wanted -contains $varName) {{
-            $expr = $a.Right.Expression
-            if ($expr -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or $expr.StringConstantType -ne 'SingleQuoted') {{
-                [Console]::Error.WriteLine("Variable `$$varName is not a single-quoted string literal")
-                exit 3
-            }}
-            $found[$varName] = $expr.Value
+            $found[$varName] = Read-SafeStringExpr -Expr $a.Right.Expression -VarName $varName
         }}
     }}
 }}
-$found | ConvertTo-Json -Compress
+$json = $found | ConvertTo-Json -Compress
+[Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json))
 """
+    import base64
     import json
     import tempfile
 
@@ -125,7 +196,8 @@ $found | ConvertTo-Json -Compress
         f"PowerShell parse/extract failed (rc={proc.returncode})\n"
         f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
     )
-    return json.loads(proc.stdout.strip())
+    decoded = base64.b64decode(proc.stdout.strip()).decode("utf-8")
+    return json.loads(decoded)
 
 
 def _split_windows_cmdline(cmdline: str) -> list[str]:
@@ -314,8 +386,8 @@ def test_adversarial_paths_parse_cleanly_and_cannot_inject_command(
     assert extracted["WorkingDirectory"] == cwd
 
     # Verify Windows CommandLineToArgvW parses the argument back to the exact db_path.
-    argv = _split_windows_cmdline(f'"{exe}" {extracted["Argument"]}')
-    assert argv == [exe, "scheduled-run", "--db-path", db]
+    argv = _split_windows_cmdline(f"app.exe {extracted['Argument']}")
+    assert argv == ["app.exe", "scheduled-run", "--db-path", db]
 
     # When db_path is a real file on disk, also verify cli.build_arg_parser accepts it cleanly.
     if label == "spaces":
@@ -563,3 +635,350 @@ def test_readme_documents_windows_setup_removal_and_failures() -> None:
     assert "--dry-run" in readme
     assert "Linux/macOS scheduling" in readme
     assert "- **Out of scope:** Scheduled runs" not in readme
+
+
+NON_ASCII_CASES: dict[str, tuple[str, str, str, str]] = {
+    "bmp_cjk": (
+        "AI Digest 张伟",
+        r"C:\Users\张伟\Apps\ai-news-agent.exe",
+        r"C:\Users\张伟\Work",
+        r"C:\Users\张伟\data\digest.sqlite",
+    ),
+    "gb2312_quote_breakout": (
+        "李塯; Write-Output INJECTED #",
+        r"C:\李塯; Write-Output INJECTED #\ai-news-agent.exe",
+        r"C:\李塯; Write-Output INJECTED #\work",
+        r"C:\李塯; Write-Output INJECTED #\digest.sqlite",
+    ),
+    "unicode_curly_quotes": (
+        "O\u2018Brien\u2019s\u201aDigest\u201b",
+        "C:\\Apps\\O\u2018Brien\u2019s\u201aAgent\u201b\\ai-news-agent.exe",
+        "C:\\Work\\Bob\u2019s Dir",
+        "C:\\Data\\Bob\u2019s digest.sqlite",
+    ),
+    "unicode_line_separators": (
+        "Digest\u2028Line\u2029Sep",
+        "C:\\Apps\\a\u2028b\u2029c\\ai-news-agent.exe",
+        "C:\\Work\\a\u2028b\u2029c",
+        "C:\\Data\\a\u2028b\u2029c\\digest.sqlite",
+    ),
+    "non_bmp_surrogate_pairs": (
+        "Digest 🚀 𠮷",
+        "C:\\Users\\🚀𠮷\\ai-news-agent.exe",
+        "C:\\Work\\🚀𠮷",
+        "C:\\Data\\🚀𠮷\\digest.sqlite",
+    ),
+    "combined_non_ascii_and_metachars": (
+        "张'\"$env:TEMP$(calc)`x;|&\\%🚀".replace("\\", ""),
+        "C:\\Users\\张伟\\O'Brien \"$env:TEMP\" $(calc)`a;|&\\%🚀𠮷\\ai-news-agent.exe",
+        "C:\\Work\\李塯'\"$env:TEMP$(calc)`b;|&\\%\u2019\u2028\u2029🚀",
+        "C:\\Data\\张伟'\"$env:TEMP$(calc)`c;|&\\%🚀𠮷\\digest.sqlite",
+    ),
+    "single_char_non_ascii_task_name": (
+        "张",
+        DEFAULT_EXE,
+        DEFAULT_CWD,
+        DEFAULT_DB,
+    ),
+}
+
+
+@pytest.mark.parametrize("label", list(NON_ASCII_CASES.keys()))
+def test_non_ascii_script_is_pure_ascii_and_parses_with_strict_whitelist(label: str) -> None:
+    task_name, exe, cwd, db = NON_ASCII_CASES[label]
+    script = generate_setup_script(exe, cwd, db, task_name=task_name)
+
+    assert script.isascii(), f"Generated script for {label} contains non-ASCII characters"
+
+    extracted = _parse_ps_and_extract_vars(
+        script, ("TaskName", "Executable", "WorkingDirectory", "Argument")
+    )
+    assert extracted["TaskName"] == task_name
+    assert extracted["Executable"] == exe
+    assert extracted["WorkingDirectory"] == cwd
+    argv = _split_windows_cmdline(f"app.exe {extracted['Argument']}")
+    assert argv == ["app.exe", "scheduled-run", "--db-path", db]
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "bmp_cjk",
+        "gb2312_quote_breakout",
+        "unicode_curly_quotes",
+        "unicode_line_separators",
+        "non_bmp_surrogate_pairs",
+        "combined_non_ascii_and_metachars",
+        "single_char_non_ascii_task_name",
+    ],
+)
+def test_bomless_ps1_variable_assignments_execute_safely_without_injection(label: str) -> None:
+    import base64
+    import json
+    import tempfile
+
+    task_name, exe, cwd, db = NON_ASCII_CASES[label]
+    script = generate_setup_script(exe, cwd, db, task_name=task_name)
+
+    # Extract only header + variable assignment block (through $WorkingDirectory) so we can
+    # execute the exact generated BOM-less bytes directly via powershell.exe -File.
+    marker = "function Get-SafeProperty"
+    idx = script.find(marker)
+    assert idx > 0
+    prefix = script[:idx]
+    dump_ps = (
+        "$payload = [ordered]@{\n"
+        "    TaskName = $TaskName\n"
+        "    Executable = $Executable\n"
+        "    WorkingDirectory = $WorkingDirectory\n"
+        "    Argument = $Argument\n"
+        "} | ConvertTo-Json -Compress\n"
+        "Write-Output ('___B64___:' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload)))\n"
+    )
+    with tempfile.NamedTemporaryFile(suffix=".ps1", delete=False) as fh:
+        raw_bytes = (prefix + dump_ps).encode("utf-8")
+        assert not raw_bytes.startswith(b"\xef\xbb\xbf")
+        fh.write(raw_bytes)
+        script_path = Path(fh.name)
+
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script_path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    finally:
+        script_path.unlink(missing_ok=True)
+
+    assert "INJECTED" not in proc.stdout, f"Injection appeared in stdout:\n{proc.stdout}"
+    assert "INJECTED" not in proc.stderr, f"Injection appeared in stderr:\n{proc.stderr}"
+    assert proc.returncode == 0, f"rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    match = re.search(r"^___B64___:([A-Za-z0-9+/=]+)\s*$", proc.stdout, re.MULTILINE)
+    assert match is not None, f"Missing base64 payload in stdout:\n{proc.stdout}"
+    data = json.loads(base64.b64decode(match.group(1)).decode("utf-8"))
+    assert data["TaskName"] == task_name
+    assert data["Executable"] == exe
+    assert data["WorkingDirectory"] == cwd
+    argv = _split_windows_cmdline(f"app.exe {data['Argument']}")
+    assert argv == ["app.exe", "scheduled-run", "--db-path", db]
+
+
+def test_bomless_full_script_stubbed_harness_preserves_non_ascii_action_and_name() -> None:
+    import base64
+    import json
+    import tempfile
+
+    task_name, exe, cwd, db = NON_ASCII_CASES["combined_non_ascii_and_metachars"]
+    script = generate_setup_script(exe, cwd, db, task_name=task_name)
+
+    with tempfile.NamedTemporaryFile(suffix=".ps1", delete=False) as fh:
+        raw_bytes = script.encode("utf-8")
+        assert not raw_bytes.startswith(b"\xef\xbb\xbf")
+        fh.write(raw_bytes)
+        script_path = Path(fh.name)
+
+    harness = f"""
+$ErrorActionPreference = 'Stop'
+Import-Module ScheduledTasks -ErrorAction Stop
+$global:RecordedCalls = @()
+$global:CapturedTask = $null
+
+function global:Get-ScheduledTask {{
+    param([string]$TaskName, [string]$TaskPath, $ErrorAction)
+    $global:RecordedCalls += "GET:$TaskPath$TaskName"
+    return $null
+}}
+
+function global:Register-ScheduledTask {{
+    param(
+        [string]$TaskName,
+        [string]$TaskPath,
+        $Action,
+        $Trigger,
+        $Principal,
+        $Settings,
+        [string]$Description,
+        [switch]$Force
+    )
+    $global:RecordedCalls += "REG:force=$($Force.IsPresent)"
+    $payload = [ordered]@{{
+        TaskName = $TaskName
+        Execute = $Action.Execute
+        Arguments = $Action.Arguments
+        WorkingDirectory = $Action.WorkingDirectory
+    }} | ConvertTo-Json -Compress
+    $global:CapturedTask = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload))
+    return [pscustomobject]@{{ TaskName = $TaskName; TaskPath = $TaskPath }}
+}}
+
+$getCmd = Get-Command Get-ScheduledTask
+$regCmd = Get-Command Register-ScheduledTask
+if ($getCmd.CommandType -ne 'Function' -or -not [string]::IsNullOrEmpty($getCmd.ModuleName)) {{
+    throw "Safety check failed: Get-ScheduledTask is not stubbed ($($getCmd.CommandType) / $($getCmd.ModuleName))"
+}}
+if ($regCmd.CommandType -ne 'Function' -or -not [string]::IsNullOrEmpty($regCmd.ModuleName)) {{
+    throw "Safety check failed: Register-ScheduledTask is not stubbed ($($regCmd.CommandType) / $($regCmd.ModuleName))"
+}}
+
+$global:LASTEXITCODE = 0
+$output = & {_ps_quote(str(script_path))} 2>&1 | Out-String
+$exitCode = [int]$global:LASTEXITCODE
+Write-Output "___EXIT___:$exitCode"
+Write-Output "___CALLS___:$($global:RecordedCalls -join ';')"
+Write-Output "___CAPTURED___:$($global:CapturedTask)"
+Write-Output "___OUTPUT___:"
+Write-Output $output
+"""
+    try:
+        proc = _run_ps(harness, timeout=30)
+    finally:
+        script_path.unlink(missing_ok=True)
+
+    assert "INJECTED" not in proc.stdout
+    assert "INJECTED" not in proc.stderr
+    assert proc.returncode == 0, f"Harness failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    exit_code, _, _ = _extract_harness_parts(proc.stdout)
+    assert exit_code == 0
+    cap_match = re.search(r"^___CAPTURED___:([A-Za-z0-9+/=]+)\s*$", proc.stdout, re.MULTILINE)
+    assert cap_match is not None, f"Missing captured payload:\n{proc.stdout}"
+    captured = json.loads(base64.b64decode(cap_match.group(1)).decode("utf-8"))
+    assert captured["TaskName"] == task_name
+    assert captured["Execute"] == exe
+    assert captured["WorkingDirectory"] == cwd
+    argv = _split_windows_cmdline(f"app.exe {captured['Arguments']}")
+    assert argv == ["app.exe", "scheduled-run", "--db-path", db]
+
+
+@pytest.mark.parametrize("bad_surrogate", ["\ud800", "\udfff"])
+@pytest.mark.parametrize("field", ["executable", "working_directory", "db_path", "task_name"])
+def test_validation_rejects_lone_surrogates(field: str, bad_surrogate: str) -> None:
+    kwargs = {
+        "executable": DEFAULT_EXE,
+        "working_directory": DEFAULT_CWD,
+        "db_path": DEFAULT_DB,
+        "task_name": DEFAULT_TASK_NAME,
+    }
+    if field == "task_name":
+        kwargs[field] = f"task{bad_surrogate}name"
+    else:
+        kwargs[field] = f"C:\\dir\\{bad_surrogate}\\file"
+    with pytest.raises(ValueError, match="surrogate"):
+        generate_setup_script(**kwargs)
+
+
+def _make_task_with_start_boundary_ps(start_boundary_expr: str) -> str:
+    """Build a matching existing task with an explicit StartBoundary expression."""
+    arg = f'scheduled-run --db-path "{DEFAULT_DB}"'
+    desc = f"Runs ai-news-agent scheduled-run every 15 minutes for daily digest delivery. {TASK_MARKER}"
+    return f"""
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)
+$trigger.StartBoundary = {start_boundary_expr}
+$global:ExistingTask = [pscustomobject]@{{
+    TaskName    = {_ps_quote(STUB_TASK_NAME)}
+    TaskPath    = {_ps_quote(TASK_PATH)}
+    Description = {_ps_quote(desc)}
+    Principal   = (New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited)
+    Triggers    = @($trigger)
+    Actions     = @(New-ScheduledTaskAction -Execute {_ps_quote(DEFAULT_EXE)} -Argument {_ps_quote(arg)} -WorkingDirectory {_ps_quote(DEFAULT_CWD)})
+    Settings    = (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew)
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "label,start_expr",
+    [
+        ("plus_30_days_utc", "[DateTimeOffset]::UtcNow.AddDays(30).ToString('yyyy-MM-ddTHH:mm:ssZ')"),
+        ("plus_30_minutes_now", "[DateTimeOffset]::Now.AddMinutes(30).ToString('o')"),
+        ("floating_local_plus_30_days", "(Get-Date).AddDays(30).ToString('yyyy-MM-ddTHH:mm:ss')"),
+    ],
+)
+def test_stubbed_runtime_future_start_boundary_prompts_and_respects_reply(
+    label: str, start_expr: str
+) -> None:
+    script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
+    setup_ps = _make_task_with_start_boundary_ps(start_expr)
+
+    # Declined -> prompt shown, diff shows Future, no registration
+    stdout_no = _run_stubbed_script(script, existing_setup_ps=setup_ps, read_host_reply="n")
+    exit_no, calls_no, body_no = _extract_harness_parts(stdout_no)
+    assert exit_no == 0
+    assert any(c.startswith("PROMPT:") for c in calls_no), f"{label} did not prompt:\n{body_no}"
+    assert not any(c.startswith("REG:") for c in calls_no), f"{label} registered after 'n':\n{calls_no}"
+    assert "TriggerStartBoundary" in body_no
+    assert "Future" in body_no
+    assert "Active (<= now)" in body_no
+
+    # Confirmed -> updates with -Force
+    stdout_yes = _run_stubbed_script(script, existing_setup_ps=setup_ps, read_host_reply="y")
+    exit_yes, calls_yes, body_yes = _extract_harness_parts(stdout_yes)
+    assert exit_yes == 0
+    assert any(c.startswith("PROMPT:") for c in calls_yes)
+    assert f"REG:force=True:{TASK_PATH}{STUB_TASK_NAME}" in calls_yes
+    assert "TriggerStartBoundary" in body_yes
+
+
+@pytest.mark.parametrize(
+    "start_expr,expected_marker",
+    [
+        ("''", "Missing"),
+        ("$null", "Missing"),
+        ("'not-a-date'", "Invalid"),
+    ],
+)
+def test_stubbed_runtime_missing_or_invalid_start_boundary_prompts(
+    start_expr: str, expected_marker: str
+) -> None:
+    script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
+    setup_ps = _make_task_with_start_boundary_ps(start_expr)
+
+    stdout = _run_stubbed_script(script, existing_setup_ps=setup_ps, read_host_reply="n")
+    exit_code, calls, body = _extract_harness_parts(stdout)
+    assert exit_code == 0
+    assert any(c.startswith("PROMPT:") for c in calls), f"Missing prompt:\n{body}"
+    assert not any(c.startswith("REG:") for c in calls)
+    assert "TriggerStartBoundary" in body
+    assert expected_marker in body
+
+
+@pytest.mark.parametrize(
+    "start_expr",
+    [
+        "[DateTimeOffset]::UtcNow.AddDays(-30).ToString('yyyy-MM-ddTHH:mm:ssZ')",
+        "(Get-Date).Date.ToString('yyyy-MM-ddTHH:mm:sszzz')",
+        "(Get-Date).AddDays(-5).ToString('yyyy-MM-ddTHH:mm:ss')",
+    ],
+)
+def test_stubbed_runtime_past_or_today_start_boundary_is_up_to_date(start_expr: str) -> None:
+    script = generate_setup_script(DEFAULT_EXE, DEFAULT_CWD, DEFAULT_DB, task_name=STUB_TASK_NAME)
+    setup_ps = _make_task_with_start_boundary_ps(start_expr)
+
+    stdout = _run_stubbed_script(script, existing_setup_ps=setup_ps)
+    exit_code, calls, body = _extract_harness_parts(stdout)
+    assert exit_code == 0
+    assert calls == [f"GET:{TASK_PATH}{STUB_TASK_NAME}"]
+    assert "up to date" in body.lower()
+
+
+def test_setup_script_filename_matches_api_router_and_readme() -> None:
+    from ai_news_agent.api.routers.schedule import _SETUP_SCRIPT_FILENAME
+    from ai_news_agent.scheduling.setup_script import SETUP_SCRIPT_FILENAME
+
+    assert SETUP_SCRIPT_FILENAME == "setup-scheduled-digest.ps1"
+    assert _SETUP_SCRIPT_FILENAME == SETUP_SCRIPT_FILENAME
+
+    readme = README_PATH.read_text(encoding="utf-8")
+    assert f"powershell.exe -ExecutionPolicy Bypass -File .\\{SETUP_SCRIPT_FILENAME}" in readme
+    assert "setup-ai-news-agent-schedule.ps1" not in readme
