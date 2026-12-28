@@ -199,8 +199,14 @@
   background: var(--sunken);
 }
 
-.key-actions .help {
+.key-actions .help,
+.key-actions .err-msg {
   flex: 1 1 220px;
+}
+
+/* An error can follow this note, so it takes only its own width. */
+.key-actions .dirty-note {
+  flex: none;
 }
 
 .key-warn {
@@ -355,8 +361,9 @@
   row-gap: 6px;
 }
 
-/* The note sits between the section head and the table, which have their own padding. */
-.sch .help.dh-zone {
+/* These notes sit directly in the section, which has no padding of its own. */
+.sch .help.dh-zone,
+.sch .help.dh-empty {
   margin: 0;
   padding: 8px 14px;
 }

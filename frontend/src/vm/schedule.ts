@@ -215,6 +215,36 @@ export function formatWhen(iso: string, zone?: string): string {
   }
 }
 
+/**
+ * `Dec 28 · 08:01` for a history row, in the schedule's zone. A scheduled delivery keeps its
+ * scheduled day; the clock is added only when the delivery fell on that day in the zone.
+ */
+export function formatRecordWhen(
+  record: { date: string | null; createdAt: string },
+  zone?: string,
+): string {
+  const created = new Date(record.createdAt)
+  if (Number.isNaN(created.getTime())) {
+    return record.date ?? record.createdAt
+  }
+  const format = (date: Date, options: Intl.DateTimeFormatOptions, timeZone = zone): string => {
+    try {
+      return new Intl.DateTimeFormat('en-US', { ...options, timeZone }).format(date)
+    } catch {
+      return new Intl.DateTimeFormat('en-US', options).format(date)
+    }
+  }
+  const day: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }
+  const createdDay = format(created, day)
+  // A bare date is midnight UTC, so it is read back in UTC to keep its day.
+  const recordDay = record.date === null ? createdDay : format(new Date(record.date), day, 'UTC')
+  if (recordDay !== createdDay) {
+    return recordDay
+  }
+  const time = format(created, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  return `${recordDay} · ${time}`
+}
+
 export interface SetupScriptVm {
   script: string
   filename: string

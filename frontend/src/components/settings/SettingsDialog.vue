@@ -199,7 +199,7 @@ async function onTabKeydown(event: KeyboardEvent): Promise<void> {
       <div class="hist-head">
         <AppIcon name="gear" />
         <h2 id="set-title">Settings</h2>
-        <span class="muted">Applies to new requests</span>
+        <span class="muted" style="font-size: 12px">Applies to new requests</span>
         <span class="grow" />
         <button type="button" class="icon-btn" aria-label="Close settings" @click="$emit('close')">
           <AppIcon name="close" />

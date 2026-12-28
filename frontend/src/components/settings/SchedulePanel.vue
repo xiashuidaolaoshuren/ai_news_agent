@@ -6,7 +6,13 @@ import SourceLogo from '@/components/thread/SourceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { useScheduleStore } from '@/stores/schedule'
 import type { EntryKind } from '@/vm'
-import { CHANNEL_LABELS, type ChannelName, type DeliveryStatus, formatWhen } from '@/vm/schedule'
+import {
+  CHANNEL_LABELS,
+  type ChannelName,
+  type DeliveryStatus,
+  formatRecordWhen,
+  formatWhen,
+} from '@/vm/schedule'
 
 /** The Schedule tab. The store owns the data; this panel shows it and turns clicks into store calls. */
 const props = defineProps<{
@@ -456,18 +462,15 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <p class="help" data-od-id="schedule-takes-effect">
-            Changes apply from the next future time. A time already passed today waits until tomorrow.
-          </p>
           <p class="sch-next" data-od-id="schedule-next-due">
             <AppIcon name="clock" />
             <span>{{ nextDueText }}</span>
             <span v-if="owedText" class="help">{{ owedText }}</span>
           </p>
+          <p class="help" data-od-id="schedule-takes-effect">
+            Changes apply from the next future time. A time already passed today waits until tomorrow.
+          </p>
         </div>
-        <p v-if="store.scheduleError !== null" class="err-msg" role="alert">
-          <AppIcon name="alert" />{{ store.scheduleError }}
-        </p>
         <div class="key-actions">
           <button
             type="button"
@@ -483,6 +486,9 @@ onUnmounted(() => {
             class="help"
             >Saved.</span
           >
+          <p v-if="store.scheduleError !== null" class="err-msg" role="alert">
+            <AppIcon name="alert" />{{ store.scheduleError }}
+          </p>
         </div>
       </section>
 
@@ -651,7 +657,7 @@ onUnmounted(() => {
                 :data-od-id="record.kind === 'test' ? 'delivery-test' : `delivery-${record.status}`"
               >
                 <td data-label="Date" class="mono">
-                  {{ record.date ?? formatWhen(record.createdAt, vm.timezone) }}
+                  {{ formatRecordWhen(record, vm.timezone) }}
                 </td>
                 <td data-label="Channel">{{ record.channelLabel }}</td>
                 <td data-label="Result">
@@ -669,7 +675,7 @@ onUnmounted(() => {
               </tr>
             </tbody>
           </table>
-          <p v-if="vm.records.length === 0" class="help">No deliveries or tests yet.</p>
+          <p v-if="vm.records.length === 0" class="help dh-empty">No deliveries or tests yet.</p>
         </div>
         <div class="table-note">
           Accepted by provider means the provider took the message. It doesn’t confirm that it reached

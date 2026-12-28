@@ -382,13 +382,6 @@ function onInput(field: string, event: Event): void {
       </div>
     </template>
 
-    <p v-if="error" class="err-msg" role="alert">
-      <AppIcon name="alert" />{{ error }}
-    </p>
-    <p v-if="testFailed && testResult" class="err-msg" role="alert">
-      <AppIcon name="alert" />{{ testResult.statusLabel }}{{ testResult.error ? `: ${testResult.error}` : '.' }}
-    </p>
-
     <div class="key-actions">
       <button
         type="button"
@@ -421,8 +414,14 @@ function onInput(field: string, event: Event): void {
       >
         Turn on
       </button>
-      <p v-if="dirty && !readOnly" class="help">Unsaved changes.</p>
+      <p v-if="dirty && !readOnly" class="help dirty-note">Unsaved changes.</p>
       <p v-if="saved" class="help">Saved.</p>
+      <p v-if="error" class="err-msg" role="alert">
+        <AppIcon name="alert" />{{ error }}
+      </p>
+      <p v-if="testFailed && testResult" class="err-msg" role="alert">
+        <AppIcon name="alert" />{{ testResult.statusLabel }}{{ testResult.error ? `: ${testResult.error}` : '.' }}
+      </p>
     </div>
   </section>
 </template>

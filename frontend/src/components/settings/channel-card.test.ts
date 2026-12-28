@@ -451,3 +451,12 @@ describe('ChannelCard zone', () => {
     wrapper.unmount()
   })
 })
+
+describe('ChannelCard errors', () => {
+  it('shows a rejected save beside its button', () => {
+    const wrapper = mountCard({ error: 'Enter the SMTP host.' })
+
+    expect(wrapper.get('.key-actions [role="alert"]').text()).toContain('Enter the SMTP host.')
+    wrapper.unmount()
+  })
+})

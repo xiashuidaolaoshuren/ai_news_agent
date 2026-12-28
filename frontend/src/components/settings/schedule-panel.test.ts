@@ -788,3 +788,41 @@ describe('SchedulePanel review fixes', () => {
     wrapper.unmount()
   })
 })
+
+describe('SchedulePanel against the prototype', () => {
+  it('dates deliveries and tests the same way, in the schedule zone', async () => {
+    const { wrapper } = await mountPanel()
+
+    const dates = wrapper.findAll('[data-od-id="delivery-history"] td.mono').map((cell) => cell.text())
+    expect(dates).toEqual(['Dec 28 · 08:01', 'Dec 27 · 13:02'])
+    wrapper.unmount()
+  })
+
+  it('keeps only the scheduled day when the delivery falls on another day in the zone', async () => {
+    const { wrapper } = await mountPanel(false, {
+      records: [{ ...RECORDS[0], created_at: '2026-12-29T01:00:00+08:00' }],
+    })
+
+    expect(wrapper.get('[data-od-id="delivery-history"] td.mono').text()).toBe('Dec 28')
+    wrapper.unmount()
+  })
+
+  it('explains when a change takes effect after the next digest line', async () => {
+    const { wrapper } = await mountPanel()
+
+    const next = wrapper.get('[data-od-id="schedule-next-due"]').element
+    expect(next.nextElementSibling?.textContent).toContain('Changes apply from the next future time.')
+    wrapper.unmount()
+  })
+
+  it('shows a failed schedule save beside its button', async () => {
+    const { wrapper, deps } = await mountPanel()
+    deps.saveSchedule.mockRejectedValueOnce(new Error('offline'))
+
+    await wrapper.get('[data-od-id="schedule-save"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-od-id="schedule-form"] .key-actions [role="alert"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
