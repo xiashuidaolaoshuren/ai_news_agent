@@ -524,8 +524,28 @@
 }
 
 table.dh-table {
+  width: 100%;
+  border-collapse: collapse;
   min-width: 0;
   font-size: 12.5px;
+}
+
+.dh-table th,
+.dh-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-top: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.dh-table th {
+  border-top: 0;
+  font: 500 11px/1.3 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: var(--sunken);
+  white-space: nowrap;
 }
 
 .dh-table td.mono {

@@ -5,7 +5,16 @@ import type {
   DeliveryRecordOut,
   ScheduleStatusOut,
 } from '@/api/generated/types.gen'
-import { DELIVERY_STATUS_LABELS, toScheduleVm } from '@/vm/schedule'
+import { DELIVERY_STATUS_LABELS, toScheduleVm, toSetupScriptVm } from '@/vm/schedule'
+
+describe('toSetupScriptVm', () => {
+  it('carries the script text and its file name', () => {
+    expect(toSetupScriptVm({ script: 'Register-ScheduledTask', filename: 'setup.ps1' })).toEqual({
+      script: 'Register-ScheduledTask',
+      filename: 'setup.ps1',
+    })
+  })
+})
 
 const STATUS: ScheduleStatusOut = {
   can_manage: true,

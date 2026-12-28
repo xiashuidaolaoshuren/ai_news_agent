@@ -9,7 +9,6 @@ import HistoryPanel from '@/components/history/HistoryPanel.vue'
 import Thread from '@/components/thread/Thread.vue'
 import SettingsDialog from '@/components/settings/SettingsDialog.vue'
 import SignIn from '@/components/settings/SignIn.vue'
-import AppIcon from '@/components/ui/AppIcon.vue'
 import type { HistoryMatchVm } from '@/vm'
 import { useAuthStore } from '@/stores/auth'
 import { useComposerStore } from '@/stores/composer'
@@ -175,6 +174,14 @@ async function onHistoryContinueChat(match: HistoryMatchVm): Promise<void> {
   }
 }
 
+/** With no digest to land on, the dock takes focus so it never falls to the page. */
+function onScheduledFocused(found: boolean): void {
+  thread.clearScheduledFocus()
+  if (!found) {
+    composerField.value?.focus()
+  }
+}
+
 /** The notice closes and the caret returns to the dock, as in the prototype. */
 function onDismissContextNotice(): void {
   thread.dismissContextNotice()
@@ -248,7 +255,7 @@ onUnmounted(() => {
         :transcript-generation="thread.transcriptGeneration"
         :load-older="thread.loadOlder"
         :focus-digest="thread.scheduledFocus"
-        @focused="thread.clearScheduledFocus()"
+        @focused="onScheduledFocused($event)"
         @load-older="thread.loadOlder()"
         @retry-load="thread.retryLoad()"
         @repeat="composer.repeat($event)"
@@ -272,30 +279,11 @@ onUnmounted(() => {
     </template>
 
     <template #composer>
-      <div
-        v-if="thread.latestContextRef && !composer.vm.ref"
-        class="alert alert-info dock-note"
-        role="status"
-        data-od-id="latest-context-notice"
-      >
-        <AppIcon name="info" />
-        <p>
-          Questions without a selected entry use the latest digest in this chat
-          ({{ thread.latestContextRef }}). Use an entry’s <b>Ask about this</b> to ask about the
-          scheduled one.
-        </p>
-        <button
-          type="button"
-          class="icon-btn"
-          aria-label="Dismiss notice"
-          @click="onDismissContextNotice"
-        >
-          <AppIcon name="close" />
-        </button>
-      </div>
       <Composer
         ref="composerField"
         :vm="composer.vm"
+        :context-ref="thread.latestContextRef"
+        @dismiss-context="onDismissContextNotice"
         @send="composer.send()"
         @cancel="composer.cancel()"
         @update-text="composer.setText($event)"

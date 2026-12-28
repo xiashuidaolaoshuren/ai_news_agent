@@ -110,10 +110,15 @@ export function defaultHistoryDeps(): HistoryDeps {
     },
     openChat: (session, digestId) => {
       // A follow-up target picked in another conversation does not travel with the reader.
-      if (sessions.activeId !== session.id) {
+      const onScreen = sessions.activeId === session.id
+      if (!onScreen) {
         composer.removeRef()
       }
       thread.focusScheduledDigest(session.id, digestId)
+      // Opening the open chat loads nothing, so reload it for digests added elsewhere.
+      if (onScreen) {
+        void thread.reopen(session.id)
+      }
       sessions.replaceSession(session)
       sessions.openSession(session.id)
       sessions.flashId = session.id

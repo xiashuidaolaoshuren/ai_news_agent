@@ -34,10 +34,12 @@ import {
   CHANNEL_NAMES,
   CHANNEL_SECRETS,
   toScheduleVm,
+  toSetupScriptVm,
   toTestResultVm,
   type ChannelName,
   type ScheduleVm,
   type SecretName,
+  type SetupScriptVm,
   type TestResultVm,
 } from '@/vm/schedule'
 
@@ -244,6 +246,7 @@ export function createScheduleController(deps: ScheduleDeps) {
     scheduleError: null as string | null,
     preview: null as SchedulePreviewVm | null,
     previewError: null as string | null,
+    previewLoading: false,
 
     channelDrafts: emptyChannelDrafts(),
     savedChannels: emptyChannelDrafts(),
@@ -254,7 +257,7 @@ export function createScheduleController(deps: ScheduleDeps) {
 
     dryRunResult: null as DryRunVm | null,
     dryRunError: null as string | null,
-    setupScript: null as SetupScriptOut | null,
+    setupScript: null as SetupScriptVm | null,
     setupError: null as string | null,
 
     scheduleDirty: computed((): boolean => {
@@ -290,7 +293,14 @@ export function createScheduleController(deps: ScheduleDeps) {
   let refreshRun = 0
   let previewRun = 0
 
-  const canManage = () => state.vm !== null && !state.vm.readOnly
+  const canManage = () => state.vm !== null && !state.vm.readOnly && !state.loading
+
+  // Saves still on their way, so a load never reads what they are about to replace.
+  const saves = new Set<Promise<void>>()
+  function tracked(save: Promise<void>): Promise<void> {
+    saves.add(save)
+    return save.finally(() => saves.delete(save))
+  }
 
   async function fetchView() {
     const status = await deps.getStatus()
@@ -306,14 +316,36 @@ export function createScheduleController(deps: ScheduleDeps) {
     Object.assign(state.savedChannels, { [channel]: toChannelDraft(channel, settings) })
   }
 
+  /** Forget every typed secret; the other draft fields stay. */
+  function clearSecretDrafts(): void {
+    for (const name of CHANNEL_NAMES) {
+      Object.assign(
+        state.channelDrafts[name],
+        Object.fromEntries(CHANNEL_SECRETS[name].map(({ field }) => [field, ''])),
+      )
+    }
+  }
+
+  /** Drop the preview, and any answer still on its way. */
+  function clearPreview(): void {
+    previewRun += 1
+    state.preview = null
+    state.previewError = null
+    state.previewLoading = false
+  }
+
   /** Load saved data into the view and reset every draft. */
   async function load(): Promise<void> {
     const run = ++loadRun
+    clearSecretDrafts()
+    clearPreview()
     refreshRun += 1
-    previewRun += 1
     state.loading = true
     state.loadError = null
     try {
+      if (saves.size > 0) {
+        await Promise.allSettled([...saves])
+      }
       const view = await fetchView()
       const schedule = view.status.can_manage ? await deps.getSchedule() : null
       if (run !== loadRun) {
@@ -330,8 +362,6 @@ export function createScheduleController(deps: ScheduleDeps) {
       }
       state.scheduleSaved = false
       state.scheduleError = null
-      state.preview = null
-      state.previewError = null
       state.channelErrors = {}
       state.channelSaved = {}
       state.testResults = {}
@@ -351,7 +381,23 @@ export function createScheduleController(deps: ScheduleDeps) {
     }
   }
 
-  /** Re-read status, records and channel states, leaving every draft alone. */
+  /**
+   * Take newly read settings. A dirty draft is not merged field by field, so a
+   * host changed elsewhere cannot slip under a password already typed.
+   */
+  function adoptChannels(list: ChannelListOut): void {
+    const dirty = state.channelDirty
+    for (const name of CHANNEL_NAMES) {
+      const settings = list.channels.find((item) => item.channel === name)?.settings ?? {}
+      if (dirty[name]) {
+        Object.assign(state.savedChannels, { [name]: toChannelDraft(name, settings) })
+      } else {
+        resetChannelDraft(name, settings)
+      }
+    }
+  }
+
+  /** Re-read status, records and channel states, leaving every dirty draft alone. */
   async function refresh(): Promise<void> {
     const run = ++refreshRun
     try {
@@ -359,6 +405,9 @@ export function createScheduleController(deps: ScheduleDeps) {
       if (run === refreshRun) {
         state.vm = toScheduleVm(view)
         state.loadError = null
+        if (view.channels) {
+          adoptChannels(view.channels)
+        }
       }
     } catch (error) {
       if (run === refreshRun) {
@@ -373,21 +422,28 @@ export function createScheduleController(deps: ScheduleDeps) {
       return
     }
     const run = ++previewRun
+    state.preview = null
+    state.previewError = null
+    state.previewLoading = true
     try {
       const result = await deps.previewSchedule(scheduleBody(state.scheduleDraft))
       if (run === previewRun) {
         state.preview = { nextDueAt: result.next_due_at, owedDate: result.owed_date }
-        state.previewError = null
       }
     } catch (error) {
       if (run === previewRun) {
-        state.preview = null
         state.previewError = reason(error, 'Could not preview the schedule.')
+      }
+    } finally {
+      if (run === previewRun) {
+        state.previewLoading = false
       }
     }
   }
 
-  async function saveSchedule(): Promise<void> {
+  const saveSchedule = () => tracked(sendSchedule())
+
+  async function sendSchedule(): Promise<void> {
     if (!canManage() || state.scheduleSaving) {
       return
     }
@@ -439,7 +495,9 @@ export function createScheduleController(deps: ScheduleDeps) {
     }
   }
 
-  async function saveChannel(channel: ChannelName): Promise<void> {
+  const saveChannel = (channel: ChannelName) => tracked(sendChannel(channel))
+
+  async function sendChannel(channel: ChannelName): Promise<void> {
     if (!canManage()) {
       return
     }
@@ -449,16 +507,20 @@ export function createScheduleController(deps: ScheduleDeps) {
       delete state.channelSaved[channel]
       return
     }
-    const sent = JSON.stringify(state.channelDrafts[channel])
+    const sent: Record<string, unknown> = { ...state.channelDrafts[channel] }
     await change(channel, 'save', 'Could not save this channel.', async () => {
       const saved = await deps.saveChannel(channel, body)
-      if (JSON.stringify(state.channelDrafts[channel]) === sent) {
-        resetChannelDraft(channel, saved.settings)
-      } else {
-        Object.assign(state.savedChannels, {
-          [channel]: toChannelDraft(channel, saved.settings),
-        })
-      }
+      // A field still as submitted takes the saved value (blank for a secret);
+      // one edited while the save was in flight stays.
+      const next: Record<string, unknown> = { ...toChannelDraft(channel, saved.settings) }
+      const unchanged = Object.entries(state.channelDrafts[channel]).filter(
+        ([field, value]) => value === sent[field],
+      )
+      Object.assign(
+        state.channelDrafts[channel],
+        Object.fromEntries(unchanged.map(([field]) => [field, next[field]])),
+      )
+      Object.assign(state.savedChannels, { [channel]: toChannelDraft(channel, saved.settings) })
       // An earlier test no longer describes what is saved.
       delete state.testResults[channel]
       state.channelSaved[channel] = true
@@ -499,6 +561,12 @@ export function createScheduleController(deps: ScheduleDeps) {
     if (!canManage()) {
       return
     }
+    // The pending test is for the saved settings, not for what the form now shows.
+    if (state.channelDirty[channel]) {
+      state.channelErrors[channel] = 'Save your changes before confirming this test.'
+      delete state.channelSaved[channel]
+      return
+    }
     const testId = state.vm?.channels.find((item) => item.channel === channel)?.pendingTestId
     if (testId == null) {
       state.channelErrors[channel] = 'Send a test first.'
@@ -536,7 +604,7 @@ export function createScheduleController(deps: ScheduleDeps) {
     state.setupScript = null
     state.setupError = null
     try {
-      state.setupScript = await deps.setupScript()
+      state.setupScript = toSetupScriptVm(await deps.setupScript())
     } catch (error) {
       state.setupError = reason(error, 'Could not generate the setup script.')
     }
@@ -554,6 +622,8 @@ export function createScheduleController(deps: ScheduleDeps) {
     confirmTest,
     runDryRun,
     generateSetupScript,
+    clearSecretDrafts,
+    clearPreview,
   })
 }
 
@@ -664,6 +734,8 @@ export function toScheduleStore(controller: ReturnType<typeof createScheduleCont
     confirmTest,
     runDryRun,
     generateSetupScript,
+    clearSecretDrafts,
+    clearPreview,
   } = controller
   return {
     ...toRefs(controller),
@@ -678,6 +750,8 @@ export function toScheduleStore(controller: ReturnType<typeof createScheduleCont
     confirmTest,
     runDryRun,
     generateSetupScript,
+    clearSecretDrafts,
+    clearPreview,
   }
 }
 

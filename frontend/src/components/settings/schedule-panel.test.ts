@@ -248,14 +248,17 @@ describe('SchedulePanel loading and next due', () => {
     wrapper.unmount()
   })
 
-  it('shows the owed date the edit would record as missed', async () => {
+  it('says a date already due is still caught up after saving', async () => {
     const { wrapper, deps } = await mountPanel()
     deps.previewSchedule.mockResolvedValue({ next_due_at: '2026-12-29T07:00:00+08:00', owed_date: '2026-12-28' })
 
     await wrapper.get('[data-od-id="schedule-time"]').setValue('07:00')
     await flushPromises()
 
-    expect(text(wrapper, 'schedule-next-due')).toContain('2026-12-28')
+    expect(text(wrapper, 'schedule-next-due')).toContain(
+      'The 2026-12-28 digest is already due. Saving does not cancel it; the next check still catches it up.',
+    )
+    expect(text(wrapper, 'schedule-next-due')).not.toContain('missed')
     wrapper.unmount()
   })
 
@@ -344,6 +347,158 @@ describe('SchedulePanel saving', () => {
     )
     expect(text(wrapper, 'schedule-announcer')).toContain('Email saved.')
     wrapper.unmount()
+  })
+})
+
+describe('SchedulePanel preview', () => {
+  const sourceBox = '[data-od-id="schedule-sources"] input[value="juya"]'
+  const saveDisabled = (wrapper: Awaited<ReturnType<typeof mountPanel>>['wrapper']) =>
+    wrapper.get('[data-od-id="schedule-save"]').attributes('disabled') !== undefined
+
+  it('asks again when a source is ticked, and sends nothing without one', async () => {
+    const { wrapper, deps } = await mountPanel()
+
+    await wrapper.get(sourceBox).setValue(false)
+    deps.previewSchedule.mockClear()
+    await wrapper.get('[data-od-id="schedule-time"]').setValue('09:00')
+    await flushPromises()
+
+    expect(deps.previewSchedule).not.toHaveBeenCalled()
+    expect(text(wrapper, 'schedule-next-due')).toContain(
+      'Choose at least one source to see the next digest.',
+    )
+    expect(saveDisabled(wrapper)).toBe(false)
+
+    await wrapper.get(sourceBox).setValue(true)
+    await flushPromises()
+
+    expect(text(wrapper, 'schedule-next-due')).toContain('09:00')
+  })
+
+  it('disables Save only while the preview is pending', async () => {
+    const { wrapper, deps } = await mountPanel()
+    let answer: (value: { next_due_at: string; owed_date: null }) => void = () => {}
+    deps.previewSchedule.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+
+    await wrapper.get('[data-od-id="schedule-time"]').setValue('09:00')
+    expect(saveDisabled(wrapper)).toBe(true)
+
+    answer({ next_due_at: '2026-12-29T09:00:00+08:00', owed_date: null })
+    await flushPromises()
+    expect(saveDisabled(wrapper)).toBe(false)
+  })
+
+  it('lets Save turn the schedule off while a preview is pending', async () => {
+    const { wrapper, deps } = await mountPanel()
+    deps.previewSchedule.mockReturnValueOnce(new Promise(() => {}))
+    await wrapper.get('[data-od-id="schedule-time"]').setValue('09:00')
+
+    await wrapper.get('[data-od-id="schedule-enabled"]').trigger('click')
+
+    expect(saveDisabled(wrapper)).toBe(false)
+  })
+
+  it('shows the next due time again after closing and reopening', async () => {
+    const { wrapper, deps } = await mountPanel()
+    wrapper.unmount()
+
+    const reopened = mount(SchedulePanel, { props: { juyaAll: false }, attachTo: document.body })
+    mounted.push(reopened)
+    await flushPromises()
+
+    expect(deps.getStatus).toHaveBeenCalledTimes(2)
+    expect(text(reopened, 'schedule-next-due')).toContain('08:00')
+  })
+})
+
+describe('SchedulePanel retry', () => {
+  it('keeps unsaved channel input when Retry follows a failed refresh', async () => {
+    const { wrapper, deps } = await mountPanel()
+    const store = hoisted.store as ReturnType<typeof createScheduleController>
+    await wrapper.get('[data-od-id="whatsapp-destination"]').setValue('+15557770000')
+    deps.getStatus.mockRejectedValueOnce(new Error('Backend is down'))
+    await store.refresh()
+    await flushPromises()
+
+    const retry = wrapper.findAll('button').find((button) => button.text() === 'Retry')
+    await retry!.trigger('click')
+    await flushPromises()
+
+    expect(store.loadError).toBeNull()
+    expect(store.channelDrafts.whatsapp.destination).toBe('+15557770000')
+  })
+})
+
+describe('SchedulePanel reload', () => {
+  it('disables the schedule and channel controls while reloading', async () => {
+    const { wrapper, deps } = await mountPanel()
+    const store = hoisted.store as ReturnType<typeof createScheduleController>
+    deps.getStatus.mockReturnValueOnce(new Promise(() => {}))
+
+    void store.load()
+    await flushPromises()
+
+    const controls = wrapper.findAll(
+      [
+        '[data-od-id="schedule-form"] input',
+        '[data-od-id="schedule-form"] select',
+        '[data-od-id="schedule-enabled"]',
+        '[data-od-id="schedule-save"]',
+        '[data-od-id^="channel-"] input',
+        '[data-od-id^="channel-"] select',
+        '[data-od-id^="channel-"] button',
+      ].join(),
+    )
+    expect(controls.length).toBeGreaterThan(10)
+    for (const control of controls) {
+      expect(control.attributes('disabled'), control.html()).toBeDefined()
+    }
+  })
+
+  it('keeps a save that was still in flight when the tab was closed and reopened', async () => {
+    let saved = SCHEDULE
+    let release = () => {}
+    const { wrapper, deps } = await mountPanel()
+    deps.getSchedule.mockImplementation(async () => saved)
+    deps.saveSchedule.mockImplementation(async (body) => {
+      await new Promise<void>((resolve) => (release = resolve))
+      saved = { ...SCHEDULE, ...body } as typeof SCHEDULE
+      return saved
+    })
+    await wrapper.get('[data-od-id="schedule-time"]').setValue('09:30')
+    await flushPromises()
+    await wrapper.get('[data-od-id="schedule-save"]').trigger('click')
+    wrapper.unmount()
+
+    const reopened = mount(SchedulePanel, { props: { juyaAll: false }, attachTo: document.body })
+    mounted.push(reopened)
+    await flushPromises()
+    release()
+    await flushPromises()
+
+    expect(
+      (reopened.get('[data-od-id="schedule-time"]').element as HTMLInputElement).value,
+    ).toBe('09:30')
+  })
+})
+
+describe('SchedulePanel unsaved secrets', () => {
+  it('forgets all typed secrets on close and keeps the other drafts', async () => {
+    const { wrapper } = await mountPanel()
+    const store = hoisted.store as ReturnType<typeof createScheduleController>
+    store.channelDrafts.email.password = 'a'
+    store.channelDrafts.wecom.webhookUrl = 'b'
+    store.channelDrafts.whatsapp.accountSid = 'c'
+    store.channelDrafts.whatsapp.authToken = 'd'
+    store.channelDrafts.email.host = 'smtp.typed.example'
+
+    wrapper.unmount()
+
+    expect(store.channelDrafts.email.password).toBe('')
+    expect(store.channelDrafts.wecom.webhookUrl).toBe('')
+    expect(store.channelDrafts.whatsapp.accountSid).toBe('')
+    expect(store.channelDrafts.whatsapp.authToken).toBe('')
+    expect(store.channelDrafts.email.host).toBe('smtp.typed.example')
   })
 })
 

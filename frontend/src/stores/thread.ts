@@ -841,6 +841,26 @@ export function createThreadController(deps: ThreadDeps) {
     await loadMessages(sessionId, { opening: true })
   }
 
+  /**
+   * Load the open conversation from the start again, for rows added elsewhere. A
+   * conversation that is still opening, or has a request running, is left alone.
+   */
+  async function reopen(sessionId: string): Promise<void> {
+    if (
+      session.value?.id !== sessionId ||
+      opening.value ||
+      run.value !== null ||
+      pendingUser.value !== null
+    ) {
+      return
+    }
+    // Cleared first, so a failed load shows Retry rather than rows that are out of date.
+    messages.value = []
+    rawMessages.value = []
+    nextCursor.value = null
+    await loadMessages(sessionId, { opening: true })
+  }
+
   /** "Run again" refills the composer; it never resends by itself. */
   function runAgain(): void {
     // A read-more or re-answer row reads as its action, so its label stays out of the draft.
@@ -978,6 +998,7 @@ export function createThreadController(deps: ThreadDeps) {
     loadOlder,
     openSession,
     retryLoad,
+    reopen,
     syncSession,
     runAgain,
     recovery,

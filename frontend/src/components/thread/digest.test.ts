@@ -472,6 +472,20 @@ describe('DigestReply scheduled digest', () => {
     expect(wrapper.get(meta).text()).not.toContain('Collected')
   })
 
+  it('shows the seconds when collection ran later within the due minute', () => {
+    const late = new Date(2026, 8, 16, 8, 0, 30).toISOString()
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(late) } })
+
+    expect(wrapper.get(meta).text()).toContain('Collected 08:00:30')
+  })
+
+  it('treats sub-second drift as on time', () => {
+    const drift = new Date(2026, 8, 16, 8, 0, 0, 400).toISOString()
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(drift) } })
+
+    expect(wrapper.get(meta).text()).not.toContain('Collected')
+  })
+
   it('dates a collection that ran on another day', () => {
     const wrapper = mount(DigestReply, { props: { digest: scheduled(at(17, 8, 0)) } })
 

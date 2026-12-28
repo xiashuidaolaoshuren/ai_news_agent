@@ -330,6 +330,78 @@ describe('ChannelCard fields', () => {
   })
 })
 
+describe('ChannelCard while busy or unsaved', () => {
+  it('disables every input and select while busy', () => {
+    const wrapper = mountCard({ busy: 'save' })
+    const controls = wrapper.findAll('input, select')
+
+    expect(controls.length).toBeGreaterThan(0)
+    for (const control of controls) {
+      expect(control.attributes('disabled'), control.attributes('id')).toBeDefined()
+    }
+    wrapper.unmount()
+  })
+
+  it('blocks confirming a test while there are unsaved edits, and says why', () => {
+    const wrapper = mountCard({
+      channel: channel({ state: 'awaiting_confirmation', pendingTestId: 7 }),
+      dirty: true,
+    })
+
+    expect(wrapper.get('[data-od-id="confirm-test-email"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-od-id="test-awaiting-email"]').text()).toContain(
+      'Save your changes before confirming this test.',
+    )
+    wrapper.unmount()
+  })
+})
+
+describe('ChannelCard warnings for assistive technology', () => {
+  const role = (overrides: Record<string, unknown>, id: string) => {
+    const wrapper = mountCard(overrides)
+    const value = wrapper.get(`[data-od-id="${id}"]`).attributes('role')
+    wrapper.unmount()
+    return value
+  }
+
+  it('announces the destination change warning', () => {
+    expect(role({ destinationWarning: true }, 'destination-change-warning')).toBe('alert')
+  })
+
+  it('announces the missing WhatsApp template', () => {
+    const whatsapp = channel({ channel: 'whatsapp', state: 'not_ready', secrets: [] })
+
+    expect(role({ channel: whatsapp }, 'whatsapp-not-ready')).toBe('alert')
+  })
+
+  it('announces why a channel is not ready', () => {
+    const email = channel({ state: 'not_ready', reason: 'SMTP host is missing.' })
+
+    expect(role({ channel: email }, 'channel-not-ready-email')).toBe('alert')
+  })
+})
+
+describe('ChannelCard unreadable secret', () => {
+  const warning = 'Replacing or deleting it cancels any retry still pending today.'
+  const alertText = (name: 'email' | 'wecom') => {
+    const secret =
+      name === 'wecom'
+        ? ({ field: 'webhookUrl', name: 'WECOM_WEBHOOK_URL', state: 'unreadable' } as const)
+        : ({ field: 'password', name: 'SMTP_PASSWORD', state: 'unreadable' } as const)
+    const wrapper = mountCard({
+      channel: channel({ channel: name, state: 'unreadable', secrets: [secret] }),
+    })
+    const value = wrapper.get(`[data-od-id="channel-unreadable-${name}"]`).text()
+    wrapper.unmount()
+    return value
+  }
+
+  it('warns that WeCom loses today’s retry, and Email does not say so', () => {
+    expect(alertText('wecom')).toContain(warning)
+    expect(alertText('email')).not.toContain(warning)
+  })
+})
+
 describe('ChannelCard remote view', () => {
   it('hides destination and secret values and disables every control', () => {
     const wrapper = mountCard({ readOnly: true, channel: channel({ state: 'off', stateLabel: 'Off', enabled: false }) })

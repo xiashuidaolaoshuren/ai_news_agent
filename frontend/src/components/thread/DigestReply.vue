@@ -139,7 +139,7 @@ function warningStyle(index: number): string | undefined {
       :class="digest.schedule ? 'sched-target' : 'digest-sections'"
       :data-scheduled-digest="digest.schedule ? (digest.digestId ?? undefined) : undefined"
       :data-od-id="highlightable ? 'scheduled-digest-highlight' : undefined"
-      :tabindex="highlightable ? -1 : undefined"
+      :tabindex="digest.schedule ? -1 : undefined"
     >
       <DigestSection
         v-for="(section, index) in digest.sections"

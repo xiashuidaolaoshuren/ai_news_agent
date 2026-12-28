@@ -6,6 +6,7 @@ import type {
   DeliveryRecordOut,
   LastRunOut,
   ScheduleStatusOut,
+  SetupScriptOut,
 } from '@/api/generated/types.gen'
 
 export type ChannelName = ChannelStatusOut['channel']
@@ -174,6 +175,15 @@ export function toTestResultVm(result: ChannelTestOut): TestResultVm {
     statusLabel: DELIVERY_STATUS_LABELS[result.status],
     error: result.error,
   }
+}
+
+export interface SetupScriptVm {
+  script: string
+  filename: string
+}
+
+export function toSetupScriptVm(out: SetupScriptOut): SetupScriptVm {
+  return { script: out.script, filename: out.filename }
 }
 
 function toSettingsVm(settings: ChannelOut['settings']): ChannelSettingsVm {

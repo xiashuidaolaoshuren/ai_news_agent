@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { describe, expect, it, vi } from 'vitest'
 
 import type {
   HistoryItemShowOut,
@@ -8,8 +9,11 @@ import type {
 } from '@/api/generated/types.gen'
 import {
   createHistoryController,
+  defaultHistoryDeps,
   type HistoryDeps,
 } from '@/stores/history'
+import { useSessionsStore } from '@/stores/sessions'
+import { useThreadStore } from '@/stores/thread'
 import type { HistorySearchQuery } from '@/vm'
 import type { RefVm } from '@/vm/types'
 
@@ -492,6 +496,22 @@ describe('history idle state', () => {
       'juya',
       'github',
     ])
+  })
+})
+
+describe('history openChat', () => {
+  it('reloads the transcript only when the chat is already on screen', () => {
+    setActivePinia(createPinia())
+    const sessions = useSessionsStore()
+    const reopen = vi.spyOn(useThreadStore(), 'reopen').mockResolvedValue(undefined)
+    const { openChat } = defaultHistoryDeps()
+
+    openChat(chatSession('chat-1'), 15)
+    expect(sessions.activeId).toBe('chat-1')
+    expect(reopen).not.toHaveBeenCalled()
+
+    openChat(chatSession('chat-1'), 15)
+    expect(reopen).toHaveBeenCalledExactlyOnceWith('chat-1')
   })
 })
 

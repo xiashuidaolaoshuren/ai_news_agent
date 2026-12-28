@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 
 import ChannelCard from '@/components/settings/ChannelCard.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -16,6 +16,8 @@ const store = useScheduleStore()
 const vm = computed(() => store.vm)
 const readOnly = computed(() => store.vm?.readOnly === true)
 const channels = computed(() => store.vm?.channels ?? [])
+/** No edit can be made: the client is remote, or a reload is about to replace the form. */
+const locked = computed(() => readOnly.value || store.loading)
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 const OFF_COPY = 'Scheduled digests are off. Nothing will be collected or sent.'
@@ -146,6 +148,9 @@ const nextDueText = computed((): string => {
   if (!TIME_PATTERN.test(store.scheduleDraft.time)) {
     return 'Choose a time to see the next digest.'
   }
+  if (store.scheduleDraft.sources.length === 0) {
+    return 'Choose at least one source to see the next digest.'
+  }
   if (store.previewError !== null) {
     return store.previewError
   }
@@ -160,25 +165,34 @@ const nextDueText = computed((): string => {
 
 const owedText = computed(() =>
   !readOnly.value && store.scheduleDraft.enabled && store.preview?.owedDate
-    ? `Saving records ${store.preview.owedDate} as missed first, so it is not sent late.`
+    ? `The ${store.preview.owedDate} digest is already due. Saving does not cancel it; the next check still catches it up.`
     : '',
 )
 
-/** The preview only asks the server about a complete time; a remote client never asks. */
+/**
+ * The preview only asks the server about a form it could accept; a remote client never asks.
+ * Clearing instead leaves Save usable, to turn the schedule off or to show what is missing.
+ */
 function requestPreview(): void {
   if (readOnly.value) {
     return
   }
-  if (!TIME_PATTERN.test(store.scheduleDraft.time)) {
-    store.preview = null
-    store.previewError = null
+  const draft = store.scheduleDraft
+  if (!draft.enabled || !TIME_PATTERN.test(draft.time) || draft.sources.length === 0) {
+    store.clearPreview()
     return
   }
   void store.previewSchedule()
 }
 
+// The getter returns a new array each time, so a reload with equal values still asks again.
 watch(
-  () => [store.scheduleDraft.enabled, store.scheduleDraft.time, store.scheduleDraft.timezone] as const,
+  () => [
+    store.scheduleDraft.enabled,
+    store.scheduleDraft.time,
+    store.scheduleDraft.timezone,
+    store.scheduleDraft.sources.join(),
+  ],
   requestPreview,
   { immediate: true },
 )
@@ -325,6 +339,10 @@ function onStaleSetup(): void {
 onMounted(() => {
   void store.load()
 })
+
+onUnmounted(() => {
+  store.clearSecretDrafts()
+})
 </script>
 
 <template>
@@ -335,7 +353,13 @@ onMounted(() => {
     <div v-if="store.loadError !== null" class="alert alert-danger" role="alert">
       <AppIcon name="alert" />
       <p>{{ store.loadError }}</p>
-      <button type="button" class="btn btn-sm act" @click="store.load()">Retry</button>
+      <button
+        type="button"
+        class="btn btn-sm act"
+        @click="store.vm !== null ? store.refresh() : store.load()"
+      >
+        Retry
+      </button>
     </div>
 
     <template v-if="vm">
@@ -359,7 +383,7 @@ onMounted(() => {
             class="theme-sw tall"
             role="switch"
             :aria-checked="enabledAria"
-            :disabled="readOnly"
+            :disabled="locked"
             data-od-id="schedule-enabled"
             @click="store.scheduleDraft.enabled = !store.scheduleDraft.enabled"
           >
@@ -377,7 +401,7 @@ onMounted(() => {
                 class="input"
                 type="time"
                 :value="formTime"
-                :disabled="readOnly"
+                :disabled="locked"
                 :aria-invalid="timeError ? 'true' : 'false'"
                 :aria-describedby="timeError ? 'sch-time-err' : undefined"
                 data-od-id="schedule-time"
@@ -389,7 +413,7 @@ onMounted(() => {
               <select
                 class="input"
                 :value="formTimezone"
-                :disabled="readOnly"
+                :disabled="locked"
                 data-od-id="schedule-timezone"
                 @change="store.scheduleDraft.timezone = ($event.target as HTMLSelectElement).value"
               >
@@ -404,6 +428,7 @@ onMounted(() => {
                 placeholder="e.g. open-weight models"
                 autocomplete="off"
                 spellcheck="false"
+                :disabled="locked"
                 data-od-id="schedule-topic"
                 @input="store.scheduleDraft.topic = ($event.target as HTMLInputElement).value"
               />
@@ -426,6 +451,7 @@ onMounted(() => {
                   type="checkbox"
                   :value="key"
                   :checked="store.scheduleDraft.sources.includes(key)"
+                  :disabled="locked"
                   @change="toggleSource(key, ($event.target as HTMLInputElement).checked)"
                 />
                 <span><i class="box"><AppIcon name="check" /></i>{{ label }}</span>
@@ -457,7 +483,7 @@ onMounted(() => {
             type="button"
             class="btn btn-primary"
             data-od-id="schedule-save"
-            :disabled="readOnly || store.scheduleSaving"
+            :disabled="locked || store.scheduleSaving || store.previewLoading"
             @click="onSaveSchedule"
           >
             Save schedule
@@ -527,6 +553,7 @@ onMounted(() => {
         :read-only="readOnly"
         :secret-key-configured="vm.secretKeyConfigured"
         :pending-test-at="pendingTestAt(item.channel)"
+        :loading="store.loading"
         @update="(field, value) => setDraft(item.channel, field, value)"
         @save="onSaveChannel(item.channel)"
         @test="onSendTest(item.channel)"

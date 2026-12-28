@@ -1509,7 +1509,17 @@ describe('Thread scheduled digest highlight', () => {
 
     expect(scrolled).not.toHaveBeenCalled()
     expect(wrapper.find(target).exists()).toBe(false)
-    expect(wrapper.emitted('focused')).toHaveLength(1)
+    expect(document.activeElement).toBe(wrapper.get('[data-scheduled-digest="9"]').element)
+    expect(wrapper.emitted('focused')).toEqual([[true]])
+  })
+
+  it('reports that nothing took focus when the scheduled digest is not there', async () => {
+    stubScroll()
+
+    const wrapper = mountThread([newerRow])
+    await flushPromises()
+
+    expect(wrapper.emitted('focused')).toEqual([[false]])
   })
 
   it('pages back until the scheduled digest is loaded', async () => {

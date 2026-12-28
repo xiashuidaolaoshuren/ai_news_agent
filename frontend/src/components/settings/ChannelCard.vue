@@ -20,6 +20,8 @@ const props = defineProps<{
   secretKeyConfigured: boolean
   /** When the accepted test awaiting confirmation was sent, from its delivery record. */
   pendingTestAt: string | null
+  /** The tab is reloading, so what the card shows is about to be replaced. */
+  loading?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -125,7 +127,7 @@ const secrets = computed(() =>
   })),
 )
 const unreadable = computed(() => secrets.value.filter((secret) => secret.state === 'unreadable'))
-const anyBusy = computed(() => props.busy !== null)
+const anyBusy = computed(() => props.busy !== null || props.loading === true)
 
 /** WhatsApp says "template" when it is not ready for that reason; other reasons are the server's own text. */
 const templateNotReady = computed(() => {
@@ -216,6 +218,7 @@ function onInput(field: string, event: Event): void {
                 :placeholder="spec.placeholder"
                 :value="fieldValue(spec.field)"
                 :data-od-id="spec.id"
+                :disabled="anyBusy"
                 autocomplete="off"
                 spellcheck="false"
                 @input="onInput(spec.field, $event)"
@@ -238,6 +241,7 @@ function onInput(field: string, event: Event): void {
       <div
         v-if="destinationWarning"
         class="alert alert-warn"
+        role="alert"
         data-od-id="destination-change-warning"
       >
         <AppIcon name="alert" />
@@ -255,13 +259,16 @@ function onInput(field: string, event: Event): void {
         :data-od-id="`test-awaiting-${channelName}`"
       >
         <AppIcon name="send" />
-        <p>{{ awaitingCopy }}</p>
+        <p>
+          {{ awaitingCopy }}
+          <span v-if="dirty && !readOnly" class="help">Save your changes before confirming this test.</span>
+        </p>
         <span class="act sch-acts">
           <button
             type="button"
             class="btn btn-sm btn-primary"
             :data-od-id="`confirm-test-${channelName}`"
-            :disabled="readOnly || channel.pendingTestId === null || anyBusy"
+            :disabled="readOnly || channel.pendingTestId === null || anyBusy || dirty"
             @click="emit('confirm')"
           >
             I received the test
@@ -289,6 +296,7 @@ function onInput(field: string, event: Event): void {
       <div
         v-if="channel.state === 'not_ready' && templateNotReady"
         class="alert alert-warn"
+        role="alert"
         data-od-id="whatsapp-not-ready"
       >
         <AppIcon name="alert" />
@@ -300,6 +308,7 @@ function onInput(field: string, event: Event): void {
       <div
         v-else-if="channel.state === 'not_ready'"
         class="alert alert-warn"
+        role="alert"
         :data-od-id="`channel-not-ready-${channelName}`"
       >
         <AppIcon name="alert" />
@@ -316,6 +325,9 @@ function onInput(field: string, event: Event): void {
         <p>
           <b>The saved {{ unreadable.map((secret) => secret.label).join(' and ') }} can’t be decrypted.</b>
           Replace it or delete it. This channel is blocked.
+          <template v-if="channelName === 'wecom' && !readOnly">
+            Replacing or deleting it cancels any retry still pending today.
+          </template>
         </p>
         <template v-if="!readOnly">
           <button

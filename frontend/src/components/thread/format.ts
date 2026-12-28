@@ -34,7 +34,8 @@ function monthDayTime(date: Date, locale: string): string {
 
 /**
  * `Sep 16, 08:00` for the due time, and the collection time when it differs: the
- * clock alone on the same day, else the day as well.
+ * clock alone on the same day, else the day as well. Times that differ only within
+ * the due minute carry seconds.
  */
 export function formatScheduleTimes(
   scheduledFor: string,
@@ -47,8 +48,21 @@ export function formatScheduleTimes(
   }
   const scheduled = monthDayTime(due, locale)
   const ran = collectedAt === null ? null : utcDate(collectedAt)
-  if (ran === null || Number.isNaN(ran.getTime()) || monthDayTime(ran, locale) === scheduled) {
+  const wholeSecond = (date: Date) => Math.trunc(date.getTime() / 1000)
+  if (ran === null || Number.isNaN(ran.getTime()) || wholeSecond(ran) === wholeSecond(due)) {
     return { scheduled, collected: null }
+  }
+  // Within the due minute only the seconds can tell the two apart.
+  if (monthDayTime(ran, locale) === scheduled) {
+    return {
+      scheduled,
+      collected: ran.toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }),
+    }
   }
   return {
     scheduled,

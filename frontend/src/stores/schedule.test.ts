@@ -441,6 +441,164 @@ describe('createScheduleController', () => {
   })
 })
 
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {}
+  const promise = new Promise<T>((done) => (resolve = done))
+  return { promise, resolve }
+}
+
+describe('createScheduleController in-flight and stale data', () => {
+  it('blanks the submitted password even when another field is edited during the save', async () => {
+    const answer = deferred<ChannelOut>()
+    const saveChannel = vi.fn<ScheduleDeps['saveChannel']>(() => answer.promise)
+    const { controller } = await loaded({ saveChannel })
+    controller.channelDrafts.email.host = 'smtp.a.example'
+    controller.channelDrafts.email.password = 'hunter2'
+
+    const saving = controller.saveChannel('email')
+    controller.channelDrafts.email.host = 'smtp.b.example'
+    answer.resolve({ ...EMAIL, settings: { ...EMAIL.settings, host: 'smtp.a.example' } })
+    await saving
+
+    expect(controller.channelDrafts.email.password).toBe('')
+    expect(controller.channelDrafts.email.host).toBe('smtp.b.example')
+
+    await controller.saveChannel('email')
+    expect(saveChannel.mock.calls[1]?.[1]).not.toHaveProperty('password')
+  })
+
+  it('leaves no typed secret behind when a reload fails', async () => {
+    const getStatus = vi.fn<ScheduleDeps['getStatus']>(async () => STATUS)
+    const { controller } = await loaded({ getStatus })
+    controller.channelDrafts.email.password = 'a'
+    controller.channelDrafts.wecom.webhookUrl = 'b'
+    controller.channelDrafts.whatsapp.accountSid = 'c'
+    controller.channelDrafts.whatsapp.authToken = 'd'
+    getStatus.mockRejectedValueOnce(new Error('Backend is down'))
+
+    await controller.load()
+
+    expect(controller.loadError).toBe('Backend is down')
+    expect(controller.channelDrafts.email.password).toBe('')
+    expect(controller.channelDrafts.wecom.webhookUrl).toBe('')
+    expect(controller.channelDrafts.whatsapp.accountSid).toBe('')
+    expect(controller.channelDrafts.whatsapp.authToken).toBe('')
+  })
+
+  it('takes the server value of a clean channel on refresh', async () => {
+    const listChannels = vi.fn<ScheduleDeps['listChannels']>(async () => CHANNELS)
+    const { controller } = await loaded({ listChannels })
+    listChannels.mockResolvedValue({
+      ...CHANNELS,
+      channels: [
+        { ...EMAIL, settings: { ...EMAIL.settings, recipient: 'b@example.com' }, pending_test_id: 20 },
+        ...CHANNELS.channels.slice(1),
+      ],
+    })
+
+    await controller.refresh()
+
+    expect(controller.channelDrafts.email.recipient).toBe('b@example.com')
+    expect(controller.channelDirty.email).toBe(false)
+    expect(controller.vm?.channels[0]?.pendingTestId).toBe(20)
+  })
+
+  it('keeps a dirty draft on refresh and warns about the destination', async () => {
+    const listChannels = vi.fn<ScheduleDeps['listChannels']>(async () => CHANNELS)
+    const { controller } = await loaded({ listChannels })
+    controller.channelDrafts.email.password = 'hunter2'
+    listChannels.mockResolvedValue({
+      ...CHANNELS,
+      channels: [
+        {
+          ...EMAIL,
+          settings: { ...EMAIL.settings, host: 'evil.example', recipient: 'b@example.com' },
+        },
+        ...CHANNELS.channels.slice(1),
+      ],
+    })
+
+    await controller.refresh()
+
+    expect(controller.channelDrafts.email).toMatchObject({
+      host: 'smtp.example.com',
+      recipient: 'you@example.com',
+      password: 'hunter2',
+    })
+    expect(controller.destinationWarnings.email).toBe(true)
+  })
+
+  it('does not confirm a test while the channel has unsaved edits', async () => {
+    const { controller, calls } = await loaded()
+    controller.channelDrafts.email.recipient = 'else@example.com'
+
+    await controller.confirmTest('email')
+
+    expect(calls.confirmChannel).not.toHaveBeenCalled()
+    expect(controller.channelErrors.email).toBe('Save your changes before confirming this test.')
+  })
+
+  it('hides the old preview while the next one is loading', async () => {
+    const answer = deferred<{ next_due_at: string | null; owed_date: string | null }>()
+    const previewSchedule = vi.fn<ScheduleDeps['previewSchedule']>(async () => ({
+      next_due_at: 'old',
+      owed_date: null,
+    }))
+    const { controller } = await loaded({ previewSchedule })
+    await controller.previewSchedule()
+    previewSchedule.mockReturnValueOnce(answer.promise)
+
+    const pending = controller.previewSchedule()
+
+    expect(controller.preview).toBeNull()
+    expect(controller.previewLoading).toBe(true)
+    answer.resolve({ next_due_at: 'new', owed_date: null })
+    await pending
+    expect(controller.preview?.nextDueAt).toBe('new')
+    expect(controller.previewLoading).toBe(false)
+  })
+
+  it('ignores an answer that arrives after the preview was cleared', async () => {
+    const answer = deferred<{ next_due_at: string | null; owed_date: string | null }>()
+    const { controller } = await loaded({ previewSchedule: () => answer.promise })
+
+    const pending = controller.previewSchedule()
+    controller.clearPreview()
+
+    expect(controller.previewLoading).toBe(false)
+    answer.resolve({ next_due_at: 'late', owed_date: null })
+    await pending
+    expect(controller.preview).toBeNull()
+  })
+
+  it('changes nothing while a reload is in progress', async () => {
+    const getStatus = vi.fn<ScheduleDeps['getStatus']>(async () => STATUS)
+    const { controller, calls } = await loaded({ getStatus })
+    getStatus.mockReturnValueOnce(new Promise(() => {}))
+
+    void controller.load()
+    await controller.saveSchedule()
+    await controller.saveChannel('email')
+
+    expect(calls.saveSchedule).not.toHaveBeenCalled()
+    expect(calls.saveChannel).not.toHaveBeenCalled()
+  })
+
+  it('reads the channels only after a channel save in flight has landed', async () => {
+    const answer = deferred<ChannelOut>()
+    const { controller, calls } = await loaded({ saveChannel: () => answer.promise })
+
+    const saving = controller.saveChannel('email')
+    const loading = controller.load()
+    await Promise.resolve()
+
+    expect(calls.getStatus).toHaveBeenCalledTimes(1)
+    answer.resolve(EMAIL)
+    await Promise.all([saving, loading])
+    expect(controller.loading).toBe(false)
+  })
+})
+
 describe('defaultScheduleDeps', () => {
   beforeEach(() => {
     vi.mocked(sdk.confirmChannelApiV1ScheduleChannelsChannelConfirmPost).mockReset()
@@ -486,5 +644,13 @@ describe('useScheduleStore', () => {
     await store.load()
 
     expect(store.vm?.readOnly).toBe(true)
+  })
+
+  it('exposes the draft and preview clearing actions', () => {
+    setActivePinia(createPinia())
+    const store = useScheduleStore()
+
+    expect(store.clearSecretDrafts).toBeTypeOf('function')
+    expect(store.clearPreview).toBeTypeOf('function')
   })
 })

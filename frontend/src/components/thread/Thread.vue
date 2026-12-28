@@ -97,8 +97,8 @@ const emit = defineEmits<{
   confirmJuya: [payload: { messageId: number; action: 'continue' | 'cancel' }]
   /** Open one source's section in Settings, from a connector warning. */
   openSettings: [name: string]
-  /** The requested scheduled digest has been dealt with. */
-  focused: []
+  /** The requested scheduled digest has been dealt with; `found` when it took focus. */
+  focused: [found: boolean]
 }>()
 
 /**
@@ -388,9 +388,9 @@ async function focusScheduledDigest(): Promise<void> {
     stick.value = false
     target.scrollIntoView({ block: 'start', behavior: 'auto' })
     flashSections(target)
-    target.focus({ preventScroll: true })
   }
-  emit('focused')
+  target?.focus({ preventScroll: true })
+  emit('focused', target !== null)
 }
 
 /** The one passage open in the whole thread, as the reply it belongs to and its key. */

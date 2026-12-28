@@ -80,8 +80,8 @@ Python paths are under `src/ai_news_agent/`. Existing paths were read on 2026-12
 | T13 | `frontend/src/vm/schedule.ts`, `frontend/src/stores/schedule.ts`, and their tests | create | `ScheduleVm`, `useScheduleStore` |
 | T14 | `frontend/src/components/settings/SchedulePanel.vue`, `ChannelCard.vue`, and their tests | create | Schedule tab |
 | T14 | `frontend/src/components/settings/SettingsDialog.vue`, `frontend/src/components/settings/settings-dialog.test.ts`, `frontend/src/styles/settings.css`, `frontend/src/stores/settings.ts`, `frontend/src/components/ui/AppIcon.vue` | modify | Tab entry, styles, tab union, and schedule/channel icons |
-| T15 | `frontend/src/components/history/HistoryPanel.vue`, `frontend/src/stores/history.ts`, `frontend/src/vm/history.ts` | modify | Scheduled tag, Start chat, Continue chat |
-| T15 | `frontend/src/components/thread/DigestReply.vue`, `Thread.vue`, `frontend/src/stores/thread.ts`, `frontend/src/vm/digest.ts`, `frontend/src/styles/thread.css` | modify | Times, highlight, latest-context notice |
+| T15 | `frontend/src/components/history/HistoryPanel.vue`, `frontend/src/stores/history.ts`, `frontend/src/vm/history.ts`, `frontend/src/styles/history.css` | modify | Scheduled tag, Start chat, Continue chat |
+| T15 | `frontend/src/components/thread/DigestReply.vue`, `Thread.vue`, `format.ts`, `frontend/src/stores/thread.ts`, `frontend/src/vm/digest.ts`, `frontend/src/styles/thread.css`, `frontend/src/components/composer/Composer.vue`, `frontend/src/App.vue`, `frontend/src/i18n/labels.ts`, and their tests | modify | Times, highlight, latest-context notice in composer dock, and wiring |
 
 ## Blast radius
 
@@ -384,3 +384,4 @@ Backend first, because its recovery rules limit what the UI can promise.
 | 2026-12-27 | T10 refuses all schedule controls in remote mode (a header-less local proxy cannot be detected), enables a channel on confirmation, turns it off on a destination change, persists an owed date on schedule edits, and keeps fake mode from sending or issuing a setup script | Material |
 | 2026-12-27 | T10 confirmation names the accepted test it confirms (`test_id`, with `pending_test_id` on local channel reads), so one tab cannot confirm another tab's destination; T5 binds a channel with no saved destination when its test is accepted, so an environment WeCom webhook can be confirmed; schedule edits record already-missed dates first. T13/T14 send `test_id` | Material |
 | 2026-12-28 | T14 adds SMTP username and sender fields and a Turn on control for an off channel; delivery history lists delivery records only (missed/quiet appear under last outcome); stale copy says 45 minutes; remote view omits sources, topic, and destinations; file map adds `stores/settings.ts`, `AppIcon.vue`, and `settings-dialog.test.ts` | Material |
+| 2026-12-28 | T15 file map adds `App.vue`, `Composer.vue`, `thread/format.ts`, `styles/history.css`, `i18n/labels.ts`, and their tests; review fixes bind a shown destination to its pending test, clear write-only drafts, and move the context notice into the composer dock | Equivalent |

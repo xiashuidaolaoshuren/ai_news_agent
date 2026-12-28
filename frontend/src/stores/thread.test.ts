@@ -2243,6 +2243,92 @@ describe('thread store scheduled digest context', () => {
     expect(store.controller.scheduledFocus.value).toBeNull()
   })
 
+  it('reopens the active chat to pick up a digest added elsewhere', async () => {
+    let rows = [scheduledRow]
+    const store = makeStore({ loadMessages: async () => rows })
+    await store.controller.openSession(sessionOut())
+    store.controller.draft.value = 'half typed'
+    rows = [scheduledRow, newerRow]
+
+    store.controller.focusScheduledDigest('s1', 9)
+    await store.controller.reopen('s1')
+
+    expect(store.controller.messages.value.map((item) => item.id)).toEqual([2, 4])
+    expect(store.controller.latestContextRef.value).toBe('d16')
+    expect(store.controller.scheduledFocus.value?.digestId).toBe(9)
+    expect(store.controller.draft.value).toBe('half typed')
+  })
+
+  it('does not reload another chat, or one with a request running', async () => {
+    const load = vi.fn(async () => [scheduledRow])
+    const store = makeStore({ loadMessages: load })
+    await store.controller.openSession(sessionOut())
+    await store.controller.reopen('s2')
+    expect(load).toHaveBeenCalledTimes(1)
+
+    store.controller.markUserSent('hello', SENT_SOURCES)
+    await store.controller.reopen('s1')
+
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(store.controller.messages.value).toHaveLength(1)
+  })
+
+  it('does not reload a chat whose running request was resumed', async () => {
+    const load = vi.fn(async () => [scheduledRow])
+    const store = makeStore({
+      loadMessages: load,
+      getRequest: () => new Promise<RequestOut>(() => undefined),
+    })
+    void store.controller.openSession(sessionOut({ active_request_id: 'r1' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.controller.run.value).not.toBeNull()
+
+    await store.controller.reopen('s1')
+
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(store.controller.messages.value).toHaveLength(1)
+  })
+
+  it('leaves a first load that is still in flight alone', async () => {
+    const page = deferred<MessageOut[]>()
+    const load = vi.fn(() => page.promise)
+    const store = makeStore({ loadMessages: load })
+    const opening = store.controller.openSession(sessionOut())
+
+    await store.controller.reopen('s1')
+    page.resolve([scheduledRow])
+    await opening
+
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows Retry without stale rows when the reload fails, keeping the focus request', async () => {
+    let failing = false
+    const store = makeStore({
+      loadMessages: async () => {
+        if (failing) {
+          throw new Error('offline')
+        }
+        return [scheduledRow]
+      },
+    })
+    await store.controller.openSession(sessionOut())
+    failing = true
+    store.controller.focusScheduledDigest('s1', 9)
+
+    await store.controller.reopen('s1')
+
+    expect(store.controller.messages.value).toEqual([])
+    expect(store.controller.loadError.value).toBe('offline')
+
+    failing = false
+    await store.controller.retryLoad()
+
+    expect(store.controller.messages.value.map((item) => item.id)).toEqual([2])
+    expect(store.controller.loadError.value).toBeNull()
+    expect(store.controller.scheduledFocus.value?.digestId).toBe(9)
+  })
+
   it('drops the focus request when another conversation is opened instead', async () => {
     const store = makeStore({ loadMessages: async () => [scheduledRow] })
     store.controller.focusScheduledDigest('s1', 9)
