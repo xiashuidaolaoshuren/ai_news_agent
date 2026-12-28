@@ -320,7 +320,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T14 — Schedule tab
 
-- [ ] **Do:** Build the Schedule tab in Settings from the prototype, without its demo controls.
+- [x] **Do:** Build the Schedule tab in Settings from the prototype, without its demo controls.
 - **Category:** frontend — UI state + layout
 - **Consumes:** T13 store; the `SettingsDialog.vue` tab pattern.
 - **Produces:** the tab and its channel cards, using these prototype anchors:

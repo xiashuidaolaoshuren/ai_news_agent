@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { nextTick, onMounted, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, useTemplateRef, watch } from 'vue'
 
 import AppIcon from '@/components/ui/AppIcon.vue'
 import KeysPanel from '@/components/settings/KeysPanel.vue'
+import SchedulePanel from '@/components/settings/SchedulePanel.vue'
 import SourceSettings from '@/components/settings/SourceSettings.vue'
 import type { KeyDraftKey, KeysVm } from '@/vm/settings'
 import type { OutputLanguage } from '@/stores/settings'
 import type { SourceProfileVm } from '@/vm/settings'
 
+export type SettingsTab = 'sources' | 'keys' | 'schedule'
+
 export interface SettingsDialogVm {
   open: boolean
-  tab: 'sources' | 'keys'
+  tab: SettingsTab
   language: OutputLanguage
   profiles: SourceProfileVm[]
   fieldErrors: Record<string, string>
@@ -26,7 +29,7 @@ const emit = defineEmits<{
   close: []
   save: []
   retry: []
-  setTab: [tab: 'sources' | 'keys']
+  setTab: [tab: SettingsTab]
   updateLanguage: [language: OutputLanguage]
   updateProfile: [profile: SourceProfileVm]
   updateKeysDraft: [key: KeyDraftKey, value: string]
@@ -139,7 +142,18 @@ function onKeydown(event: KeyboardEvent): void {
   emit('close')
 }
 
-const TABS = ['sources', 'keys'] as const
+const TABS = ['sources', 'keys', 'schedule'] as const
+
+const TAB_LABELS: Record<SettingsTab, string> = {
+  sources: 'Sources',
+  keys: 'Keys',
+  schedule: 'Schedule',
+}
+
+/** The global Juya profile set to "Juya all" caps scheduled runs at 20 stories. */
+const juyaAll = computed(() =>
+  props.vm.profiles.some((profile) => profile.name === 'juya' && profile.itemCount === 'all'),
+)
 
 /**
  * A tablist moves with the arrow keys: the prototype switches to the other tab
@@ -180,7 +194,7 @@ async function onTabKeydown(event: KeyboardEvent): Promise<void> {
       </div>
       <div class="tabs" role="tablist" aria-label="Settings sections" @keydown="onTabKeydown">
         <button
-          v-for="tab in (['sources', 'keys'] as const)"
+          v-for="tab in TABS"
           :id="`tab-${tab}`"
           :key="tab"
           type="button"
@@ -192,7 +206,7 @@ async function onTabKeydown(event: KeyboardEvent): Promise<void> {
           :tabindex="vm.tab === tab ? 0 : -1"
           @click="$emit('setTab', tab)"
         >
-          {{ tab === 'sources' ? 'Sources' : 'Keys' }}
+          {{ TAB_LABELS[tab] }}
         </button>
       </div>
       <div
@@ -217,7 +231,7 @@ async function onTabKeydown(event: KeyboardEvent): Promise<void> {
           @goto-keys="$emit('gotoKeys')"
         />
         <KeysPanel
-          v-else
+          v-else-if="vm.tab === 'keys'"
           :vm="vm.keys"
           @update-draft="(key, value) => $emit('updateKeysDraft', key, value)"
           @save-llm="$emit('saveLlm')"
@@ -226,6 +240,8 @@ async function onTabKeydown(event: KeyboardEvent): Promise<void> {
           @clear-override="$emit('clearOverride')"
           @goto-source="$emit('gotoSource', $event)"
         />
+        <!-- Kept mounted so an unsaved schedule survives a trip to another tab. -->
+        <SchedulePanel v-show="vm.tab === 'schedule'" :juya-all="juyaAll" />
       </div>
       <div v-if="vm.tab === 'sources'" class="modal-foot">
         <span class="help" role="status">

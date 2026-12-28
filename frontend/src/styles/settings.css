@@ -328,3 +328,314 @@
   font-size: 11.5px;
   color: var(--muted);
 }
+
+/* Schedule tab, ported from the prototype's `.sch*`, `.dh-*` and `.res*` rules.
+   The prototype's demo bar is not part of the product and is not ported. Colour
+   comes from tokens only, so light and dark themes follow automatically. */
+
+.tile > .ic {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.sch {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sch [hidden] {
+  display: none !important;
+}
+
+.sch .section-head {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.sch .input:disabled {
+  background: var(--sunken);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.sch .theme-sw:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.sch .theme-sw:disabled:hover {
+  background: transparent;
+}
+
+.sch .theme-sw .help {
+  display: block;
+  font-weight: 400;
+}
+
+.sch .link-btn:disabled {
+  color: var(--muted);
+  background: transparent;
+  cursor: not-allowed;
+}
+
+.sch-srcs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sch-srcs legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  margin-bottom: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sch-srcs[aria-invalid='true'] .src-chk span {
+  border-color: var(--danger-bd);
+}
+
+.sch-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.sch-next .ic {
+  color: var(--muted);
+}
+
+.sch-next .help {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.sch-status {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.sch-fact {
+  display: grid;
+  gap: 2px;
+  padding: 10px 14px;
+  min-width: 0;
+}
+
+.sch-fact + .sch-fact {
+  border-left: 1px solid var(--border);
+}
+
+.sch-fact span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sch-fact b {
+  font-size: 13.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.sch-group h3 {
+  margin: 6px 0 2px;
+  font: 600 14px/1.3 var(--font-display);
+}
+
+.sch-ok {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent-strong);
+}
+
+.sch-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.sch-acts .link-btn {
+  margin-left: 0;
+}
+
+.sch-p {
+  margin: 0;
+  max-width: 72ch;
+  font-size: 13px;
+  text-wrap: pretty;
+}
+
+.sch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sch-script {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sch-script-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sch-script-head .grow {
+  flex: 1;
+}
+
+.sch-code {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sunken);
+  font: 12px/1.6 var(--font-mono);
+  white-space: pre;
+  tab-size: 2;
+}
+
+.dh-wrap {
+  overflow-x: auto;
+}
+
+table.dh-table {
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.dh-table td.mono {
+  white-space: nowrap;
+}
+
+.dh-table td:last-child {
+  min-width: 200px;
+}
+
+.res-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.res {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.res .ic {
+  width: 12px;
+  height: 12px;
+}
+
+.res-ok {
+  background: var(--sunken);
+  color: var(--accent-strong);
+  border-color: var(--border);
+}
+
+.res-warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: var(--warn-bd);
+}
+
+.res-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: var(--danger-bd);
+}
+
+.res-neutral {
+  background: var(--active);
+  color: var(--fg);
+}
+
+/* At a phone width each delivery record stacks, with its column name as a label. */
+@media (max-width: 620px) {
+  .sch-status {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sch-fact + .sch-fact {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .dh-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .dh-table,
+  .dh-table tbody,
+  .dh-table tr {
+    display: block;
+  }
+
+  .dh-table tr {
+    padding: 8px 14px;
+    border-top: 1px solid var(--border);
+  }
+
+  .dh-table tbody tr:first-child {
+    border-top: 0;
+  }
+
+  .dh-table td {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 8px;
+    padding: 3px 0;
+    border: 0;
+  }
+
+  .dh-table td::before {
+    content: attr(data-label);
+    font: 500 11px/1.7 var(--font-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .dh-table td:last-child {
+    min-width: 0;
+  }
+}
