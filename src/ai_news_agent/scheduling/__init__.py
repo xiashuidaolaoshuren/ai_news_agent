@@ -15,6 +15,7 @@ from ai_news_agent.scheduling.lock import acquire_run_lock
 from ai_news_agent.scheduling.preview import DryRunResult, dry_run
 from ai_news_agent.scheduling.request import build_scheduled_request
 from ai_news_agent.scheduling.runner import CheckOutcome, run_scheduled_check
+from ai_news_agent.scheduling.setup_script import generate_setup_script
 from ai_news_agent.scheduling.store import ScheduleStore
 from ai_news_agent.scheduling.timing import (
     DueTarget,
@@ -46,6 +47,7 @@ __all__ = [
     "build_scheduled_request",
     "can_start",
     "due_target",
+    "generate_setup_script",
     "run_scheduled_check",
     "dry_run",
     "effective_due_instant",

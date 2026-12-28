@@ -213,6 +213,7 @@ def _chat_event_payload(event: ChatEvent, digest_store: DigestStore) -> tuple[st
         digest_view = build_digest_view(
             event.digest,
             news_items=digest_store.get_news_items_for_run(event.run_id),
+            **digest_store.get_scheduled_times(event.run_id),
         )
         digest_id = digest_store.get_digest_id_for_run(event.run_id)
         assert digest_id is not None
@@ -382,6 +383,7 @@ def _message_out(
             digest = build_digest_view(
                 stored,
                 news_items=digest_store.get_news_items_for_run(message.run_id),
+                **digest_store.get_scheduled_times(message.run_id),
             )
     followup_target = None
     followup_action: FollowupAction | None = None

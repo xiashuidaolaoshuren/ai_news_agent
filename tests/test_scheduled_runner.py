@@ -4530,3 +4530,108 @@ def test_r2_inspect_delivery_work_stops_when_deadline_expires_mid_inspection(
         )
 
     assert channel_reads == ["email"]
+
+
+def _edit_schedule_time(db_path: Path, *, at: datetime, new_time: str) -> None:
+    """Save a new schedule time through the real PUT /schedule route."""
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    from ai_news_agent.api.app import create_app
+    from ai_news_agent.services.composition import build_application
+
+    application = build_application(fake=True, db_path=db_path)
+    application = replace(
+        application,
+        delivery_runtime=replace(application.delivery_runtime, now_fn=lambda: at),
+    )
+    client = TestClient(
+        create_app(application),
+        client=("127.0.0.1", 50000),
+        base_url="http://127.0.0.1:8765",
+    )
+    response = client.put(
+        "/api/v1/schedule",
+        json={
+            "enabled": True,
+            "time": new_time,
+            "timezone": "UTC",
+            "sources": ["github"],
+            "topic": None,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("edit_at", "new_time", "check_at", "outcome_status", "row_status", "attempts"),
+    [
+        (
+            datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+            "07:00",
+            datetime(2026, 12, 26, 8, 15, tzinfo=UTC),
+            "generated",
+            "generated",
+            2,
+        ),
+        (
+            datetime(2026, 12, 27, 0, 5, tzinfo=UTC),
+            "09:00",
+            datetime(2026, 12, 27, 0, 15, tzinfo=UTC),
+            "not_due",
+            "missed",
+            1,
+        ),
+    ],
+    ids=["same-day-retries", "past-day-is-missed"],
+)
+def test_schedule_edit_during_a_crashed_generation_keeps_its_obligation(
+    tmp_path: Path,
+    monkeypatch,
+    edit_at: datetime,
+    new_time: str,
+    check_at: datetime,
+    outcome_status: str,
+    row_status: str,
+    attempts: int,
+) -> None:
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, active_from=datetime(2026, 12, 24, tzinfo=UTC))
+    store = ScheduleStore(db_path)
+    day = date(2026, 12, 26)
+    due_at = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    # Days before the crashed one already ran.
+    store.save_run(
+        ScheduledRun(scheduled_date=date(2026, 12, 24), status="quiet")
+    )
+    store.save_run(
+        ScheduledRun(scheduled_date=date(2026, 12, 25), status="quiet")
+    )
+    generating = ScheduledRun(
+        scheduled_date=day,
+        status="generating",
+        generation_attempts=1,
+        scheduled_for=due_at,
+    )
+    store.save_run(generating)
+
+    _edit_schedule_time(db_path, at=edit_at, new_time=new_time)
+    assert store.get_run(day) == generating
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=check_at,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == outcome_status
+    row = store.get_run(day)
+    assert row is not None
+    assert (row.status, row.generation_attempts) == (row_status, attempts)
+    assert row.scheduled_for == due_at

@@ -267,6 +267,18 @@ def missed_dates(
             missed.add(run_date)
     if active_from is not None:
         candidate = active_from.astimezone(tz).date() - timedelta(days=1)
+        # A timezone edit can carry ``active_from`` as the instant owed for a
+        # later date than it falls on in the new zone; earlier dates were
+        # never owed.
+        carried_floor = max(
+            (
+                day
+                for day, run in runs.items()
+                if _run_scheduled_for(run) == active_from
+            ),
+            default=candidate,
+        )
+        candidate = max(candidate, carried_floor)
         while candidate < today:
             run = runs.get(candidate)
             superseded_only = run is None or _is_superseded(
@@ -278,6 +290,31 @@ def missed_dates(
                 missed.add(candidate)
             candidate += timedelta(days=1)
     return tuple(sorted(missed))
+
+
+def missed_run_rows(
+    schedule: DigestSchedule,
+    runs: Mapping[date, ScheduledRun],
+    now: datetime,
+) -> dict[date, ScheduledRun]:
+    """Return the rows to write so that every missed date is recorded.
+
+    Only changed rows are returned; ``generating`` rows are left for the runner
+    to reconcile.
+    """
+    rows: dict[date, ScheduledRun] = {}
+    for day in missed_dates(schedule, runs, now):
+        existing = runs.get(day)
+        if existing is None:
+            rows[day] = ScheduledRun(
+                scheduled_date=day,
+                status="missed",
+                generation_attempts=0,
+                scheduled_for=effective_due_instant(schedule, day),
+            )
+        elif existing.status not in ("missed", "generating"):
+            rows[day] = existing.model_copy(update={"status": "missed"})
+    return rows
 
 
 def _first_future_due(

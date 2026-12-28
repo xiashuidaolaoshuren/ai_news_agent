@@ -135,16 +135,24 @@ class DigestView(BaseModel):
     timeframe: str | None = None
     topics: list[str] = Field(default_factory=list)
     entries: list[DigestEntryViewUnion] = Field(default_factory=list)
+    scheduled_for: str | None = None
+    collected_at: str | None = None
 
 
 def build_digest_view(
     digest: Digest,
     *,
     news_items: list[NewsItem] | None = None,
+    scheduled_for: str | None = None,
+    collected_at: str | None = None,
 ) -> DigestView:
     """Map a saved digest and optional news evidence to a DigestView DTO."""
     from ai_news_agent.services.digest_views import build_digest_view_payload
 
     return DigestView.model_validate(
-        build_digest_view_payload(digest, news_items=news_items)
+        {
+            **build_digest_view_payload(digest, news_items=news_items),
+            "scheduled_for": scheduled_for,
+            "collected_at": collected_at,
+        }
     )

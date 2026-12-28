@@ -453,6 +453,24 @@ def test_missed_dates_between_active_from_and_today_without_rows() -> None:
     assert missed_dates(schedule, {}, now) == (date(2026, 6, 16), date(2026, 6, 17))
 
 
+def test_carried_activation_instant_never_backfills_dates_before_its_own() -> None:
+    # Owed for 2026-03-10 at 00:30 UTC, which is still 2026-03-09 17:30 in LA.
+    active = datetime(2026, 3, 10, 0, 30, tzinfo=UTC)
+    schedule = _schedule(time_of_day=time(20, 0), timezone=LA, active_from=active)
+    day = date(2026, 3, 10)
+    pending = {day: _run(day, scheduled_for=active)}
+
+    assert missed_dates(schedule, pending, datetime(2026, 3, 10, 10, 0, tzinfo=UTC)) == ()
+    # Never checked: the carried date itself is missed the next day.
+    assert missed_dates(
+        schedule, pending, datetime(2026, 3, 11, 10, 0, tzinfo=UTC)
+    ) == (day,)
+    ran = {day: _run(day, status="generated", scheduled_for=active)}
+    assert missed_dates(schedule, ran, datetime(2026, 3, 12, 10, 0, tzinfo=UTC)) == (
+        date(2026, 3, 11),
+    )
+
+
 def test_missed_dates_without_active_from_reports_only_existing_owed_rows() -> None:
     schedule = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI)
     runs = {date(2026, 6, 14): _run(date(2026, 6, 14), status="pending")}
@@ -465,6 +483,28 @@ def test_missed_dates_ignores_stale_generating_rows() -> None:
     runs = {date(2026, 6, 14): _run(date(2026, 6, 14), status="generating")}
     now = datetime(2026, 6, 17, 1, 0, tzinfo=UTC)
     assert missed_dates(schedule, runs, now) == ()
+
+
+def test_missed_run_rows_returns_only_the_rows_that_change() -> None:
+    from ai_news_agent.scheduling.timing import missed_run_rows
+
+    active = datetime(2026, 6, 14, 0, 0, tzinfo=UTC)  # 08:00 Shanghai Jun 14
+    schedule = _schedule(time_of_day=time(8, 0), timezone=SHANGHAI, active_from=active)
+    failed = _run(
+        date(2026, 6, 15), status="failed", generation_attempts=1, reason="timeout"
+    )
+    runs = {
+        date(2026, 6, 15): failed,
+        date(2026, 6, 16): _run(date(2026, 6, 16), status="generating"),
+    }
+    now = datetime(2026, 6, 17, 1, 0, tzinfo=UTC)  # 09:00 Shanghai Jun 17
+
+    assert missed_run_rows(schedule, runs, now) == {
+        date(2026, 6, 14): _run(
+            date(2026, 6, 14), status="missed", scheduled_for=active
+        ),
+        date(2026, 6, 15): failed.model_copy(update={"status": "missed"}),
+    }
 
 
 # --- apply_schedule_edit ---

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from ai_news_agent.api.auth import OwnerAccessMiddleware
-from ai_news_agent.api.routers import history, meta, sessions, settings
+from ai_news_agent.api.routers import history, meta, schedule, sessions, settings
 from ai_news_agent.services.composition import Application
 
 @asynccontextmanager
@@ -105,5 +105,6 @@ def create_app(application: Application) -> FastAPI:
     app.include_router(sessions.router, prefix="/api/v1")
     app.include_router(history.router, prefix="/api/v1")
     app.include_router(settings.router, prefix="/api/v1")
+    app.include_router(schedule.router, prefix="/api/v1")
     _register_streaming_openapi_components(app)
     return app

@@ -28,7 +28,7 @@ from ai_news_agent.scheduling.timing import (
     can_start,
     due_target,
     effective_due_instant,
-    missed_dates,
+    missed_run_rows,
 )
 from ai_news_agent.source_settings import SourceSettingsService
 from ai_news_agent.storage import DigestStore
@@ -1342,7 +1342,7 @@ def _save_generated_from_marker(
 
 
 def _reconcile_generating_rows(
-    db_path: Path,
+    db_path: Path, *, today: date
 ) -> tuple[dict[date, ScheduledRun], dict[date, ScheduledRun]]:
     store = ScheduleStore(db_path)
     runs = store.list_runs()
@@ -1363,7 +1363,8 @@ def _reconcile_generating_rows(
         )
         updated = run.model_copy(
             update={
-                "status": "failed",
+                # No retry can start once the date's midnight has passed.
+                "status": "missed" if run_day < today else "failed",
                 "generation_attempts": attempts,
                 "run_id": None,
                 "reason": "interrupted",
@@ -1381,19 +1382,8 @@ def _mark_missed_dates(
     now_utc: datetime,
 ) -> None:
     store = ScheduleStore(db_path)
-    for missed_day in missed_dates(schedule, runs, now_utc):
-        existing = runs.get(missed_day)
-        if existing is None:
-            store.save_run(
-                ScheduledRun(
-                    scheduled_date=missed_day,
-                    status="missed",
-                    generation_attempts=0,
-                    scheduled_for=effective_due_instant(schedule, missed_day),
-                )
-            )
-        elif existing.status != "missed":
-            store.save_run(existing.model_copy(update={"status": "missed"}))
+    for row in missed_run_rows(schedule, runs, now_utc).values():
+        store.save_run(row)
 
 
 def _stop_worker(proc: Any, *, deadline: float | None = None) -> None:
@@ -1480,7 +1470,9 @@ def _run_generation_check(
     if not schedule.enabled:
         return CheckOutcome("not_due", reason="disabled")
 
-    runs, recovered = _reconcile_generating_rows(db)
+    runs, recovered = _reconcile_generating_rows(
+        db, today=now_utc.astimezone(ZoneInfo(schedule.timezone)).date()
+    )
     _mark_missed_dates(db, schedule, runs, now_utc)
     # Sample a fresh instant after reconciliation/bookkeeping so a database
     # wait that crosses midnight cannot admit a prior-day attempt later.

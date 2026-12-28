@@ -12,6 +12,7 @@ from ai_news_agent.api.schemas.history import (
     HistoryItemShowOut,
     HistorySearchMatchOut,
     HistorySearchResultOut,
+    ScheduledChatOut,
 )
 from ai_news_agent.history import (
     HistorySearchQuery,
@@ -24,6 +25,11 @@ from ai_news_agent.history_search import (
     show_historical_item,
 )
 from ai_news_agent.services.composition import Application
+from ai_news_agent.services.scheduled_chat import (
+    DigestNotFoundError,
+    DigestNotScheduledError,
+    start_or_continue_chat,
+)
 from ai_news_agent.sources import parse_sources_csv
 
 router = APIRouter(prefix="/history", tags=["history"])
@@ -70,6 +76,8 @@ def search_history(
                 score=match.score,
                 topics=match.topics,
                 session_id=match.session_id,
+                scheduled=match.scheduled,
+                scheduled_chat_id=match.scheduled_chat_id,
             )
             for match in result.matches
         ],
@@ -77,6 +85,24 @@ def search_history(
         archive_truncated=result.archive_truncated,
         caveats=result.caveats,
     )
+
+
+@router.post("/digests/{digest_id}/chat", response_model=ScheduledChatOut)
+def start_scheduled_chat(
+    digest_id: int,
+    application: Application = Depends(get_application),
+) -> ScheduledChatOut:
+    try:
+        result = start_or_continue_chat(application.db_path, digest_id)
+    except DigestNotFoundError as exc:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail="digest not found"
+        ) from exc
+    except DigestNotScheduledError as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, detail="digest is not scheduled"
+        ) from exc
+    return ScheduledChatOut(session_id=result.session_id, created=result.created)
 
 
 def _split_csv(value: str | None) -> list[str] | None:

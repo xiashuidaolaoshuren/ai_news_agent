@@ -2237,7 +2237,118 @@ def test_t5_b10_send_test_uses_fixed_sample_own_record_and_never_retries(
     assert fifth.status == "accepted"
     fifth_record = store.get_delivery(fifth.record_id)
     assert fifth_record is not None
-    assert fifth_record.destination_fingerprint == "fp-email"
+    # The channel has version history, so the saved destination is versioned.
+    assert fifth_record.destination_fingerprint == "v1:fp-email"
+
+
+def test_accepted_test_saves_an_unset_destination_with_its_version(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import confirm_test, send_test
+
+    db_path = tmp_path / "send-test-unset.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    for fingerprint in ("fp-old", None):
+        store.save_channel(
+            channel_config("email", fingerprint=fingerprint, enabled=False),
+            at=clock.now(),
+        )
+    registry = ChannelRegistry({"email": FakeChannel(identity="fp-email")})
+
+    sent = send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+        now_fn=clock.now,
+    )
+
+    saved = store.get_channel("email")
+    assert saved.destination_fingerprint == "v1:fp-email"
+    assert store.get_delivery(sent.record_id).destination_fingerprint == "v1:fp-email"
+    assert confirm_test("email", db_path, registry=registry, now_fn=clock.now).confirmed
+
+
+@pytest.mark.parametrize(
+    ("initial", "during_send"),
+    [
+        ("fp-email", (None,)),
+        ("fp-email", ("fp-b", None)),
+        (None, ("fp-b", None)),
+    ],
+    ids=["set-then-cleared", "set-moved-then-cleared", "unset-moved-then-cleared"],
+)
+def test_acceptance_does_not_adopt_a_destination_that_moved_during_the_test(
+    tmp_path: Path, initial: str | None, during_send: tuple[str | None, ...]
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import confirm_test, send_test
+
+    db_path = tmp_path / "send-test-moved.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+
+    def save(fingerprint: str | None) -> None:
+        store.save_channel(
+            channel_config("email", fingerprint=fingerprint, enabled=False)
+        )
+
+    def move(*args: Any) -> None:
+        for fingerprint in during_send:
+            save(fingerprint)
+
+    save(initial)
+    channel = FakeChannel(identity="fp-email")
+    channel.on_send = move
+    registry = ChannelRegistry({"email": channel})
+
+    sent = send_test(
+        "email",
+        db_path,
+        registry=registry,
+        sample_message=lambda name: {"sample": name},
+    )
+
+    assert sent.status == "accepted"
+    assert store.get_channel("email").destination_fingerprint is None
+    assert store.get_delivery(sent.record_id).destination_fingerprint == "fp-email"
+    save("fp-email")
+    confirmed = confirm_test(
+        "email", db_path, registry=registry, test_id=sent.record_id
+    )
+    assert not confirmed.confirmed
+
+
+def test_acceptance_is_recorded_when_the_channel_row_is_invalid(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import send_test
+
+    db_path = tmp_path / "send-test-damaged.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    store.save_channel(channel_config("email", fingerprint=None, enabled=False))
+    channel = FakeChannel(identity="fp-email")
+    channel.on_send = lambda *args: _raw_exec(
+        db_path,
+        "UPDATE delivery_channels SET settings_json = 'x' WHERE channel = ?",
+        ("email",),
+    )
+
+    sent = send_test(
+        "email",
+        db_path,
+        registry=ChannelRegistry({"email": channel}),
+        sample_message=lambda name: {"sample": name},
+    )
+
+    assert sent.status == "accepted"
+    record = store.get_delivery(sent.record_id)
+    assert (record.status, record.destination_fingerprint) == ("accepted", "fp-email")
 
 
 def test_t5_b10_test_observer_failure_never_changes_test_state(tmp_path: Path) -> None:
@@ -2509,6 +2620,80 @@ def test_t5_b11_confirm_requires_accepted_test_of_current_destination(
     assert loaded.confirmed_at == clock.now()
     assert loaded.destination_fingerprint == "v1:fp-email"
     assert loaded.enabled is False  # never auto-enables
+
+
+@pytest.mark.parametrize("enable", [True, False])
+def test_confirm_enables_only_on_request_in_the_confirming_transaction(
+    tmp_path: Path, enable: bool
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import confirm_test
+
+    db_path = tmp_path / "confirm-enable.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    store.save_channel(channel_config("email", fingerprint="fp-email", enabled=False))
+    _insert_record(
+        store, day=None, attempt_count=1, digest_id=None, at=clock.now(),
+        kind="test", channel="email", status="accepted", fingerprint="fp-email",
+    )
+
+    outcome = confirm_test(
+        "email",
+        db_path,
+        registry=ChannelRegistry({"email": FakeChannel(identity="fp-email")}),
+        now_fn=clock.now,
+        enable=enable,
+    )
+
+    assert outcome.confirmed
+    saved = store.get_channel("email")
+    assert (saved.confirmed_at, saved.enabled) == (clock.now(), enable)
+
+
+def test_confirm_with_a_test_id_requires_that_exact_accepted_test(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import confirm_test
+
+    db_path = tmp_path / "confirm-id.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    store.save_channel(channel_config("email", fingerprint="fp-email", enabled=False))
+    registry = ChannelRegistry({"email": FakeChannel(identity="fp-email")})
+
+    def record(**overrides: Any) -> int:
+        values: dict[str, Any] = {
+            "kind": "test",
+            "channel": "email",
+            "status": "accepted",
+            "fingerprint": "fp-email",
+            **overrides,
+        }
+        return _insert_record(
+            store, day=None, attempt_count=1, digest_id=None, at=clock.now(), **values
+        )
+
+    good = record()
+    bad = [
+        record(status="failed"),
+        record(fingerprint="v1:fp-other"),
+        record(channel="wecom"),
+        9999,
+    ]
+
+    def confirm(test_id: int) -> Any:
+        return confirm_test(
+            "email", db_path, registry=registry, now_fn=clock.now, test_id=test_id
+        )
+
+    for test_id in bad:
+        assert confirm(test_id).reason == "test_not_accepted", test_id
+    assert store.get_channel("email").confirmed_at is None
+    assert confirm(good).confirmed
 
 
 def test_t5_b11_destination_change_resets_confirmation_and_a_b_a_requires_new_test(

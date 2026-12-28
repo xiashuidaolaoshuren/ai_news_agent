@@ -32,6 +32,8 @@ class HistorySearchMatchOut(BaseModel):
     score: float
     topics: list[str] = Field(default_factory=list)
     session_id: str | None = None
+    scheduled: bool = False
+    scheduled_chat_id: str | None = None
 
 
 class HistorySearchResultOut(BaseModel):
@@ -49,3 +51,10 @@ class HistoryItemShowOut(BaseModel):
     token: str
     markdown: str
     entry: DigestEntryViewUnion | None = None
+
+
+class ScheduledChatOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    created: bool
