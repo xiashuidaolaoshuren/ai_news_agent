@@ -1,0 +1,686 @@
+import { defineStore } from 'pinia'
+import { computed, reactive, toRefs } from 'vue'
+
+import {
+  confirmChannelApiV1ScheduleChannelsChannelConfirmPost,
+  deleteSecretApiV1ScheduleSecretsNameDelete,
+  getDryRunApiV1ScheduleDryRunGet,
+  getScheduleApiV1ScheduleGet,
+  getSetupScriptApiV1ScheduleSetupScriptGet,
+  getStatusApiV1ScheduleStatusGet,
+  listChannelsApiV1ScheduleChannelsGet,
+  listRecordsApiV1ScheduleRecordsGet,
+  previewScheduleApiV1SchedulePreviewPost,
+  saveChannelApiV1ScheduleChannelsChannelPut,
+  saveScheduleApiV1SchedulePut,
+  setChannelEnabledApiV1ScheduleChannelsChannelEnabledPut,
+  testChannelApiV1ScheduleChannelsChannelTestPost,
+} from '@/api/generated/sdk.gen'
+import type {
+  ChannelListOut,
+  ChannelOut,
+  ChannelTestOut,
+  ChannelUpdateIn,
+  DeliveryRecordOut,
+  DryRunOut,
+  ScheduleIn,
+  ScheduleOut,
+  SchedulePreviewOut,
+  ScheduleStatusOut,
+  SetupScriptOut,
+} from '@/api/generated/types.gen'
+import { setupApiClient } from '@/api/setupClient'
+import {
+  CHANNEL_NAMES,
+  CHANNEL_SECRETS,
+  toScheduleVm,
+  toTestResultVm,
+  type ChannelName,
+  type ScheduleVm,
+  type SecretName,
+  type TestResultVm,
+} from '@/vm/schedule'
+
+/** Server calls the Schedule tab needs, injected for tests. */
+export interface ScheduleDeps {
+  getStatus(): Promise<ScheduleStatusOut>
+  listRecords(): Promise<DeliveryRecordOut[]>
+  getSchedule(): Promise<ScheduleOut>
+  saveSchedule(body: ScheduleIn): Promise<ScheduleOut>
+  previewSchedule(body: ScheduleIn): Promise<SchedulePreviewOut>
+  listChannels(): Promise<ChannelListOut>
+  saveChannel(channel: ChannelName, body: ChannelUpdateIn): Promise<ChannelOut>
+  setChannelEnabled(channel: ChannelName, enabled: boolean): Promise<ChannelOut>
+  deleteSecret(name: SecretName): Promise<void>
+  testChannel(channel: ChannelName): Promise<ChannelTestOut>
+  confirmChannel(channel: ChannelName, testId: number): Promise<ChannelOut>
+  dryRun(): Promise<DryRunOut>
+  setupScript(): Promise<SetupScriptOut>
+}
+
+/** A schedule call the API refused; the message is the server's reason. */
+export class ScheduleRequestError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ScheduleRequestError'
+    this.status = status
+  }
+}
+
+/** The schedule form. `topic` is '' when there is none. */
+export interface ScheduleDraft {
+  enabled: boolean
+  time: string
+  timezone: string
+  sources: string[]
+  topic: string
+}
+
+export interface EmailDraft {
+  host: string
+  /** A number input hands back a number. */
+  port: string | number
+  tlsMode: string
+  username: string
+  sender: string
+  recipient: string
+  password: string
+}
+
+export interface WecomDraft {
+  webhookUrl: string
+}
+
+export interface WhatsappDraft {
+  sender: string
+  templateId: string
+  destination: string
+  accountSid: string
+  authToken: string
+}
+
+export interface ChannelDrafts {
+  email: EmailDraft
+  wecom: WecomDraft
+  whatsapp: WhatsappDraft
+}
+
+export type ChannelAction = 'save' | 'enable' | 'test' | 'confirm' | 'delete'
+
+export interface SchedulePreviewVm {
+  nextDueAt: string | null
+  /** A date the edit would still owe, if any. */
+  owedDate: string | null
+}
+
+export interface DryRunVm {
+  due: boolean
+  reason: DryRunOut['reason']
+  action: DryRunOut['action']
+  nextDueAt: string | null
+}
+
+const PORT_MESSAGE = 'SMTP port must be from 1 to 65535'
+const EMPTY_SCHEDULE: ScheduleDraft = {
+  enabled: false,
+  time: '',
+  timezone: '',
+  sources: [],
+  topic: '',
+}
+
+function toScheduleDraft(schedule: ScheduleOut): ScheduleDraft {
+  return {
+    enabled: schedule.enabled,
+    time: schedule.time,
+    timezone: schedule.timezone,
+    sources: [...schedule.sources],
+    topic: schedule.topic ?? '',
+  }
+}
+
+function scheduleBody(draft: ScheduleDraft): ScheduleIn {
+  return {
+    enabled: draft.enabled,
+    time: draft.time,
+    timezone: draft.timezone,
+    sources: [...draft.sources],
+    topic: draft.topic.trim() || null,
+  }
+}
+
+/** A channel's form as saved. Secrets always start blank. */
+function toChannelDraft<C extends ChannelName>(
+  channel: C,
+  settings: ChannelOut['settings'] = {},
+): ChannelDrafts[C] {
+  const drafts: ChannelDrafts = {
+    email: {
+      host: settings.host ?? '',
+      port: settings.port == null ? '' : String(settings.port),
+      tlsMode: settings.tls_mode ?? 'implicit',
+      username: settings.username ?? '',
+      sender: settings.sender ?? '',
+      recipient: settings.recipient ?? '',
+      password: '',
+    },
+    wecom: { webhookUrl: '' },
+    whatsapp: {
+      sender: settings.sender ?? '',
+      templateId: settings.template_id ?? '',
+      destination: settings.destination ?? '',
+      accountSid: '',
+      authToken: '',
+    },
+  }
+  return drafts[channel]
+}
+
+function emptyChannelDrafts(): ChannelDrafts {
+  return {
+    email: toChannelDraft('email'),
+    wecom: toChannelDraft('wecom'),
+    whatsapp: toChannelDraft('whatsapp'),
+  }
+}
+
+/** Drop blank values: an omitted setting is unset, an omitted secret is kept. */
+function filled(values: Record<string, string>): ChannelUpdateIn {
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ''))
+}
+
+/** The PUT body, or the message that says why the form cannot be sent. */
+function channelBody(channel: ChannelName, drafts: ChannelDrafts): ChannelUpdateIn | string {
+  if (channel === 'wecom') {
+    return filled({ webhook_url: drafts.wecom.webhookUrl })
+  }
+  if (channel === 'whatsapp') {
+    const draft = drafts.whatsapp
+    return filled({
+      sender: draft.sender,
+      template_id: draft.templateId,
+      destination: draft.destination,
+      account_sid: draft.accountSid,
+      auth_token: draft.authToken,
+    })
+  }
+  const draft = drafts.email
+  const body = filled({
+    host: draft.host,
+    tls_mode: draft.tlsMode,
+    username: draft.username,
+    sender: draft.sender,
+    recipient: draft.recipient,
+    password: draft.password,
+  })
+  const port = String(draft.port).trim()
+  if (port !== '') {
+    const value = Number(port)
+    if (!Number.isInteger(value) || value < 1 || value > 65535) {
+      return PORT_MESSAGE
+    }
+    body.port = value
+  }
+  return body
+}
+
+function reason(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message !== '' ? error.message : fallback
+}
+
+/** Schedule tab state. The drafts are what the forms edit; `vm` is what is saved. */
+export function createScheduleController(deps: ScheduleDeps) {
+  const state = reactive({
+    loading: false,
+    loadError: null as string | null,
+    vm: null as ScheduleVm | null,
+
+    scheduleDraft: { ...EMPTY_SCHEDULE } as ScheduleDraft,
+    savedSchedule: { ...EMPTY_SCHEDULE } as ScheduleDraft,
+    scheduleSaving: false,
+    scheduleSaved: false,
+    scheduleError: null as string | null,
+    preview: null as SchedulePreviewVm | null,
+    previewError: null as string | null,
+
+    channelDrafts: emptyChannelDrafts(),
+    savedChannels: emptyChannelDrafts(),
+    channelErrors: {} as Partial<Record<ChannelName, string>>,
+    channelSaved: {} as Partial<Record<ChannelName, boolean>>,
+    testResults: {} as Partial<Record<ChannelName, TestResultVm>>,
+    busy: {} as Partial<Record<ChannelName, ChannelAction>>,
+
+    dryRunResult: null as DryRunVm | null,
+    dryRunError: null as string | null,
+    setupScript: null as SetupScriptOut | null,
+    setupError: null as string | null,
+
+    scheduleDirty: computed((): boolean => {
+      return JSON.stringify(state.scheduleDraft) !== JSON.stringify(state.savedSchedule)
+    }),
+    channelDirty: computed((): Record<ChannelName, boolean> => {
+      const dirty = (name: ChannelName) =>
+        JSON.stringify(state.channelDrafts[name]) !== JSON.stringify(state.savedChannels[name])
+      return { email: dirty('email'), wecom: dirty('wecom'), whatsapp: dirty('whatsapp') }
+    }),
+    /** Saving these edits cancels today's pending delivery for the channel. */
+    destinationWarnings: computed((): Record<ChannelName, boolean> => {
+      const draft = state.channelDrafts
+      const before = state.savedChannels
+      const webhook = state.vm?.channels
+        .find((item) => item.channel === 'wecom')
+        ?.secrets.some((secret) => secret.state !== 'unset')
+      const changed = (old: string, next: string) => old !== '' && old !== next.trim()
+      return {
+        email: changed(before.email.recipient, draft.email.recipient),
+        wecom: webhook === true && draft.wecom.webhookUrl.trim() !== '',
+        whatsapp:
+          before.whatsapp.destination !== '' &&
+          (changed(before.whatsapp.destination, draft.whatsapp.destination) ||
+            changed(before.whatsapp.sender, draft.whatsapp.sender) ||
+            changed(before.whatsapp.templateId, draft.whatsapp.templateId)),
+      }
+    }),
+  })
+
+  // Only the newest answer of each kind is applied.
+  let loadRun = 0
+  let refreshRun = 0
+  let previewRun = 0
+
+  const canManage = () => state.vm !== null && !state.vm.readOnly
+
+  async function fetchView() {
+    const status = await deps.getStatus()
+    const [records, channels] = await Promise.all([
+      deps.listRecords(),
+      status.can_manage ? deps.listChannels() : null,
+    ])
+    return { status, records, channels }
+  }
+
+  function resetChannelDraft(channel: ChannelName, settings: ChannelOut['settings']): void {
+    Object.assign(state.channelDrafts, { [channel]: toChannelDraft(channel, settings) })
+    Object.assign(state.savedChannels, { [channel]: toChannelDraft(channel, settings) })
+  }
+
+  /** Load saved data into the view and reset every draft. */
+  async function load(): Promise<void> {
+    const run = ++loadRun
+    refreshRun += 1
+    previewRun += 1
+    state.loading = true
+    state.loadError = null
+    try {
+      const view = await fetchView()
+      const schedule = view.status.can_manage ? await deps.getSchedule() : null
+      if (run !== loadRun) {
+        return
+      }
+      state.vm = toScheduleVm(view)
+      state.scheduleDraft = schedule ? toScheduleDraft(schedule) : { ...EMPTY_SCHEDULE }
+      state.savedSchedule = schedule ? toScheduleDraft(schedule) : { ...EMPTY_SCHEDULE }
+      for (const name of CHANNEL_NAMES) {
+        resetChannelDraft(
+          name,
+          view.channels?.channels.find((item) => item.channel === name)?.settings ?? {},
+        )
+      }
+      state.scheduleSaved = false
+      state.scheduleError = null
+      state.preview = null
+      state.previewError = null
+      state.channelErrors = {}
+      state.channelSaved = {}
+      state.testResults = {}
+      state.dryRunResult = null
+      state.dryRunError = null
+      state.setupScript = null
+      state.setupError = null
+    } catch (error) {
+      if (run === loadRun) {
+        state.vm = null
+        state.loadError = reason(error, 'Could not load the schedule.')
+      }
+    } finally {
+      if (run === loadRun) {
+        state.loading = false
+      }
+    }
+  }
+
+  /** Re-read status, records and channel states, leaving every draft alone. */
+  async function refresh(): Promise<void> {
+    const run = ++refreshRun
+    try {
+      const view = await fetchView()
+      if (run === refreshRun) {
+        state.vm = toScheduleVm(view)
+        state.loadError = null
+      }
+    } catch (error) {
+      if (run === refreshRun) {
+        state.loadError = reason(error, 'Could not refresh the schedule.')
+      }
+    }
+  }
+
+  /** The next due time of the unsaved form. Writes nothing. */
+  async function previewSchedule(): Promise<void> {
+    if (!canManage()) {
+      return
+    }
+    const run = ++previewRun
+    try {
+      const result = await deps.previewSchedule(scheduleBody(state.scheduleDraft))
+      if (run === previewRun) {
+        state.preview = { nextDueAt: result.next_due_at, owedDate: result.owed_date }
+        state.previewError = null
+      }
+    } catch (error) {
+      if (run === previewRun) {
+        state.preview = null
+        state.previewError = reason(error, 'Could not preview the schedule.')
+      }
+    }
+  }
+
+  async function saveSchedule(): Promise<void> {
+    if (!canManage() || state.scheduleSaving) {
+      return
+    }
+    state.scheduleSaving = true
+    state.scheduleSaved = false
+    state.scheduleError = null
+    const sent = JSON.stringify(state.scheduleDraft)
+    try {
+      const saved = await deps.saveSchedule(scheduleBody(state.scheduleDraft))
+      state.savedSchedule = toScheduleDraft(saved)
+      // Anything typed while the save was in flight stays.
+      if (JSON.stringify(state.scheduleDraft) === sent) {
+        state.scheduleDraft = toScheduleDraft(saved)
+      }
+      state.scheduleSaved = true
+      await refresh()
+    } catch (error) {
+      state.scheduleError = reason(error, 'Could not save the schedule.')
+    } finally {
+      state.scheduleSaving = false
+    }
+  }
+
+  /**
+   * Run one change to one channel. A refusal is shown on that channel, and the
+   * channel is re-read either way because the server may have moved on.
+   */
+  async function change(
+    channel: ChannelName,
+    action: ChannelAction,
+    fallback: string,
+    call: () => Promise<void>,
+  ): Promise<void> {
+    if (state.busy[channel] !== undefined) {
+      return
+    }
+    state.busy[channel] = action
+    delete state.channelErrors[channel]
+    delete state.channelSaved[channel]
+    try {
+      await call()
+    } catch (error) {
+      state.channelErrors[channel] = reason(error, fallback)
+    }
+    try {
+      await refresh()
+    } finally {
+      delete state.busy[channel]
+    }
+  }
+
+  async function saveChannel(channel: ChannelName): Promise<void> {
+    if (!canManage()) {
+      return
+    }
+    const body = channelBody(channel, state.channelDrafts)
+    if (typeof body === 'string') {
+      state.channelErrors[channel] = body
+      delete state.channelSaved[channel]
+      return
+    }
+    const sent = JSON.stringify(state.channelDrafts[channel])
+    await change(channel, 'save', 'Could not save this channel.', async () => {
+      const saved = await deps.saveChannel(channel, body)
+      if (JSON.stringify(state.channelDrafts[channel]) === sent) {
+        resetChannelDraft(channel, saved.settings)
+      } else {
+        Object.assign(state.savedChannels, {
+          [channel]: toChannelDraft(channel, saved.settings),
+        })
+      }
+      // An earlier test no longer describes what is saved.
+      delete state.testResults[channel]
+      state.channelSaved[channel] = true
+    })
+  }
+
+  async function setChannelEnabled(channel: ChannelName, enabled: boolean): Promise<void> {
+    if (!canManage()) {
+      return
+    }
+    await change(channel, 'enable', 'Could not change this channel.', async () => {
+      await deps.setChannelEnabled(channel, enabled)
+    })
+  }
+
+  async function deleteSecret(channel: ChannelName, name: SecretName): Promise<void> {
+    if (!canManage() || !CHANNEL_SECRETS[channel].some((secret) => secret.name === name)) {
+      return
+    }
+    await change(channel, 'delete', 'Could not delete the saved secret.', async () => {
+      await deps.deleteSecret(name)
+      delete state.testResults[channel]
+    })
+  }
+
+  async function sendTest(channel: ChannelName): Promise<void> {
+    if (!canManage()) {
+      return
+    }
+    await change(channel, 'test', 'The test was not sent.', async () => {
+      delete state.testResults[channel]
+      state.testResults[channel] = toTestResultVm(await deps.testChannel(channel))
+    })
+  }
+
+  /** Confirm the accepted test this view shows, never a newer one from another tab. */
+  async function confirmTest(channel: ChannelName): Promise<void> {
+    if (!canManage()) {
+      return
+    }
+    const testId = state.vm?.channels.find((item) => item.channel === channel)?.pendingTestId
+    if (testId == null) {
+      state.channelErrors[channel] = 'Send a test first.'
+      return
+    }
+    await change(channel, 'confirm', 'The test cannot be confirmed.', async () => {
+      await deps.confirmChannel(channel, testId)
+      delete state.testResults[channel]
+    })
+  }
+
+  async function runDryRun(): Promise<void> {
+    if (!canManage()) {
+      return
+    }
+    state.dryRunResult = null
+    state.dryRunError = null
+    try {
+      const result = await deps.dryRun()
+      state.dryRunResult = {
+        due: result.due,
+        reason: result.reason,
+        action: result.action,
+        nextDueAt: result.next_due_at,
+      }
+    } catch (error) {
+      state.dryRunError = reason(error, 'Could not run the dry run.')
+    }
+  }
+
+  async function generateSetupScript(): Promise<void> {
+    if (!canManage()) {
+      return
+    }
+    state.setupScript = null
+    state.setupError = null
+    try {
+      state.setupScript = await deps.setupScript()
+    } catch (error) {
+      state.setupError = reason(error, 'Could not generate the setup script.')
+    }
+  }
+
+  return Object.assign(state, {
+    load,
+    refresh,
+    previewSchedule,
+    saveSchedule,
+    saveChannel,
+    setChannelEnabled,
+    deleteSecret,
+    sendTest,
+    confirmTest,
+    runDryRun,
+    generateSetupScript,
+  })
+}
+
+interface ApiResult<T> {
+  data?: T
+  error?: unknown
+  response?: { status: number }
+}
+
+/** The response body, or the server's reason as a ScheduleRequestError. */
+function unwrap<T>(result: ApiResult<T>, fallback: string): T {
+  if (result.data !== undefined && result.error === undefined) {
+    return result.data
+  }
+  const detail = (result.error as { detail?: unknown } | undefined)?.detail
+  throw new ScheduleRequestError(
+    typeof detail === 'string' ? detail : fallback,
+    result.response?.status ?? 0,
+  )
+}
+
+/** Production dependencies wired to the generated client. */
+export function defaultScheduleDeps(): ScheduleDeps {
+  setupApiClient()
+  return {
+    async getStatus() {
+      return unwrap(await getStatusApiV1ScheduleStatusGet(), 'Could not load the schedule status.')
+    },
+    async listRecords() {
+      const result = await listRecordsApiV1ScheduleRecordsGet()
+      return unwrap(result, 'Could not load the delivery history.').records
+    },
+    async getSchedule() {
+      return unwrap(await getScheduleApiV1ScheduleGet(), 'Could not load the schedule.')
+    },
+    async saveSchedule(body) {
+      return unwrap(await saveScheduleApiV1SchedulePut({ body }), 'Could not save the schedule.')
+    },
+    async previewSchedule(body) {
+      return unwrap(
+        await previewScheduleApiV1SchedulePreviewPost({ body }),
+        'Could not preview the schedule.',
+      )
+    },
+    async listChannels() {
+      return unwrap(await listChannelsApiV1ScheduleChannelsGet(), 'Could not load the channels.')
+    },
+    async saveChannel(channel, body) {
+      return unwrap(
+        await saveChannelApiV1ScheduleChannelsChannelPut({ path: { channel }, body }),
+        'Could not save this channel.',
+      )
+    },
+    async setChannelEnabled(channel, enabled) {
+      return unwrap(
+        await setChannelEnabledApiV1ScheduleChannelsChannelEnabledPut({
+          path: { channel },
+          body: { enabled },
+        }),
+        'Could not change this channel.',
+      )
+    },
+    async deleteSecret(name) {
+      // 204 has no body, so only the status says whether it worked.
+      const result = await deleteSecretApiV1ScheduleSecretsNameDelete({ path: { name } })
+      if (result.error !== undefined) {
+        unwrap({ error: result.error, response: result.response }, 'Could not delete the saved secret.')
+      }
+    },
+    async testChannel(channel) {
+      return unwrap(
+        await testChannelApiV1ScheduleChannelsChannelTestPost({ path: { channel } }),
+        'The test was not sent.',
+      )
+    },
+    async confirmChannel(channel, testId) {
+      return unwrap(
+        await confirmChannelApiV1ScheduleChannelsChannelConfirmPost({
+          path: { channel },
+          body: { test_id: testId, enable: true },
+        }),
+        'The test cannot be confirmed.',
+      )
+    },
+    async dryRun() {
+      return unwrap(await getDryRunApiV1ScheduleDryRunGet(), 'Could not run the dry run.')
+    },
+    async setupScript() {
+      return unwrap(
+        await getSetupScriptApiV1ScheduleSetupScriptGet(),
+        'Could not generate the setup script.',
+      )
+    },
+  }
+}
+
+/** `toRefs` keeps every state field live in the Pinia setup store. */
+export function toScheduleStore(controller: ReturnType<typeof createScheduleController>) {
+  const {
+    load,
+    refresh,
+    previewSchedule,
+    saveSchedule,
+    saveChannel,
+    setChannelEnabled,
+    deleteSecret,
+    sendTest,
+    confirmTest,
+    runDryRun,
+    generateSetupScript,
+  } = controller
+  return {
+    ...toRefs(controller),
+    load,
+    refresh,
+    previewSchedule,
+    saveSchedule,
+    saveChannel,
+    setChannelEnabled,
+    deleteSecret,
+    sendTest,
+    confirmTest,
+    runDryRun,
+    generateSetupScript,
+  }
+}
+
+export const useScheduleStore = defineStore('schedule', () =>
+  toScheduleStore(createScheduleController(defaultScheduleDeps())),
+)
