@@ -632,7 +632,7 @@ onUnmounted(() => {
           <h3>Delivery history</h3>
           <span class="sub">Deliveries and tests, newest first</span>
         </div>
-        <p class="help">Times are in {{ vm.timezone }}.</p>
+        <p class="help dh-zone">Times are in {{ vm.timezone }}.</p>
         <div class="dh-wrap" data-od-id="delivery-history">
           <table class="dh-table">
             <thead>

@@ -355,6 +355,12 @@
   row-gap: 6px;
 }
 
+/* The note sits between the section head and the table, which have their own padding. */
+.sch .help.dh-zone {
+  margin: 0;
+  padding: 8px 14px;
+}
+
 .sch .input:disabled {
   background: var(--sunken);
   color: var(--muted);
