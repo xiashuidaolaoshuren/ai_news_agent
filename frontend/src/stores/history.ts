@@ -42,8 +42,8 @@ export interface HistoryDeps {
   startChat(digestId: number): Promise<ScheduledChatOut>
   /** The chat's record, or null when it no longer exists. */
   findChat(sessionId: string): Promise<SessionOut | null>
-  /** Switch to the chat and point the transcript at its scheduled digest. */
-  openChat(session: SessionOut, digestId: number): void
+  /** Switch to the chat; `focusDigest` also points the transcript at its scheduled digest. */
+  openChat(session: SessionOut, digestId: number, options?: { focusDigest?: boolean }): void
   /** A chat turned out to be deleted elsewhere. */
   chatDeleted(): void
   chatTitle(sessionId: string): string | null
@@ -108,13 +108,16 @@ export function defaultHistoryDeps(): HistoryDeps {
       }
       throw new Error(detailMessage(result.error, result.response?.status ?? 0))
     },
-    openChat: (session, digestId) => {
+    openChat: (session, digestId, options) => {
       // A follow-up target picked in another conversation does not travel with the reader.
       const onScreen = sessions.activeId === session.id
       if (!onScreen) {
         composer.removeRef()
       }
-      thread.focusScheduledDigest(session.id, digestId)
+      // Taking focus would pull the caret out of the composer of a freshly started chat.
+      if (options?.focusDigest) {
+        thread.focusScheduledDigest(session.id, digestId)
+      }
       // Opening the open chat loads nothing, so reload it for digests added elsewhere.
       if (onScreen) {
         void thread.reopen(session.id)
@@ -356,7 +359,7 @@ export function createHistoryController(deps: HistoryDeps) {
         deps.chatDeleted()
         return false
       }
-      deps.openChat(session, match.digestId)
+      deps.openChat(session, match.digestId, { focusDigest: true })
       return true
     })
   }

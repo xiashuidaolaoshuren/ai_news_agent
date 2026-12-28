@@ -22,6 +22,8 @@ const props = defineProps<{
   pendingTestAt: string | null
   /** The tab is reloading, so what the card shows is about to be replaced. */
   loading?: boolean
+  /** The pending test was sent elsewhere, so it must not be confirmed here. */
+  staleTest?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -262,13 +264,16 @@ function onInput(field: string, event: Event): void {
         <p>
           {{ awaitingCopy }}
           <span v-if="dirty && !readOnly" class="help">Save your changes before confirming this test.</span>
+          <span v-if="staleTest && !readOnly" class="help">
+            This channel changed in another tab. Send a new test before confirming.
+          </span>
         </p>
         <span class="act sch-acts">
           <button
             type="button"
             class="btn btn-sm btn-primary"
             :data-od-id="`confirm-test-${channelName}`"
-            :disabled="readOnly || channel.pendingTestId === null || anyBusy || dirty"
+            :disabled="readOnly || channel.pendingTestId === null || anyBusy || dirty || staleTest"
             @click="emit('confirm')"
           >
             I received the test

@@ -388,9 +388,22 @@ async function focusScheduledDigest(): Promise<void> {
     stick.value = false
     target.scrollIntoView({ block: 'start', behavior: 'auto' })
     flashSections(target)
+  } else if (target !== null && !isOnScreen(target)) {
+    // Focus the reader cannot see is worse than none; the composer takes it instead.
+    target = null
   }
   target?.focus({ preventScroll: true })
   emit('focused', target !== null)
+}
+
+/** Whether any of this row shows in the transcript. Without layout there is nothing to judge. */
+function isOnScreen(target: HTMLElement): boolean {
+  const box = thread.value?.getBoundingClientRect()
+  const rect = target.getBoundingClientRect()
+  if (box === undefined || box.height <= 0 || rect.height <= 0) {
+    return true
+  }
+  return rect.bottom > box.top && rect.top < box.bottom
 }
 
 /** The one passage open in the whole thread, as the reply it belongs to and its key. */

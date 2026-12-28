@@ -529,6 +529,27 @@ describe('SchedulePanel channel actions', () => {
     wrapper.unmount()
   })
 
+  it('blocks confirming a WeCom test that another tab replaced', async () => {
+    const pending = (id: number) =>
+      CHANNELS.map((row) =>
+        row.channel === 'wecom'
+          ? { ...row, state: 'awaiting_confirmation', confirmed_at: null, pending_test_id: id }
+          : row,
+      )
+    const { wrapper, deps } = await mountPanel(false, { list: list({ channels: pending(7) }) })
+
+    deps.listChannels.mockResolvedValue(list({ channels: pending(8) }))
+    await (hoisted.store as ReturnType<typeof createScheduleController>).refresh()
+    await flushPromises()
+
+    const confirm = wrapper.get('[data-od-id="confirm-test-wecom"]')
+    expect(confirm.attributes('disabled')).toBeDefined()
+    expect(
+      wrapper.get('[data-od-id="resend-test-wecom"]').attributes('disabled'),
+    ).toBeUndefined()
+    expect(text(wrapper, 'test-awaiting-wecom')).toContain('changed in another tab')
+  })
+
   it('turns an off channel on', async () => {
     const off = CHANNELS.map((row) =>
       row.channel === 'email' ? { ...row, state: 'off', enabled: false } : row,

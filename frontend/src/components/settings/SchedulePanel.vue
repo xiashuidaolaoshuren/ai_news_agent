@@ -554,6 +554,7 @@ onUnmounted(() => {
         :secret-key-configured="vm.secretKeyConfigured"
         :pending-test-at="pendingTestAt(item.channel)"
         :loading="store.loading"
+        :stale-test="store.stalePendingTests[item.channel] === true"
         @update="(field, value) => setDraft(item.channel, field, value)"
         @save="onSaveChannel(item.channel)"
         @test="onSendTest(item.channel)"

@@ -125,6 +125,28 @@ describe('ChannelCard states', () => {
     wrapper.unmount()
   })
 
+  it('blocks confirm but keeps resend when the test was replaced in another tab', () => {
+    const wrapper = mountCard({
+      channel: channel({
+        channel: 'wecom',
+        label: 'WeCom',
+        state: 'awaiting_confirmation',
+        stateLabel: 'Test sent – awaiting confirmation',
+        pendingTestId: 8,
+        secrets: [{ field: 'webhookUrl', name: 'WECOM_WEBHOOK_URL', state: 'set' }],
+      }),
+      draft: { webhookUrl: '' },
+      staleTest: true,
+    })
+
+    expect(wrapper.get('[data-od-id="confirm-test-wecom"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-od-id="resend-test-wecom"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[data-od-id="test-awaiting-wecom"]').text()).toContain(
+      'This channel changed in another tab. Send a new test before confirming.',
+    )
+    wrapper.unmount()
+  })
+
   it('disables confirm while the channel is busy', () => {
     const wrapper = mountCard({
       channel: channel({ state: 'awaiting_confirmation', stateLabel: 'Test sent – awaiting confirmation', pendingTestId: 7 }),

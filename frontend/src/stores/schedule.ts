@@ -254,6 +254,8 @@ export function createScheduleController(deps: ScheduleDeps) {
     channelSaved: {} as Partial<Record<ChannelName, boolean>>,
     testResults: {} as Partial<Record<ChannelName, TestResultVm>>,
     busy: {} as Partial<Record<ChannelName, ChannelAction>>,
+    /** The pending test is one this tab has not seen, so it may be for another destination. */
+    stalePendingTests: {} as Partial<Record<ChannelName, boolean>>,
 
     dryRunResult: null as DryRunVm | null,
     dryRunError: null as string | null,
@@ -292,6 +294,15 @@ export function createScheduleController(deps: ScheduleDeps) {
   let loadRun = 0
   let refreshRun = 0
   let previewRun = 0
+
+  // WeCom's destination is write-only, so only the test id can show that it was swapped.
+  let knownWecomTestId: number | null = null
+  function knowWecomTest(testId: number | null): void {
+    knownWecomTestId = testId
+    delete state.stalePendingTests.wecom
+  }
+  const wecomTestId = (list: ChannelListOut | null) =>
+    list?.channels.find((item) => item.channel === 'wecom')?.pending_test_id ?? null
 
   const canManage = () => state.vm !== null && !state.vm.readOnly && !state.loading
 
@@ -351,7 +362,10 @@ export function createScheduleController(deps: ScheduleDeps) {
       if (run !== loadRun) {
         return
       }
+      // A save this load waited for may have failed its refresh in the meantime.
+      state.loadError = null
       state.vm = toScheduleVm(view)
+      knowWecomTest(wecomTestId(view.channels))
       state.scheduleDraft = schedule ? toScheduleDraft(schedule) : { ...EMPTY_SCHEDULE }
       state.savedSchedule = schedule ? toScheduleDraft(schedule) : { ...EMPTY_SCHEDULE }
       for (const name of CHANNEL_NAMES) {
@@ -407,6 +421,12 @@ export function createScheduleController(deps: ScheduleDeps) {
         state.loadError = null
         if (view.channels) {
           adoptChannels(view.channels)
+          const testId = wecomTestId(view.channels)
+          if (testId === null) {
+            knowWecomTest(null)
+          } else if (testId !== knownWecomTestId) {
+            state.stalePendingTests.wecom = true
+          }
         }
       }
     } catch (error) {
@@ -524,6 +544,10 @@ export function createScheduleController(deps: ScheduleDeps) {
       // An earlier test no longer describes what is saved.
       delete state.testResults[channel]
       state.channelSaved[channel] = true
+      // A save that leaves a test pending did not replace the destination.
+      if (channel === 'wecom' && saved.pending_test_id == null) {
+        knowWecomTest(null)
+      }
     })
   }
 
@@ -543,6 +567,9 @@ export function createScheduleController(deps: ScheduleDeps) {
     await change(channel, 'delete', 'Could not delete the saved secret.', async () => {
       await deps.deleteSecret(name)
       delete state.testResults[channel]
+      if (channel === 'wecom') {
+        knowWecomTest(null)
+      }
     })
   }
 
@@ -552,13 +579,24 @@ export function createScheduleController(deps: ScheduleDeps) {
     }
     await change(channel, 'test', 'The test was not sent.', async () => {
       delete state.testResults[channel]
-      state.testResults[channel] = toTestResultVm(await deps.testChannel(channel))
+      const result = await deps.testChannel(channel)
+      state.testResults[channel] = toTestResultVm(result)
+      // Only an accepted test becomes the pending one; otherwise an older one still is.
+      if (channel === 'wecom' && result.status === 'accepted') {
+        knowWecomTest(result.test_id)
+      }
     })
   }
 
   /** Confirm the accepted test this view shows, never a newer one from another tab. */
   async function confirmTest(channel: ChannelName): Promise<void> {
     if (!canManage()) {
+      return
+    }
+    if (state.stalePendingTests[channel]) {
+      state.channelErrors[channel] =
+        'This channel changed in another tab. Send a new test before confirming.'
+      delete state.channelSaved[channel]
       return
     }
     // The pending test is for the saved settings, not for what the form now shows.
@@ -575,6 +613,9 @@ export function createScheduleController(deps: ScheduleDeps) {
     await change(channel, 'confirm', 'The test cannot be confirmed.', async () => {
       await deps.confirmChannel(channel, testId)
       delete state.testResults[channel]
+      if (channel === 'wecom') {
+        knowWecomTest(null)
+      }
     })
   }
 

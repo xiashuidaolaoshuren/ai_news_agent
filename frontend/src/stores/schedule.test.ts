@@ -599,6 +599,101 @@ describe('createScheduleController in-flight and stale data', () => {
   })
 })
 
+describe('createScheduleController WeCom test replaced elsewhere', () => {
+  const STALE = 'This channel changed in another tab. Send a new test before confirming.'
+
+  function wecomPending(id: number | null): ChannelListOut {
+    return {
+      ...CHANNELS,
+      channels: [
+        EMAIL,
+        channel('wecom', { state: 'awaiting_confirmation', pending_test_id: id }),
+        channel('whatsapp'),
+      ],
+    }
+  }
+
+  async function tabA() {
+    const server = { pending: null as number | null }
+    const listChannels = vi.fn(async () => wecomPending(server.pending))
+    const accept = async () => ({
+      channel: 'wecom' as const,
+      status: 'accepted' as const,
+      error: null,
+      test_id: (server.pending = (server.pending ?? 0) + 1),
+    })
+    const testChannel = vi.fn<ScheduleDeps['testChannel']>(accept)
+    const { controller, calls } = await loaded({ listChannels, testChannel })
+    return { controller, calls, server, testChannel }
+  }
+
+  it('refuses to confirm another tab’s test until this tab sends a new one', async () => {
+    const { controller, calls, server } = await tabA()
+    await controller.sendTest('wecom')
+    expect(controller.stalePendingTests.wecom).toBeFalsy()
+
+    server.pending = 2
+    await controller.refresh()
+    await controller.confirmTest('wecom')
+
+    expect(controller.stalePendingTests.wecom).toBe(true)
+    expect(controller.channelErrors.wecom).toBe(STALE)
+    expect(calls.confirmChannel).not.toHaveBeenCalled()
+
+    await controller.sendTest('wecom')
+    expect(controller.stalePendingTests.wecom).toBeFalsy()
+    await controller.confirmTest('wecom')
+    expect(calls.confirmChannel).toHaveBeenCalledExactlyOnceWith('wecom', 3)
+  })
+
+  it('flags a test that appears where this tab had seen none', async () => {
+    const { controller, server } = await tabA()
+
+    server.pending = 2
+    await controller.refresh()
+    expect(controller.stalePendingTests.wecom).toBe(true)
+
+    server.pending = null
+    await controller.refresh()
+    expect(controller.stalePendingTests.wecom).toBeFalsy()
+  })
+
+  it('stays blocked when the new test or a blank save leaves the other test pending', async () => {
+    const { controller, server, testChannel, calls } = await tabA()
+    server.pending = 2
+    await controller.refresh()
+
+    testChannel.mockResolvedValueOnce({
+      channel: 'wecom',
+      status: 'failed',
+      error: 'rejected',
+      test_id: 3,
+    })
+    await controller.sendTest('wecom')
+    vi.mocked(calls.saveChannel).mockResolvedValueOnce(
+      channel('wecom', { state: 'awaiting_confirmation', pending_test_id: 2 }),
+    )
+    await controller.saveChannel('wecom')
+
+    expect(controller.stalePendingTests.wecom).toBe(true)
+  })
+
+  it('clears the load error left by an in-flight save it waited for', async () => {
+    const answer = deferred<ChannelOut>()
+    const getStatus = vi.fn<ScheduleDeps['getStatus']>(async () => STATUS)
+    const { controller } = await loaded({ getStatus, saveChannel: () => answer.promise })
+    const saving = controller.saveChannel('email')
+    const loading = controller.load()
+    getStatus.mockRejectedValueOnce(new Error('Backend is down'))
+
+    answer.resolve(EMAIL)
+    await Promise.all([saving, loading])
+
+    expect(controller.vm).not.toBeNull()
+    expect(controller.loadError).toBeNull()
+  })
+})
+
 describe('defaultScheduleDeps', () => {
   beforeEach(() => {
     vi.mocked(sdk.confirmChannelApiV1ScheduleChannelsChannelConfirmPost).mockReset()

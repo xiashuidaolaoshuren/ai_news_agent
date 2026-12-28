@@ -1513,6 +1513,32 @@ describe('Thread scheduled digest highlight', () => {
     expect(wrapper.emitted('focused')).toEqual([[true]])
   })
 
+  it('leaves focus to the composer when the latest scheduled digest is offscreen', async () => {
+    stubScroll()
+    // The container shows 0..600; the digest sits entirely above it, behind long follow-ups.
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return this.classList.contains('thread')
+        ? new DOMRect(0, 0, 800, 600)
+        : new DOMRect(0, -900, 800, 300)
+    })
+    onTestFinished(() => rects.mockRestore())
+    const followUp = assistantMessage({
+      id: 3,
+      sequence: 3,
+      content: 'A long follow-up answer.',
+      digest_id: null,
+      digest: null,
+    })
+
+    const wrapper = mountThread([scheduledRow, followUp])
+    await flushPromises()
+
+    expect(document.activeElement).not.toBe(wrapper.get('[data-scheduled-digest="9"]').element)
+    expect(wrapper.emitted('focused')).toEqual([[false]])
+  })
+
   it('reports that nothing took focus when the scheduled digest is not there', async () => {
     stubScroll()
 

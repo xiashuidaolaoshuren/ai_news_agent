@@ -515,6 +515,32 @@ describe('history openChat', () => {
   })
 })
 
+describe('history scheduled digest focus', () => {
+  it('leaves the caret in the composer on Start chat and focuses the digest on Continue chat', async () => {
+    setActivePinia(createPinia())
+    const focus = vi.spyOn(useThreadStore(), 'focusScheduledDigest')
+    vi.spyOn(useThreadStore(), 'reopen').mockResolvedValue(undefined)
+    const harness = makeHistory({
+      search: async () =>
+        resultOut({ matches: [{ ...MATCH, scheduled: true, scheduled_chat_id: null }] }),
+    })
+    const controller = createHistoryController({
+      ...harness.deps,
+      openChat: defaultHistoryDeps().openChat,
+    })
+    controller.setFilters({ text: 'kimi' })
+    await harness.flush()
+    const match = controller.vm.value.matches[0]!
+
+    await expect(controller.startChat(match)).resolves.toBe(true)
+    expect(useSessionsStore().activeId).toBe('chat-new')
+    expect(focus).not.toHaveBeenCalled()
+
+    await expect(controller.continueChat(match)).resolves.toBe(true)
+    expect(focus).toHaveBeenCalledExactlyOnceWith('chat-new', 15)
+  })
+})
+
 describe('history scheduled chat', () => {
   async function openScheduled(chatId: string | null, options: HarnessOptions = {}) {
     const scheduled: HistorySearchMatchOut = {
