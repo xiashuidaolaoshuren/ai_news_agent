@@ -16,13 +16,23 @@ const props = defineProps<{
   currentSessionId?: string | null
 }>()
 
-/** A targeted follow-up only works for a digest that belongs to this conversation. */
+/**
+ * A targeted follow-up only works for a digest that belongs to this conversation,
+ * including the chat started from a scheduled digest.
+ */
 const canTarget = computed(
   () =>
     props.currentSessionId !== null &&
     props.currentSessionId !== undefined &&
-    props.vm.opened?.match.sessionId === props.currentSessionId,
+    (props.vm.opened?.match.sessionId === props.currentSessionId ||
+      props.vm.opened?.match.scheduledChatId === props.currentSessionId),
 )
+
+const continueHelp = computed(() => {
+  const title = props.vm.opened?.chat?.title
+  const opens = title ? `Opens \u201c${title}\u201d, the` : 'Opens the'
+  return `${opens} conversation started from this saved digest. Nothing is collected again.`
+})
 
 const emit = defineEmits<{
   updateFilter: [patch: Partial<HistoryFilters>]
@@ -30,6 +40,8 @@ const emit = defineEmits<{
   clear: []
   retry: []
   closeResult: []
+  startChat: [match: HistoryMatchVm]
+  continueChat: [match: HistoryMatchVm]
   deepdive: [ref: RefVm]
   ask: [ref: RefVm]
   'goto-related': [ref: RefVm]
@@ -186,6 +198,12 @@ function refFromMatch(match: HistoryMatchVm): RefVm {
       <div class="opened-body">
         <div class="hit-meta">
           <span class="ref">{{ props.vm.opened.match.token }}</span>
+          <span
+            v-if="props.vm.opened.match.scheduled"
+            class="chip"
+            data-od-id="history-scheduled-tag"
+            ><AppIcon name="clock" />Scheduled</span
+          >
           <span class="mono">{{ props.vm.opened.match.dateLabel }}</span>
           <SourceTag :kind="props.vm.opened.match.sourceKind" />
           <span v-if="props.vm.opened.match.topics.length > 0">{{
@@ -231,6 +249,37 @@ function refFromMatch(match: HistoryMatchVm): RefVm {
             <AppIcon name="reply" />Ask in chat
           </button>
         </div>
+        <div v-if="props.vm.opened.chat" class="opened-chat">
+          <template v-if="props.vm.opened.chat.chatId">
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              data-od-id="history-continue-chat"
+              :disabled="props.vm.opened.chat.pending"
+              @click="emit('continueChat', props.vm.opened.match)"
+            >
+              <AppIcon name="msg" />Continue chat
+            </button>
+            <p class="help">{{ continueHelp }}</p>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              data-od-id="history-start-chat"
+              :disabled="props.vm.opened.chat.pending"
+              @click="emit('startChat', props.vm.opened.match)"
+            >
+              <AppIcon name="msg" />Start chat
+            </button>
+            <p class="help">
+              Opens a new conversation from this saved digest. Nothing is collected again.
+            </p>
+          </template>
+          <p v-if="props.vm.opened.chat.error" class="hist-error" role="alert">
+            {{ props.vm.opened.chat.error }}
+          </p>
+        </div>
       </div>
     </div>
 
@@ -244,6 +293,9 @@ function refFromMatch(match: HistoryMatchVm): RefVm {
       >
         <div class="hit-meta">
           <span class="ref">{{ match.token }}</span>
+          <span v-if="match.scheduled" class="chip" data-od-id="history-scheduled-tag"
+            ><AppIcon name="clock" />Scheduled</span
+          >
           <span class="mono">{{ match.dateLabel }}</span>
           <SourceTag :kind="match.sourceKind" />
         </div>

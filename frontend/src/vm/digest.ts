@@ -158,7 +158,15 @@ export interface WarningVm {
   message: string
 }
 
+/** When a scheduled digest was due and when it was actually collected. */
+export interface DigestScheduleVm {
+  scheduledFor: string
+  collectedAt: string | null
+}
+
 export interface DigestVm {
+  /** Set only on a digest that came from a scheduled run. */
+  schedule?: DigestScheduleVm
   /** Chinese only when every entry is Chinese. */
   lang: UiLang
   ref: string | null
@@ -260,7 +268,16 @@ export function toDigestVm(input: DigestVmInput): DigestVm {
     ...(input.warnings ?? []).map((warning) => toWarningVm(warning, lang)),
     ...noItemsWarnings(input.connectorNames ?? [], warned, returned, lang),
   ]
+  const scheduledFor = textOrNull(input.digest.scheduled_for ?? null)
   return {
+    ...(scheduledFor === null
+      ? {}
+      : {
+          schedule: {
+            scheduledFor,
+            collectedAt: textOrNull(input.digest.collected_at ?? null),
+          },
+        }),
     lang,
     ref: typeof input.digestId === 'number' ? `d${input.digestId}` : null,
     digestId: typeof input.digestId === 'number' ? input.digestId : null,

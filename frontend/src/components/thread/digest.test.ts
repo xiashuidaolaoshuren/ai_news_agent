@@ -447,3 +447,58 @@ describe('DigestReply language notices', () => {
     expect(text).toBe('OpenRouter：所选时间范围内没有匹配的模型，已改为显示近 7 天的匹配列表。')
   })
 })
+
+describe('DigestReply scheduled digest', () => {
+  const at = (day: number, hour: number, minute: number) =>
+    new Date(2026, 8, day, hour, minute).toISOString()
+  const meta = '[data-od-id="digest-scheduled-meta"]'
+  const highlight = '[data-od-id="scheduled-digest-highlight"]'
+  const scheduled = (collectedAt: string | null) =>
+    digestVm({ schedule: { scheduledFor: at(16, 8, 0), collectedAt } })
+
+  it('shows the scheduled and collection times separately when they differ', () => {
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(at(16, 9, 40)) } })
+    const text = wrapper.get(meta).text()
+
+    expect(text).toContain('Scheduled')
+    expect(text).toContain('Scheduled for Sep 16, 08:00')
+    expect(text).toContain('Collected 09:40')
+    expect(text).toContain('5 saved items')
+  })
+
+  it('shows one time when collection ran on time', () => {
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(at(16, 8, 0)) } })
+
+    expect(wrapper.get(meta).text()).not.toContain('Collected')
+  })
+
+  it('dates a collection that ran on another day', () => {
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(at(17, 8, 0)) } })
+
+    expect(wrapper.get(meta).text()).toContain('Collected Sep 17, 08:00')
+  })
+
+  it('reads a time without an offset as UTC', () => {
+    const naive = at(16, 9, 40).replace('.000Z', '')
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(naive) } })
+
+    expect(wrapper.get(meta).text()).toContain('Collected 09:40')
+  })
+
+  it('leaves an interactive digest head as it was', () => {
+    const wrapper = mount(DigestReply, { props: { digest: digestVm(), newerExists: true } })
+
+    expect(wrapper.find(meta).exists()).toBe(false)
+    expect(wrapper.find(highlight).exists()).toBe(false)
+    expect(wrapper.get('.digest-meta').text()).toContain('5 items')
+  })
+
+  it('is a highlight target only when a newer digest exists', () => {
+    const digest = scheduled(at(16, 8, 0))
+
+    expect(mount(DigestReply, { props: { digest } }).find(highlight).exists()).toBe(false)
+    const newer = mount(DigestReply, { props: { digest, newerExists: true } })
+    expect(newer.get(highlight).attributes('tabindex')).toBe('-1')
+    expect(newer.get(highlight).find('.section').exists()).toBe(true)
+  })
+})

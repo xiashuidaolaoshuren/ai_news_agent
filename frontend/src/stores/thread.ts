@@ -187,7 +187,65 @@ export function createThreadController(deps: ThreadDeps) {
    */
   const sentSources = ref<Map<number, SentSourcesVm>>(new Map())
 
-  const clock = () => clockLabel(deps.now())
+  /** The scheduled digest behind each chat reached from history, by session id. */
+  const scheduledChats = ref(new Map<string, number>())
+  /** Chats whose latest-context notice the reader closed. */
+  const dismissedNotices = ref(new Set<string>())
+  const focusRequest = ref<{ sessionId: string; digestId: number; token: number } | null>(null)
+  let focusToken = 0
+
+  /** Continue chat: show this digest once that conversation's rows are on screen. */
+  function focusScheduledDigest(sessionId: string, digestId: number): void {
+    scheduledChats.value = new Map(scheduledChats.value).set(sessionId, digestId)
+    const dismissed = new Set(dismissedNotices.value)
+    dismissed.delete(sessionId)
+    dismissedNotices.value = dismissed
+    focusToken += 1
+    focusRequest.value = { sessionId, digestId, token: focusToken }
+  }
+
+  function clearScheduledFocus(): void {
+    focusRequest.value = null
+  }
+
+  const scheduledFocus = computed(() => {
+    const request = focusRequest.value
+    return request === null || request.sessionId !== session.value?.id || loading.value
+      ? null
+      : request
+  })
+
+  /**
+   * The digest untargeted questions use, when it is not the scheduled digest this
+   * chat was started from. Null otherwise, and in ordinary conversations.
+   */
+  const latestContextRef = computed<string | null>(() => {
+    const sessionId = session.value?.id
+    if (sessionId === undefined || dismissedNotices.value.has(sessionId)) {
+      return null
+    }
+    const scheduled =
+      messages.value.find((message) => message.digest?.schedule !== undefined)?.digest
+        ?.digestId ?? scheduledChats.value.get(sessionId)
+    const latest =
+      liveDigest.value?.digestId ??
+      [...messages.value]
+        .reverse()
+        .find((message) => message.kind === 'digest' && message.digest?.digestId != null)?.digest
+        ?.digestId
+    return scheduled === undefined || latest === undefined || latest === scheduled
+      ? null
+      : `d${latest}`
+  })
+
+  function dismissContextNotice(): void {
+    const sessionId = session.value?.id
+    if (sessionId !== undefined) {
+      dismissedNotices.value = new Set(dismissedNotices.value).add(sessionId)
+    }
+  }
+
+  const clock =() => clockLabel(deps.now())
 
   /**
    * True when a run belongs to the conversation that is open.
@@ -711,6 +769,9 @@ export function createThreadController(deps: ThreadDeps) {
     if (sameSession) {
       return
     }
+    if (focusRequest.value !== null && focusRequest.value.sessionId !== next?.id) {
+      focusRequest.value = null
+    }
     messages.value = []
     rawMessages.value = []
     loadError.value = null
@@ -925,6 +986,11 @@ export function createThreadController(deps: ThreadDeps) {
     discardPending,
     confirmJuya,
     revealFinished,
+    scheduledFocus,
+    focusScheduledDigest,
+    clearScheduledFocus,
+    latestContextRef,
+    dismissContextNotice,
   }
 }
 

@@ -126,3 +126,86 @@ describe('HistoryPanel opened result', () => {
     }
   })
 })
+
+describe('HistoryPanel scheduled results', () => {
+  function scheduledVm(chat: {
+    chatId: string | null
+    title?: string | null
+    pending?: boolean
+    error?: string | null
+  }): HistoryPanelVm {
+    const vm = openedVm()
+    const match = {
+      ...vm.opened!.match,
+      sessionId: null,
+      scheduled: true,
+      scheduledChatId: chat.chatId,
+    }
+    return {
+      ...vm,
+      matches: [match],
+      opened: {
+        ...vm.opened!,
+        match,
+        chat: { title: null, pending: false, error: null, ...chat },
+      },
+    }
+  }
+
+  const tags = '[data-od-id="history-scheduled-tag"]'
+  const start = '[data-od-id="history-start-chat"]'
+  const next = '[data-od-id="history-continue-chat"]'
+
+  it('tags the result row and the opened result', () => {
+    const wrapper = mount(HistoryPanel, { props: { vm: scheduledVm({ chatId: null }) } })
+
+    expect(wrapper.findAll(tags)).toHaveLength(2)
+    expect(wrapper.get(tags).text()).toBe('Scheduled')
+  })
+
+  it('does not tag or offer a chat for an ordinary result', () => {
+    const wrapper = mountOpened()
+
+    expect(wrapper.find(tags).exists()).toBe(false)
+    expect(wrapper.find(start).exists()).toBe(false)
+    expect(wrapper.find(next).exists()).toBe(false)
+  })
+
+  it('offers Start chat until a chat exists', async () => {
+    const vm = scheduledVm({ chatId: null })
+    const wrapper = mount(HistoryPanel, { props: { vm } })
+
+    expect(wrapper.find(next).exists()).toBe(false)
+    await wrapper.get(start).trigger('click')
+
+    expect(wrapper.emitted('startChat')).toEqual([[vm.opened!.match]])
+  })
+
+  it('offers Continue chat once a chat exists, naming the conversation', async () => {
+    const vm = scheduledVm({ chatId: 'chat-1', title: 'Scheduled digest for 2026-09-16' })
+    const wrapper = mount(HistoryPanel, { props: { vm } })
+
+    expect(wrapper.find(start).exists()).toBe(false)
+    expect(wrapper.text()).toContain('Opens \u201cScheduled digest for 2026-09-16\u201d')
+    await wrapper.get(next).trigger('click')
+
+    expect(wrapper.emitted('continueChat')).toEqual([[vm.opened!.match]])
+  })
+
+  it('disables the button while pending and shows the error', () => {
+    const wrapper = mount(HistoryPanel, {
+      props: { vm: scheduledVm({ chatId: null, pending: true, error: 'That chat was deleted.' }) },
+    })
+
+    expect(wrapper.get(start).attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[role="alert"]').text()).toBe('That chat was deleted.')
+  })
+
+  it('offers the entry actions in the scheduled digest\u2019s own chat', () => {
+    const wrapper = mount(HistoryPanel, {
+      props: { vm: scheduledVm({ chatId: 's9' }), currentSessionId: 's9' },
+    })
+
+    expect(opened(wrapper).text()).toContain('Ask in chat')
+  })
+})

@@ -58,6 +58,8 @@ const props = defineProps<{
   transcriptGeneration?: number
   /** Load one earlier transcript page. The manual button still uses the emit. */
   loadOlder?: () => Promise<OlderPageResult>
+  /** The scheduled digest Continue chat asked for, once its conversation is loaded. */
+  focusDigest?: { digestId: number; token: number } | null
 }>()
 
 const emit = defineEmits<{
@@ -95,6 +97,8 @@ const emit = defineEmits<{
   confirmJuya: [payload: { messageId: number; action: 'continue' | 'cancel' }]
   /** Open one source's section in Settings, from a connector warning. */
   openSettings: [name: string]
+  /** The requested scheduled digest has been dealt with. */
+  focused: []
 }>()
 
 /**
@@ -153,6 +157,8 @@ let swapFrom: number | null = null
 /** Timeout for clearing `.hl` when reduced motion hides animationend. */
 let hlClearTimer: number | null = null
 const FLASH_MS = 1200
+let schedClearTimer: number | null = null
+let handledFocus: number | null = null
 
 /**
  * True while the reader is at the end of the transcript, so new content may follow
@@ -316,6 +322,77 @@ async function gotoRelatedEntry(messageId: number, refVm: RefVm): Promise<void> 
   }
 }
 
+/** A later digest in the transcript than this row, so it is no longer the latest. */
+function hasNewerDigest(message: MessageVm): boolean {
+  if (message.digest?.schedule === undefined) {
+    return false
+  }
+  if (props.liveDigest) {
+    return true
+  }
+  const index = props.messages.findIndex((item) => item.id === message.id)
+  return props.messages.slice(index + 1).some((item) => item.kind === 'digest')
+}
+
+function flashSections(target: HTMLElement): void {
+  const sections = target.querySelectorAll('.section')
+  sections.forEach((section) => section.classList.add('hl'))
+  if (schedClearTimer !== null) {
+    window.clearTimeout(schedClearTimer)
+  }
+  schedClearTimer = window.setTimeout(() => {
+    sections.forEach((section) => section.classList.remove('hl'))
+    schedClearTimer = null
+  }, FLASH_MS)
+}
+
+/**
+ * Bring the requested scheduled digest into view and mark it, paging back for it if
+ * needed. While it is still the latest digest the newest content already shows it.
+ * The jump is instant: the reader is arriving, not travelling.
+ */
+async function focusScheduledDigest(): Promise<void> {
+  const focus = props.focusDigest
+  if (
+    !focus ||
+    focus.token === handledFocus ||
+    props.loading === true ||
+    props.messages.length === 0
+  ) {
+    return
+  }
+  handledFocus = focus.token
+  const generation = props.transcriptGeneration
+  const current = () => handledFocus === focus.token && generation === props.transcriptGeneration
+  const find = () =>
+    thread.value?.querySelector<HTMLElement>(`[data-scheduled-digest="${focus.digestId}"]`) ?? null
+  // Let the rows render, and let the arrival watcher finish its own scroll first.
+  await nextTick()
+  await nextTick()
+  let target = find()
+  const seen = new Set<string>()
+  while (current() && target === null && props.loadOlder !== undefined) {
+    const page = await props.loadOlder()
+    await nextTick()
+    await nextTick()
+    target = find()
+    if (page.status !== 'loaded' || page.nextCursor === null || seen.has(page.nextCursor)) {
+      break
+    }
+    seen.add(page.nextCursor)
+  }
+  if (!current()) {
+    return
+  }
+  if (target?.dataset.odId === 'scheduled-digest-highlight') {
+    stick.value = false
+    target.scrollIntoView({ block: 'start', behavior: 'auto' })
+    flashSections(target)
+    target.focus({ preventScroll: true })
+  }
+  emit('focused')
+}
+
 /** The one passage open in the whole thread, as the reply it belongs to and its key. */
 const openCite = ref<{ messageId: number; key: string } | null>(null)
 
@@ -425,6 +502,12 @@ watch(arrival, (next, previous) => {
   }
 })
 
+watch(
+  () => [props.focusDigest?.token, props.messages, props.loading] as const,
+  () => void focusScheduledDigest(),
+  { immediate: true, flush: 'post' },
+)
+
 /** The run label shows the `HH:MM` clock, while the card head carries the seconds. */
 const runClock = computed(() => props.run?.startedAt?.slice(0, 5) ?? '')
 
@@ -497,6 +580,11 @@ onUnmounted(() => {
     window.clearTimeout(hlClearTimer)
     hlClearTimer = null
   }
+  if (schedClearTimer !== null) {
+    window.clearTimeout(schedClearTimer)
+    schedClearTimer = null
+  }
+  handledFocus = null
 })
 
 defineExpose({ gotoRef })
@@ -645,6 +733,7 @@ defineExpose({ gotoRef })
             :digest="message.digest"
             :animate="isFresh(message)"
             :repeat="message.repeat ?? null"
+            :newer-exists="hasNewerDigest(message)"
             research
             @deepdive="emit('deepdive', $event)"
             @ask="emit('ask', $event)"

@@ -337,7 +337,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T15 — Scheduled digests in history and chat
 
-- [ ] **Do:** Tag scheduled results, open their chat, and show which digest each kind of question uses.
+- [x] **Do:** Tag scheduled results, open their chat, and show which digest each kind of question uses.
 - **Category:** frontend — history/thread UI + state
 - **Consumes:** T12 route and fields.
 - **Produces:** the history and thread flow, using prototype anchors `history-scheduled-tag`, `history-start-chat`, `history-continue-chat`, `digest-scheduled-meta`, `scheduled-digest-highlight`, and `latest-context-notice`.

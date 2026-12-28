@@ -33,6 +33,10 @@ export interface HistoryMatchVm {
   topics: string[]
   /** The conversation the digest belongs to; null for shared or CLI digests. */
   sessionId: string | null
+  /** Set only on a result from a scheduled digest. */
+  scheduled?: boolean
+  /** The chat started from that scheduled digest, or null before there is one. */
+  scheduledChatId?: string | null
 }
 
 const UNTITLED = 'New conversation'
@@ -71,6 +75,9 @@ export function toHistoryMatchVm(match: HistorySearchMatchOut): HistoryMatchVm {
     excerpt: textOrNull(match.excerpt ?? null),
     topics: match.topics ?? [],
     sessionId: match.session_id ?? null,
+    ...(match.scheduled === true
+      ? { scheduled: true, scheduledChatId: match.scheduled_chat_id ?? null }
+      : {}),
   }
 }
 
@@ -305,12 +312,23 @@ export interface HistoryPanelVm {
   opened: OpenedResultVm | null
 }
 
+/** Start chat or Continue chat on an opened scheduled result. */
+export interface ScheduledChatVm {
+  chatId: string | null
+  /** The chat's sidebar title, when the sidebar knows it. */
+  title: string | null
+  pending: boolean
+  error: string | null
+}
+
 /** The opened result: the row it came from, plus the item the API returned. */
 export interface OpenedResultVm {
   match: HistoryMatchVm
   item: OpenedItemVm | null
   loading: boolean
   error: string | null
+  /** Present only for a scheduled result. */
+  chat?: ScheduledChatVm
 }
 
 /** The store state behind an opened result. */
@@ -319,6 +337,7 @@ export interface OpenedResultInput {
   status: HistoryStatus
   item: OpenedItemVm | null
   error: string | null
+  chat?: Omit<ScheduledChatVm, 'chatId'>
 }
 
 /** The store state the panel view-model is built from. */
@@ -330,6 +349,19 @@ export interface HistoryPanelInput {
   opened: OpenedResultInput | null
   /** The visible catalog the source dropdown is built from. */
   catalog: CatalogOption[]
+  /** Chats started or found deleted since the search, by digest id. */
+  chatOverrides?: ReadonlyMap<number, string | null>
+}
+
+/** A scheduled match with what this page has since learned about its chat. */
+function withChat(
+  match: HistoryMatchVm,
+  overrides: ReadonlyMap<number, string | null> | undefined,
+): HistoryMatchVm {
+  const chatId = overrides?.get(match.digestId)
+  return match.scheduled !== true || chatId === undefined
+    ? match
+    : { ...match, scheduledChatId: chatId }
 }
 
 /**
@@ -358,11 +390,17 @@ export function toHistoryPanelVm(input: HistoryPanelInput): HistoryPanelVm {
     state,
     countLabel: result?.countLabel ?? '',
     notes: result?.notes ?? [],
-    matches: result?.matches ?? [],
+    matches: (result?.matches ?? []).map((match) => withChat(match, input.chatOverrides)),
     emptyTitle: idle ? IDLE_TITLE : NO_MATCH_TITLE,
     emptyBody: idle ? IDLE_BODY : noMatchBody(input.filters),
     error: input.error,
-    opened: input.opened === null ? null : toOpenedResultVm(input.opened),
+    opened:
+      input.opened === null
+        ? null
+        : toOpenedResultVm({
+            ...input.opened,
+            match: withChat(input.opened.match, input.chatOverrides),
+          }),
   }
 }
 
@@ -373,5 +411,8 @@ export function toOpenedResultVm(input: OpenedResultInput): OpenedResultVm {
     item: input.item,
     loading: input.status === 'loading',
     error: input.error,
+    ...(input.match.scheduled !== true || input.chat === undefined
+      ? {}
+      : { chat: { chatId: input.match.scheduledChatId ?? null, ...input.chat } }),
   }
 }

@@ -30,6 +30,10 @@ const EN = {
   windowPrefix: ': ',
   settingsFor: '{label} settings',
   runAgain: 'Run again',
+  scheduled: 'Scheduled',
+  scheduledFor: 'Scheduled for {when}',
+  collectedAt: 'Collected {when}',
+  savedItems: '{items} saved items',
   repeatHelp:
     'Repeats the request behind {ref}: {summary}. Sources, counts, timeframe and language come from that request, not from current Settings.',
   summary: 'Summary',
@@ -188,6 +192,10 @@ const ZH: Record<LabelKey, string> = {
   windowPrefix: '：',
   settingsFor: '{label} 设置',
   runAgain: '重新运行',
+  scheduled: '定时',
+  scheduledFor: '计划时间 {when}',
+  collectedAt: '采集时间 {when}',
+  savedItems: '已保存 {items} 条',
   repeatHelp:
     '重复 {ref} 对应的请求：{summary}。来源、数量、时间范围和语言均来自该请求，而非当前设置。',
   summary: '摘要',

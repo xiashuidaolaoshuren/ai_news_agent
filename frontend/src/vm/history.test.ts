@@ -400,3 +400,35 @@ describe('toOpenedVm', () => {
     expect(vm.markdown).toBe('Body only.')
   })
 })
+
+describe('toHistoryMatchVm scheduled results', () => {
+  const base: HistorySearchMatchOut = {
+    ref: { token: 'd9r1', digest_id: 9, run_id: 4, entry_id: 1, rank: 1 },
+    generated_at: '2026-09-16T08:00:00',
+    source_kind: 'github',
+    title: 'NVIDIA/OpenShell',
+    url: 'https://github.com/NVIDIA/OpenShell',
+    excerpt: null,
+    score: 1,
+    topics: [],
+  }
+
+  it('tags a scheduled match and keeps its chat id', () => {
+    const vm = toHistoryMatchVm({ ...base, scheduled: true, scheduled_chat_id: 'chat-1' })
+
+    expect(vm.scheduled).toBe(true)
+    expect(vm.scheduledChatId).toBe('chat-1')
+  })
+
+  it('has no chat id for a scheduled match without a chat', () => {
+    const vm = toHistoryMatchVm({ ...base, scheduled: true, scheduled_chat_id: null })
+
+    expect(vm.scheduledChatId).toBeNull()
+  })
+
+  it('leaves an ordinary match untagged', () => {
+    const vm = toHistoryMatchVm({ ...base, scheduled: false, scheduled_chat_id: null })
+
+    expect(vm.scheduled).toBeUndefined()
+  })
+})

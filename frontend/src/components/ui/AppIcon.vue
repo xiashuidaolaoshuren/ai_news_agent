@@ -8,6 +8,7 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  Clock,
   Dot,
   ExternalLink,
   FlaskConical,
@@ -17,6 +18,7 @@ import {
   LoaderCircle,
   Lock,
   Menu,
+  MessageSquare,
   Moon,
   Pencil,
   Plus,
@@ -63,6 +65,8 @@ const props = defineProps<{
     | 'book'
     | 'archive'
     | 'chev'
+    | 'clock'
+    | 'msg'
   }>()
 
 const ICONS = {
@@ -95,6 +99,8 @@ const ICONS = {
   book: BookOpen,
   archive: Archive,
   chev: ChevronRight,
+  clock: Clock,
+  msg: MessageSquare,
 } as const
 
 const icon = computed(() => ICONS[props.name])
