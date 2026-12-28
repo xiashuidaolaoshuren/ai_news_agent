@@ -141,6 +141,17 @@ const templateNotReady = computed(() => {
   return props.channel.reason === null || /template/i.test(props.channel.reason)
 })
 
+/** A saved channel that still cannot receive digests says what to do next. */
+const savedCopy = computed(() => {
+  if (props.channel.state === 'needs_test') {
+    return 'Saved. Send a test before this channel receives digests.'
+  }
+  if (props.channel.state === 'not_ready' && templateNotReady.value) {
+    return 'Saved. Add an approved template ID before this channel can receive digests.'
+  }
+  return 'Saved.'
+})
+
 const addCopy = computed(
   () =>
     `Add the destination and its ${channelName.value === 'whatsapp' ? 'secrets' : 'secret'}, then save. The channel needs a test before it receives digests.`,
@@ -415,7 +426,7 @@ function onInput(field: string, event: Event): void {
         Turn on
       </button>
       <p v-if="dirty && !readOnly" class="help dirty-note">Unsaved changes.</p>
-      <p v-if="saved" class="help">Saved.</p>
+      <p v-if="saved" class="help">{{ savedCopy }}</p>
       <p v-if="error" class="err-msg" role="alert">
         <AppIcon name="alert" />{{ error }}
       </p>

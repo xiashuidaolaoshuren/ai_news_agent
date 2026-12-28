@@ -749,3 +749,56 @@ describe('useScheduleStore', () => {
     expect(store.clearPreview).toBeTypeOf('function')
   })
 })
+
+describe('saving a channel with missing fields', () => {
+  const nothingSaved: ChannelListOut = {
+    secret_key_configured: true,
+    secrets: {
+      SMTP_PASSWORD: 'unset',
+      WECOM_WEBHOOK_URL: 'unset',
+      TWILIO_ACCOUNT_SID: 'unset',
+      TWILIO_AUTH_TOKEN: 'unset',
+    },
+    channels: [channel('email'), channel('wecom'), channel('whatsapp')],
+  }
+
+  it.each([
+    [
+      'email',
+      'Enter a recipient address, like name@example.com. Enter the SMTP host. Enter the port as a number, like 465. Enter the SMTP password.',
+    ],
+    ['wecom', 'Paste the group bot’s webhook URL.'],
+    [
+      'whatsapp',
+      'Enter the destination number. Enter the sender number. Enter the Account SID. Enter the auth token.',
+    ],
+  ] as const)('asks for what %s still needs instead of saving', async (name, message) => {
+    const { controller, calls } = await loaded({ listChannels: async () => nothingSaved })
+
+    await controller.saveChannel(name)
+
+    expect(controller.channelErrors[name]).toBe(message)
+    expect(controller.channelSaved[name]).toBeUndefined()
+    expect(calls.saveChannel).not.toHaveBeenCalled()
+  })
+
+  it('rejects a recipient that is not an address', async () => {
+    const { controller, calls } = await loaded()
+    controller.channelDrafts.email.recipient = 'owner'
+
+    await controller.saveChannel('email')
+
+    expect(controller.channelErrors.email).toBe('Enter a recipient address, like name@example.com.')
+    expect(calls.saveChannel).not.toHaveBeenCalled()
+  })
+
+  it('does not ask for a secret this PC cannot store', async () => {
+    const { controller, calls } = await loaded({
+      listChannels: async () => ({ ...nothingSaved, secret_key_configured: false }),
+    })
+
+    await controller.saveChannel('wecom')
+
+    expect(calls.saveChannel).toHaveBeenCalledWith('wecom', {})
+  })
+})

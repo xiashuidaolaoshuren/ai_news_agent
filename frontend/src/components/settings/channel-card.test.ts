@@ -460,3 +460,20 @@ describe('ChannelCard errors', () => {
     wrapper.unmount()
   })
 })
+
+describe('ChannelCard save note', () => {
+  it.each([
+    ['needs_test', {}, 'Saved. Send a test before this channel receives digests.'],
+    [
+      'not_ready',
+      { channel: 'whatsapp', settings: {} },
+      'Saved. Add an approved template ID before this channel can receive digests.',
+    ],
+    ['active', {}, 'Saved.'],
+  ] as const)('says what comes next after saving a %s channel', (state, extra, copy) => {
+    const wrapper = mountCard({ channel: channel({ state, ...extra }), saved: true })
+
+    expect(wrapper.findAll('.key-actions .help').map((note) => note.text())).toContain(copy)
+    wrapper.unmount()
+  })
+})

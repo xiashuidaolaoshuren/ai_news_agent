@@ -193,6 +193,46 @@ function filled(values: Record<string, string>): ChannelUpdateIn {
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ''))
 }
 
+/**
+ * What a form still needs before it is worth saving. A secret already saved counts as
+ * present; `secretNeeded` says whether one can and must be typed.
+ */
+function missingFields(
+  channel: ChannelName,
+  drafts: ChannelDrafts,
+  secretNeeded: (field: string) => boolean,
+): string[] {
+  const missing: string[] = []
+  const require = (value: string | number, message: string) => {
+    if (String(value).trim() === '') {
+      missing.push(message)
+    }
+  }
+  const requireSecret = (field: string, value: string, message: string) => {
+    if (secretNeeded(field)) {
+      require(value, message)
+    }
+  }
+  if (channel === 'wecom') {
+    requireSecret('webhookUrl', drafts.wecom.webhookUrl, 'Paste the group bot’s webhook URL.')
+  } else if (channel === 'whatsapp') {
+    const draft = drafts.whatsapp
+    require(draft.destination, 'Enter the destination number.')
+    require(draft.sender, 'Enter the sender number.')
+    requireSecret('accountSid', draft.accountSid, 'Enter the Account SID.')
+    requireSecret('authToken', draft.authToken, 'Enter the auth token.')
+  } else {
+    const draft = drafts.email
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(draft.recipient.trim())) {
+      missing.push('Enter a recipient address, like name@example.com.')
+    }
+    require(draft.host, 'Enter the SMTP host.')
+    require(draft.port, 'Enter the port as a number, like 465.')
+    requireSecret('password', draft.password, 'Enter the SMTP password.')
+  }
+  return missing
+}
+
 /** The PUT body, or the message that says why the form cannot be sent. */
 function channelBody(channel: ChannelName, drafts: ChannelDrafts): ChannelUpdateIn | string {
   if (channel === 'wecom') {
@@ -521,7 +561,15 @@ export function createScheduleController(deps: ScheduleDeps) {
     if (!canManage()) {
       return
     }
-    const body = channelBody(channel, state.channelDrafts)
+    const secrets = state.vm?.channels.find((row) => row.channel === channel)?.secrets ?? []
+    // Without an encryption key the secret inputs are disabled, so none is asked for.
+    const missing = missingFields(channel, state.channelDrafts, (field) =>
+      secrets.some(
+        (secret) =>
+          state.vm?.secretKeyConfigured === true && secret.field === field && secret.state !== 'set',
+      ),
+    )
+    const body = missing.length > 0 ? missing.join(' ') : channelBody(channel, state.channelDrafts)
     if (typeof body === 'string') {
       state.channelErrors[channel] = body
       delete state.channelSaved[channel]
