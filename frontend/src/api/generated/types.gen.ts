@@ -443,6 +443,10 @@ export type DigestView = {
      * Collected At
      */
     collected_at?: string | null;
+    /**
+     * Schedule Timezone
+     */
+    schedule_timezone?: string | null;
 };
 
 /**
@@ -1811,6 +1815,10 @@ export type SessionOut = {
      * Active Request Id
      */
     active_request_id?: string | null;
+    /**
+     * Scheduled Digest Id
+     */
+    scheduled_digest_id?: number | null;
 };
 
 /**

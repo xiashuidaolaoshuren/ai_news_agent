@@ -25,6 +25,8 @@ class SessionOut(BaseModel):
     updated_at: datetime
     digest_count: int = 0
     active_request_id: str | None = None
+    # The scheduled digest this chat was started from; null for ordinary chats.
+    scheduled_digest_id: int | None = None
 
 
 class SessionListPage(BaseModel):

@@ -741,6 +741,17 @@
                             }
                           ],
                           "title": "Collected At"
+                        },
+                        "schedule_timezone": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Schedule Timezone"
                         }
                       },
                       "required": [
@@ -2409,6 +2420,17 @@
                             }
                           ],
                           "title": "Collected At"
+                        },
+                        "schedule_timezone": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Schedule Timezone"
                         }
                       },
                       "required": [
@@ -5661,6 +5683,17 @@
               }
             ],
             "title": "Collected At"
+          },
+          "schedule_timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Timezone"
           }
         },
         "type": "object",
@@ -8398,6 +8431,17 @@
               }
             ],
             "title": "Active Request Id"
+          },
+          "scheduled_digest_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled Digest Id"
           }
         },
         "additionalProperties": false,
@@ -9072,6 +9116,18 @@
                 ],
                 "default": null,
                 "title": "Collected At"
+              },
+              "schedule_timezone": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Schedule Timezone"
               }
             },
             "required": [
@@ -10596,6 +10652,18 @@
                 ],
                 "default": null,
                 "title": "Collected At"
+              },
+              "schedule_timezone": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Schedule Timezone"
               }
             },
             "required": [

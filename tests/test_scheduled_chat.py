@@ -350,3 +350,55 @@ def test_ordinary_digest_view_has_no_scheduled_times(tmp_path: Path) -> None:
     )
 
     assert _digest_times(client, session_id) == (None, None)
+
+
+def _save_schedule_zone(db_path: Path, timezone: str) -> None:
+    from ai_news_agent.scheduling.models import DigestSchedule
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(enabled=True, timezone=timezone)
+    )
+
+
+def test_scheduled_digest_view_carries_the_schedule_zone(tmp_path: Path) -> None:
+    db_path = tmp_path / "zone.db"
+    client = _client(db_path)
+    digest_id, run_id = _save_digest(db_path)
+    _save_scheduled_run(db_path, run_id)
+    _save_schedule_zone(db_path, "Asia/Shanghai")
+
+    session_id = _start(client, digest_id).json()["session_id"]
+
+    digest = _assistant_messages(client, session_id)[0]["digest"]
+    assert digest["schedule_timezone"] == "Asia/Shanghai"
+
+
+def test_ordinary_digest_view_has_no_schedule_zone(tmp_path: Path) -> None:
+    db_path = tmp_path / "zone-ordinary.db"
+    client = _client(db_path)
+    _save_schedule_zone(db_path, "Asia/Shanghai")
+    session_id = client.post("/api/v1/sessions").json()["id"]
+    client.post(
+        f"/api/v1/sessions/{session_id}/messages",
+        json={"content": "Give me today's AI digest"},
+    )
+
+    digest = _assistant_messages(client, session_id)[0]["digest"]
+    assert digest["schedule_timezone"] is None
+
+
+def test_session_reports_its_scheduled_digest(tmp_path: Path) -> None:
+    db_path = tmp_path / "scheduled-id.db"
+    client = _client(db_path)
+    digest_id, _run_id = _save_digest(db_path)
+    session_id = _start(client, digest_id).json()["session_id"]
+
+    session = client.get(f"/api/v1/sessions/{session_id}").json()
+    assert session["scheduled_digest_id"] == digest_id
+
+    ordinary = client.post("/api/v1/sessions").json()
+    assert ordinary["scheduled_digest_id"] is None
+    listed = {row["id"]: row for row in client.get("/api/v1/sessions").json()["sessions"]}
+    assert listed[session_id]["scheduled_digest_id"] == digest_id
+    assert listed[ordinary["id"]]["scheduled_digest_id"] is None

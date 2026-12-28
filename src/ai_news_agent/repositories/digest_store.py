@@ -1093,7 +1093,11 @@ class DigestStore:
 
         The date row's collection time counts only when that row owns this run.
         """
-        times: dict[str, str | None] = {"scheduled_for": None, "collected_at": None}
+        times: dict[str, str | None] = {
+            "scheduled_for": None,
+            "collected_at": None,
+            "schedule_timezone": None,
+        }
         with self._conn() as conn:
             if not self._runs_supports_scheduled_date(conn):
                 return times
@@ -1108,11 +1112,20 @@ class DigestStore:
                 """,
                 (run_id,),
             ).fetchone()
+            zone = None
+            if row is not None and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'digest_schedule'"
+            ).fetchone():
+                zone_row = conn.execute(
+                    "SELECT timezone FROM digest_schedule WHERE id = 1"
+                ).fetchone()
+                zone = zone_row["timezone"] if zone_row is not None else None
         if row is None:
             return times
         owned = row["owner_run_id"] == run_id
         times["scheduled_for"] = row["scheduled_for"]
         times["collected_at"] = (owned and row["collected_at"]) or row["generated_at"]
+        times["schedule_timezone"] = zone
         return times
 
     def _latest_digest_row(self) -> sqlite3.Row | None:
