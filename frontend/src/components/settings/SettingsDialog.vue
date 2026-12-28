@@ -118,6 +118,19 @@ async function settleFocus(): Promise<void> {
   emit('focusDone')
 }
 
+// A new tab opens at its top; the scroll left by the previous tab does not carry over.
+// Runs before the DOM updates, so the focus jump below still wins when there is one.
+watch(
+  () => props.vm.tab,
+  () => {
+    const body = dialog.value?.querySelector<HTMLElement>('.modal-body')
+    if (body) {
+      body.scrollTop = 0
+    }
+  },
+  { flush: 'pre' },
+)
+
 watch(
   () => [props.vm.open, props.vm.tab, props.vm.focus, props.vm.profiles.length] as const,
   () => {

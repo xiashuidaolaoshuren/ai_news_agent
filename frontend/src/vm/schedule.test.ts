@@ -5,7 +5,13 @@ import type {
   DeliveryRecordOut,
   ScheduleStatusOut,
 } from '@/api/generated/types.gen'
-import { DELIVERY_STATUS_LABELS, toScheduleVm, toSetupScriptVm } from '@/vm/schedule'
+import {
+  DELIVERY_STATUS_LABELS,
+  humanizeError,
+  toScheduleVm,
+  toSetupScriptVm,
+  toTestResultVm,
+} from '@/vm/schedule'
 
 describe('toSetupScriptVm', () => {
   it('carries the script text and its file name', () => {
@@ -174,5 +180,29 @@ describe('toScheduleVm', () => {
       expect(channel.pendingTestId).toBeNull()
     }
     expect(JSON.stringify(vm)).not.toContain('you@example.com')
+  })
+})
+
+describe('delivery error copy', () => {
+  it('says in plain words what a stored error code means', () => {
+    expect(humanizeError('destination_changed')).toBe('The destination changed, so this was not sent.')
+    expect(humanizeError('unknown_outcome')).toBe('The provider did not confirm whether it accepted this.')
+    expect(humanizeError('attempts_exhausted')).toBe('All delivery attempts failed.')
+  })
+
+  it('passes through a provider message it does not know, and nothing when there is none', () => {
+    expect(humanizeError('SMTP connection was refused')).toBe('SMTP connection was refused')
+    expect(humanizeError(null)).toBeNull()
+  })
+
+  it('applies the same copy to a test result', () => {
+    const result = toTestResultVm({
+      channel: 'email',
+      status: 'cancelled',
+      error: 'destination_changed',
+      test_id: 3,
+    } as Parameters<typeof toTestResultVm>[0])
+
+    expect(result.error).toBe('The destination changed, so this was not sent.')
   })
 })

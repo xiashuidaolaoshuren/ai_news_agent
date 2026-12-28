@@ -162,6 +162,8 @@ export interface WarningVm {
 export interface DigestScheduleVm {
   scheduledFor: string
   collectedAt: string | null
+  /** The schedule's IANA zone, which both times are shown in. Absent when unknown. */
+  timezone?: string
 }
 
 export interface DigestVm {
@@ -239,6 +241,12 @@ function noItemsWarnings(
 }
 
 /** Project a digest and its connector warnings onto the digest-reply view-model. */
+/** The schedule zone of a scheduled digest, or nothing when the server gave none. */
+function scheduleZone(zone: string | null | undefined): { timezone?: string } {
+  const value = textOrNull(zone ?? null)
+  return value === null ? {} : { timezone: value }
+}
+
 export function toDigestVm(input: DigestVmInput): DigestVm {
   const entries = (input.digest.entries ?? []) as ApiDigestEntry[]
   const sections = toSectionsVm(entries)
@@ -276,6 +284,7 @@ export function toDigestVm(input: DigestVmInput): DigestVm {
           schedule: {
             scheduledFor,
             collectedAt: textOrNull(input.digest.collected_at ?? null),
+            ...scheduleZone(input.digest.schedule_timezone),
           },
         }),
     lang,

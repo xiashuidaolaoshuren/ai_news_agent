@@ -386,7 +386,9 @@ async function focusScheduledDigest(): Promise<void> {
   }
   if (target?.dataset.odId === 'scheduled-digest-highlight') {
     stick.value = false
-    target.scrollIntoView({ block: 'start', behavior: 'auto' })
+    // Scroll the whole digest, so its header shows with the highlighted section.
+    const header = target.closest<HTMLElement>('.digest-reply') ?? target
+    header.scrollIntoView({ block: 'start', behavior: 'auto' })
     flashSections(target)
   } else if (target !== null && !isOnScreen(target)) {
     // Focus the reader cannot see is worse than none; the composer takes it instead.
@@ -572,16 +574,32 @@ watch(
   },
 )
 
+/**
+ * The composer's dock grows (a notice, a longer reply box) and the thread's bottom padding
+ * grows with it, shrinking the content box. A reader at the end stays at the end.
+ */
+let growthObserver: ResizeObserver | null = null
+
 onMounted(() => {
   if (thread.value !== null) {
     uninstall = installHoverPreviewListeners(thread.value)
     thread.value.addEventListener('scroll', onScroll, { passive: true })
     stick.value = shouldStickToBottom(thread.value)
+    if (typeof ResizeObserver !== 'undefined') {
+      growthObserver = new ResizeObserver(() => {
+        if (stick.value) {
+          scrollToLatest()
+        }
+      })
+      growthObserver.observe(thread.value)
+    }
   }
 })
 
 onUnmounted(() => {
   relatedAttempt += 1
+  growthObserver?.disconnect()
+  growthObserver = null
   thread.value?.removeEventListener('scroll', onScroll)
   uninstall?.()
   uninstall = null

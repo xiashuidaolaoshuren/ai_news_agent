@@ -730,3 +730,61 @@ describe('SchedulePanel status announcements', () => {
     wrapper.unmount()
   })
 })
+
+describe('SchedulePanel review fixes', () => {
+  it('says the times are in the schedule zone', async () => {
+    const { wrapper } = await mountPanel()
+
+    expect(wrapper.text()).toContain('Times are in Asia/Shanghai.')
+    wrapper.unmount()
+  })
+
+  it('explains when a change takes effect', async () => {
+    const { wrapper } = await mountPanel()
+
+    expect(wrapper.text()).toContain('Changes apply from the next future time.')
+    wrapper.unmount()
+  })
+
+  it('shows scheduled attempts out of three', async () => {
+    const { wrapper } = await mountPanel(false, { records: [RECORDS[0]] })
+
+    expect(text(wrapper, 'delivery-history')).toContain('1 of 3')
+    wrapper.unmount()
+  })
+
+  it('keeps Saved. only until the schedule is edited again', async () => {
+    const { wrapper } = await mountPanel()
+
+    await wrapper.get('[data-od-id="schedule-save"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.key-actions').text()).toContain('Saved.')
+
+    await wrapper.get('[data-od-id="schedule-topic"]').setValue('open models')
+    await flushPromises()
+    expect(wrapper.get('.key-actions').text()).not.toContain('Saved.')
+    wrapper.unmount()
+  })
+
+  it('lists the sources in the composer order, each with its logo', async () => {
+    const { wrapper } = await mountPanel()
+
+    const labels = wrapper.findAll('[data-od-id="schedule-sources"] label').map((label) => label.text())
+    expect(labels).toEqual(['Juya', 'Hugging Face', 'OpenRouter', 'GitHub', 'Zhihu'])
+    expect(wrapper.findAll('[data-od-id="schedule-sources"] img')).toHaveLength(5)
+    wrapper.unmount()
+  })
+
+  it('drops the Saved. note from a channel once its draft is edited', async () => {
+    const { wrapper } = await mountPanel()
+
+    await wrapper.get('[data-od-id="save-channel-email"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-od-id="channel-email"]').text()).toContain('Saved.')
+
+    await wrapper.get('#email-recipient').setValue('other@example.com')
+    await flushPromises()
+    expect(wrapper.get('[data-od-id="channel-email"]').text()).not.toContain('Saved.')
+    wrapper.unmount()
+  })
+})

@@ -173,7 +173,45 @@ export function toTestResultVm(result: ChannelTestOut): TestResultVm {
     testId: result.test_id,
     status: result.status,
     statusLabel: DELIVERY_STATUS_LABELS[result.status],
-    error: result.error,
+    error: humanizeError(result.error),
+  }
+}
+
+/** The stored codes the server writes into a record, in the owner's words. */
+const ERROR_COPY: Record<string, string> = {
+  destination_changed: 'The destination changed, so this was not sent.',
+  interrupted_submission: 'The app stopped while sending, so the outcome is unknown.',
+  unknown_outcome: 'The provider did not confirm whether it accepted this.',
+  retry_window_closed: 'The retry window closed before it could be sent.',
+  attempts_exhausted: 'All delivery attempts failed.',
+  render_failed: 'The digest could not be formatted for this channel.',
+  invalid_config: 'The channel settings are invalid.',
+  not_ready: 'The channel is not ready.',
+  channel_exception: 'The channel raised an unexpected error.',
+}
+
+/** Plain words for a stored delivery error code; text the server wrote passes through. */
+export function humanizeError(error: string | null): string | null {
+  if (error === null) {
+    return null
+  }
+  return ERROR_COPY[error] ?? error
+}
+
+/** A date in a zone (the schedule's, when given), or the raw text when the value is not a date. */
+export function formatWhen(iso: string, zone?: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) {
+    return iso
+  }
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: zone,
+    }).format(date)
+  } catch {
+    return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
   }
 }
 
@@ -242,7 +280,7 @@ function toRecordVm(record: DeliveryRecordOut): DeliveryRecordVm {
     updatedAt: record.updated_at,
     lastAttemptAt: record.last_attempt_at,
     nextAttemptAt: record.next_attempt_at,
-    error: record.error,
+    error: humanizeError(record.error),
   }
 }
 
@@ -274,7 +312,7 @@ export function toScheduleVm({ status, records, channels }: ScheduleVmInput): Sc
       status: delivery.status,
       statusLabel: DELIVERY_STATUS_LABELS[delivery.status],
       updatedAt: delivery.updated_at,
-      error: delivery.error,
+      error: humanizeError(delivery.error),
     },
     secretKeyConfigured: list?.secret_key_configured ?? false,
     channels: status.channels.map((row) =>

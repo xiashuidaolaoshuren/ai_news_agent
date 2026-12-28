@@ -226,7 +226,10 @@ export function createThreadController(deps: ThreadDeps) {
     }
     const scheduled =
       messages.value.find((message) => message.digest?.schedule !== undefined)?.digest
-        ?.digestId ?? scheduledChats.value.get(sessionId)
+        ?.digestId ??
+      scheduledChats.value.get(sessionId) ??
+      session.value?.scheduled_digest_id ??
+      undefined
     const latest =
       liveDigest.value?.digestId ??
       [...messages.value]

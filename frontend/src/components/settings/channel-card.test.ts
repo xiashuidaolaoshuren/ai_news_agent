@@ -438,3 +438,16 @@ describe('ChannelCard remote view', () => {
     wrapper.unmount()
   })
 })
+
+describe('ChannelCard zone', () => {
+  it('shows the accepted test time in the schedule zone', () => {
+    const wrapper = mountCard({
+      channel: channel({ state: 'awaiting_confirmation', pendingTestId: 7 }),
+      pendingTestAt: '2026-12-28T00:00:00Z',
+      timezone: 'Asia/Shanghai',
+    })
+
+    expect(wrapper.text()).toContain('08:00')
+    wrapper.unmount()
+  })
+})

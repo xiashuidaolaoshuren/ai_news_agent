@@ -56,6 +56,7 @@ const times = computed(() => {
         schedule.scheduledFor,
         schedule.collectedAt,
         props.digest.lang === 'zh-CN' ? 'zh-CN' : 'en-US',
+        schedule.timezone,
       )
 })
 

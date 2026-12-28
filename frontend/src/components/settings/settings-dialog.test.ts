@@ -326,3 +326,15 @@ describe('SettingsDialog', () => {
     counted.unmount()
   })
 })
+
+describe('SettingsDialog tab scroll', () => {
+  it('opens each tab at its top, not where the last one was left', async () => {
+    const wrapper = mountDialog({ tab: 'sources' })
+    const body = document.querySelector<HTMLElement>('.modal-body')!
+    body.scrollTop = 120
+
+    await wrapper.setProps({ vm: dialogVm({ tab: 'keys' }) })
+
+    expect(body.scrollTop).toBe(0)
+  })
+})

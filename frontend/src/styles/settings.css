@@ -430,6 +430,7 @@
 
 .sch-fact {
   display: grid;
+  align-content: start;
   gap: 2px;
   padding: 10px 14px;
   min-width: 0;
@@ -554,6 +555,7 @@ table.dh-table {
 
 .dh-table td:last-child {
   min-width: 200px;
+  overflow-wrap: anywhere;
 }
 
 .res-cell {

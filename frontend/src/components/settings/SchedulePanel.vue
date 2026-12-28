@@ -2,9 +2,11 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 
 import ChannelCard from '@/components/settings/ChannelCard.vue'
+import SourceLogo from '@/components/thread/SourceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import { useScheduleStore } from '@/stores/schedule'
-import { CHANNEL_LABELS, type ChannelName, type DeliveryStatus } from '@/vm/schedule'
+import type { EntryKind } from '@/vm'
+import { CHANNEL_LABELS, type ChannelName, type DeliveryStatus, formatWhen } from '@/vm/schedule'
 
 /** The Schedule tab. The store owns the data; this panel shows it and turns clicks into store calls. */
 const props = defineProps<{
@@ -21,11 +23,12 @@ const locked = computed(() => readOnly.value || store.loading)
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 const OFF_COPY = 'Scheduled digests are off. Nothing will be collected or sent.'
-const SOURCE_OPTIONS: [string, string][] = [
+/** The composer's order, so the same sources read the same in both places. */
+const SOURCE_OPTIONS: [EntryKind, string][] = [
   ['juya', 'Juya'],
-  ['github', 'GitHub'],
   ['huggingface', 'Hugging Face'],
   ['openrouter', 'OpenRouter'],
+  ['github', 'GitHub'],
   ['zhihu', 'Zhihu'],
 ]
 const FALLBACK_ZONES = [
@@ -61,22 +64,6 @@ const RESULT_ICON: Record<DeliveryStatus, 'check' | 'refresh' | 'alert' | 'info'
   submitting: 'load',
 }
 
-/** A date in a zone, or the raw text when the value is not a date. */
-function formatWhen(iso: string, zone?: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) {
-    return iso
-  }
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: zone,
-    }).format(date)
-  } catch {
-    return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
-  }
-}
 
 function supportedZones(): string[] {
   const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] }
@@ -454,7 +441,7 @@ onUnmounted(() => {
                   :disabled="locked"
                   @change="toggleSource(key, ($event.target as HTMLInputElement).checked)"
                 />
-                <span><i class="box"><AppIcon name="check" /></i>{{ label }}</span>
+                <span><i class="box"><AppIcon name="check" /></i><SourceLogo :kind="key" />{{ label }}</span>
               </label>
             </fieldset>
             <p v-if="sourceError" id="sch-src-err" class="err-msg" role="alert">
@@ -469,6 +456,9 @@ onUnmounted(() => {
             </div>
           </template>
 
+          <p class="help" data-od-id="schedule-takes-effect">
+            Changes apply from the next future time. A time already passed today waits until tomorrow.
+          </p>
           <p class="sch-next" data-od-id="schedule-next-due">
             <AppIcon name="clock" />
             <span>{{ nextDueText }}</span>
@@ -488,7 +478,11 @@ onUnmounted(() => {
           >
             Save schedule
           </button>
-          <span v-if="store.scheduleSaved && store.scheduleError === null" class="help">Saved.</span>
+          <span
+            v-if="store.scheduleSaved && !store.scheduleDirty && store.scheduleError === null"
+            class="help"
+            >Saved.</span
+          >
         </div>
       </section>
 
@@ -547,7 +541,8 @@ onUnmounted(() => {
         :dirty="store.channelDirty[item.channel]"
         :destination-warning="store.destinationWarnings[item.channel]"
         :error="store.channelErrors[item.channel] ?? null"
-        :saved="store.channelSaved[item.channel] === true"
+        :saved="store.channelSaved[item.channel] === true && !store.channelDirty[item.channel]"
+        :timezone="vm.timezone"
         :test-result="store.testResults[item.channel] ?? null"
         :busy="store.busy[item.channel] ?? null"
         :read-only="readOnly"
@@ -637,6 +632,7 @@ onUnmounted(() => {
           <h3>Delivery history</h3>
           <span class="sub">Deliveries and tests, newest first</span>
         </div>
+        <p class="help">Times are in {{ vm.timezone }}.</p>
         <div class="dh-wrap" data-od-id="delivery-history">
           <table class="dh-table">
             <thead>
@@ -666,7 +662,9 @@ onUnmounted(() => {
                     </span>
                   </span>
                 </td>
-                <td data-label="Attempts" class="num">{{ record.attempts }}</td>
+                <td data-label="Attempts" class="num">
+                  {{ record.kind === 'test' ? record.attempts : `${record.attempts} of 3` }}
+                </td>
                 <td data-label="Detail">{{ record.error ?? '' }}</td>
               </tr>
             </tbody>

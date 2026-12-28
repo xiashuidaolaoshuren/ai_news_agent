@@ -3,7 +3,7 @@ import { computed } from 'vue'
 
 import AppIcon from '@/components/ui/AppIcon.vue'
 import type { ChannelAction } from '@/stores/schedule'
-import type { ChannelName, ChannelVm, SecretVm, TestResultVm } from '@/vm/schedule'
+import { type ChannelName, type ChannelVm, formatWhen, type SecretVm, type TestResultVm } from '@/vm/schedule'
 
 /** One channel's card. It holds no state: the Schedule panel owns the drafts and actions. */
 const props = defineProps<{
@@ -24,6 +24,8 @@ const props = defineProps<{
   loading?: boolean
   /** The pending test was sent elsewhere, so it must not be confirmed here. */
   staleTest?: boolean
+  /** The schedule's zone, so the accepted test time reads like the rest of the tab. */
+  timezone?: string
 }>()
 
 const emit = defineEmits<{
@@ -154,16 +156,8 @@ const testFailed = computed(
 const awaitingCopy = computed(() =>
   props.pendingTestAt === null
     ? 'Accepted by provider. Did you receive it?'
-    : `Accepted by provider at ${formatWhen(props.pendingTestAt)}. Did you receive it?`,
+    : `Accepted by provider at ${formatWhen(props.pendingTestAt, props.timezone)}. Did you receive it?`,
 )
-
-function formatWhen(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) {
-    return iso
-  }
-  return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
-}
 
 function fieldValue(field: string): string {
   return String(props.draft[field] ?? '')

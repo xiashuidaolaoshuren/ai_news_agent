@@ -516,3 +516,61 @@ describe('DigestReply scheduled digest', () => {
     expect(newer.get(highlight).find('.section').exists()).toBe(true)
   })
 })
+
+describe('scheduled times in the schedule zone', () => {
+  const meta = '[data-od-id="digest-scheduled-meta"]'
+  // Built in UTC, so the assertions hold in any browser zone.
+  const utc = (day: number, hour: number, minute: number) =>
+    new Date(Date.UTC(2026, 8, day, hour, minute)).toISOString()
+
+  it('shows both times in the schedule zone and names the zone', () => {
+    const wrapper = mount(DigestReply, {
+      props: {
+        digest: digestVm({
+          schedule: {
+            scheduledFor: utc(16, 0, 0),
+            collectedAt: utc(16, 1, 40),
+            timezone: 'Asia/Shanghai',
+          },
+        }),
+      },
+    })
+
+    const text = wrapper.get(meta).text()
+    expect(text).toContain('Scheduled for Sep 16, 08:00 GMT+8')
+    expect(text).toContain('Collected 09:40')
+  })
+
+  it('dates a collection by the day in the schedule zone', () => {
+    // 16:30 UTC is 00:30 the next day in Shanghai.
+    const wrapper = mount(DigestReply, {
+      props: {
+        digest: digestVm({
+          schedule: {
+            scheduledFor: utc(16, 0, 0),
+            collectedAt: utc(16, 16, 30),
+            timezone: 'Asia/Shanghai',
+          },
+        }),
+      },
+    })
+
+    expect(wrapper.get(meta).text()).toContain('Collected Sep 17, 00:30')
+  })
+
+  it('falls back to the browser zone when the zone name is not one it can read', () => {
+    const wrapper = mount(DigestReply, {
+      props: {
+        digest: digestVm({
+          schedule: {
+            scheduledFor: utc(16, 0, 0),
+            collectedAt: null,
+            timezone: 'Not/A_Zone',
+          },
+        }),
+      },
+    })
+
+    expect(wrapper.get(meta).text()).toContain('Scheduled for Sep')
+  })
+})

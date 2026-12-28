@@ -1575,3 +1575,88 @@ describe('Thread scheduled digest highlight', () => {
     expect(scrolled).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('Thread scheduled digest header and dock growth', () => {
+  const scheduledDigest = {
+    ...DIGEST,
+    scheduled_for: '2026-09-16T08:00:00Z',
+    collected_at: '2026-09-16T08:00:00Z',
+  } as DigestView
+  const scheduledRow = assistantMessage({ id: 2, sequence: 2, digest_id: 9, digest: scheduledDigest })
+  const newerRow = assistantMessage({ id: 4, sequence: 4, digest_id: 16 })
+
+  function mountThread(rows: MessageOut[]) {
+    const wrapper = mount(Thread, {
+      props: { messages: toMessages(rows), focusDigest: { digestId: 9, token: 1 } },
+      attachTo: document.body,
+    })
+    onTestFinished(() => wrapper.unmount())
+    return wrapper
+  }
+
+  it('brings the digest header into view, not only its highlighted section', async () => {
+    const scrolled: HTMLElement[] = []
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) {
+        scrolled.push(this)
+      },
+    })
+    onTestFinished(() => {
+      if (original === undefined) {
+        Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+      } else {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', original)
+      }
+    })
+
+    const wrapper = mountThread([scheduledRow, newerRow])
+    await flushPromises()
+
+    const header = wrapper.get('[data-od-id="scheduled-digest-highlight"]').element.closest('.digest-reply')
+    expect(header).not.toBeNull()
+    expect(scrolled).toContain(header)
+  })
+
+  it('keeps the latest content in view when the composer dock grows', async () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    })
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    })
+    let onResize: (() => void) | null = null
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          onResize = callback
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+
+    // No focus request: the reader is simply at the end of the transcript.
+    const wrapper = mount(Thread, {
+      props: { messages: toMessages([newerRow]) },
+      attachTo: document.body,
+    })
+    onTestFinished(() => wrapper.unmount())
+    await flushPromises()
+    const thread = wrapper.get('.thread').element as HTMLElement
+    Object.defineProperty(thread, 'scrollHeight', { configurable: true, value: 900 })
+    thread.scrollTop = 0
+
+    expect(onResize).not.toBeNull()
+    onResize!()
+
+    expect(thread.scrollTop).toBe(900)
+  })
+})

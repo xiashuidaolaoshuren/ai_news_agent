@@ -2221,6 +2221,13 @@ describe('thread store scheduled digest context', () => {
     expect(controller.latestContextRef.value).toBe('d16')
   })
 
+  it('knows the scheduled digest from the session after a reload, before its row loads', async () => {
+    const store = makeStore({ loadMessages: async () => [newerRow] })
+    await store.controller.openSession(sessionOut({ scheduled_digest_id: 9 }))
+
+    expect(store.controller.latestContextRef.value).toBe('d16')
+  })
+
   it('stays dismissed until the chat is continued again', async () => {
     const controller = await opened([scheduledRow, newerRow])
 

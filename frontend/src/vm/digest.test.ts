@@ -464,6 +464,19 @@ describe('toDigestVm scheduled times', () => {
     })
   })
 
+  it('carries the schedule zone of a scheduled digest', () => {
+    const vm = toDigestVm({
+      digest: {
+        ...base,
+        scheduled_for: '2026-09-16T00:00:00+00:00',
+        collected_at: null,
+        schedule_timezone: 'Asia/Shanghai',
+      },
+    })
+
+    expect(vm.schedule?.timezone).toBe('Asia/Shanghai')
+  })
+
   it('leaves an interactive digest without schedule times', () => {
     const vm = toDigestVm({ digest: { ...base, scheduled_for: null, collected_at: null } })
 
