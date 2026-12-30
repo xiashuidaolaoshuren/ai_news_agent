@@ -109,6 +109,8 @@ class SessionRequestStats:
 
     digest_count: int
     active_request_id: str | None
+    # The scheduled digest this chat was started from; None for ordinary chats.
+    scheduled_digest_id: int | None = None
 
 
 __all__ = [

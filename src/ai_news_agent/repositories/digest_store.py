@@ -19,6 +19,7 @@ from ai_news_agent.repositories.session_store import SessionStore
 from ai_news_agent.research_evidence import ResearchObservation
 from ai_news_agent.research_loop import ResearchAnswer, SourceOutcome
 from ai_news_agent.history import HISTORY_CANDIDATE_CAP
+from ai_news_agent.local_zone import local_timezone_name
 from ai_news_agent.models import (
     ConnectorWarning,
     Digest,
@@ -312,12 +313,6 @@ class DigestStore:
             )
             """,
             """
-            INSERT OR IGNORE INTO digest_schedule (
-              id, enabled, time_of_day, timezone, sources_json, topic,
-              active_from, last_checked_at
-            ) VALUES (1, 0, '08:00', 'UTC', '["juya"]', NULL, NULL, NULL)
-            """,
-            """
             CREATE TABLE IF NOT EXISTS delivery_channels (
               channel TEXT PRIMARY KEY CHECK (channel IN ('email', 'wecom', 'whatsapp')),
               enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
@@ -399,6 +394,16 @@ class DigestStore:
         )
         for statement in statements:
             conn.execute(statement)
+        # A new schedule starts in this machine's zone; an existing row keeps its own.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO digest_schedule (
+              id, enabled, time_of_day, timezone, sources_json, topic,
+              active_from, last_checked_at
+            ) VALUES (1, 0, '08:00', ?, '["juya"]', NULL, NULL, NULL)
+            """,
+            (local_timezone_name(),),
+        )
 
     def _apply_base_ddl(self, conn: sqlite3.Connection) -> None:
         statements = (
@@ -1093,7 +1098,11 @@ class DigestStore:
 
         The date row's collection time counts only when that row owns this run.
         """
-        times: dict[str, str | None] = {"scheduled_for": None, "collected_at": None}
+        times: dict[str, str | None] = {
+            "scheduled_for": None,
+            "collected_at": None,
+            "schedule_timezone": None,
+        }
         with self._conn() as conn:
             if not self._runs_supports_scheduled_date(conn):
                 return times
@@ -1108,11 +1117,20 @@ class DigestStore:
                 """,
                 (run_id,),
             ).fetchone()
+            zone = None
+            if row is not None and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'digest_schedule'"
+            ).fetchone():
+                zone_row = conn.execute(
+                    "SELECT timezone FROM digest_schedule WHERE id = 1"
+                ).fetchone()
+                zone = zone_row["timezone"] if zone_row is not None else None
         if row is None:
             return times
         owned = row["owner_run_id"] == run_id
         times["scheduled_for"] = row["scheduled_for"]
         times["collected_at"] = (owned and row["collected_at"]) or row["generated_at"]
+        times["schedule_timezone"] = zone
         return times
 
     def _latest_digest_row(self) -> sqlite3.Row | None:

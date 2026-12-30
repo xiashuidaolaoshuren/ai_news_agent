@@ -9,6 +9,7 @@ import HistoryPanel from '@/components/history/HistoryPanel.vue'
 import Thread from '@/components/thread/Thread.vue'
 import SettingsDialog from '@/components/settings/SettingsDialog.vue'
 import SignIn from '@/components/settings/SignIn.vue'
+import type { HistoryMatchVm } from '@/vm'
 import { useAuthStore } from '@/stores/auth'
 import { useComposerStore } from '@/stores/composer'
 import { useHistoryStore } from '@/stores/history'
@@ -158,6 +159,35 @@ watch(
   },
 )
 
+/** Start chat lands in the new conversation with the caret in the dock. */
+async function onHistoryStartChat(match: HistoryMatchVm): Promise<void> {
+  if (await history.startChat(match)) {
+    shell.value?.closeHistoryIfOverlay()
+    composerField.value?.focus()
+  }
+}
+
+/** Continue chat leaves focus to the transcript, which moves to the scheduled digest. */
+async function onHistoryContinueChat(match: HistoryMatchVm): Promise<void> {
+  if (await history.continueChat(match)) {
+    shell.value?.closeHistoryIfOverlay()
+  }
+}
+
+/** With no digest to land on, the dock takes focus so it never falls to the page. */
+function onScheduledFocused(found: boolean): void {
+  thread.clearScheduledFocus()
+  if (!found) {
+    composerField.value?.focus()
+  }
+}
+
+/** The notice closes and the caret returns to the dock, as in the prototype. */
+function onDismissContextNotice(): void {
+  thread.dismissContextNotice()
+  composerField.value?.focus()
+}
+
 /**
  * "Ask in chat" on an opened history result: set the composer's follow-up target.
  */
@@ -224,6 +254,8 @@ onUnmounted(() => {
         :catalog="composer.sources"
         :transcript-generation="thread.transcriptGeneration"
         :load-older="thread.loadOlder"
+        :focus-digest="thread.scheduledFocus"
+        @focused="onScheduledFocused($event)"
         @load-older="thread.loadOlder()"
         @retry-load="thread.retryLoad()"
         @repeat="composer.repeat($event)"
@@ -250,6 +282,8 @@ onUnmounted(() => {
       <Composer
         ref="composerField"
         :vm="composer.vm"
+        :context-ref="thread.latestContextRef"
+        @dismiss-context="onDismissContextNotice"
         @send="composer.send()"
         @cancel="composer.cancel()"
         @update-text="composer.setText($event)"
@@ -266,6 +300,8 @@ onUnmounted(() => {
         :conversation-digest="lastDigestRef"
         :current-session-id="thread.session?.id ?? null"
         @update-filter="history.setFilters($event)"
+        @start-chat="onHistoryStartChat($event)"
+        @continue-chat="onHistoryContinueChat($event)"
         @clear="history.clearFilters()"
         @retry="history.retry()"
         @open="history.open($event)"

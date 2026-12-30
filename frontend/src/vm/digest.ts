@@ -158,7 +158,17 @@ export interface WarningVm {
   message: string
 }
 
+/** When a scheduled digest was due and when it was actually collected. */
+export interface DigestScheduleVm {
+  scheduledFor: string
+  collectedAt: string | null
+  /** The schedule's IANA zone, which both times are shown in. Absent when unknown. */
+  timezone?: string
+}
+
 export interface DigestVm {
+  /** Set only on a digest that came from a scheduled run. */
+  schedule?: DigestScheduleVm
   /** Chinese only when every entry is Chinese. */
   lang: UiLang
   ref: string | null
@@ -231,6 +241,12 @@ function noItemsWarnings(
 }
 
 /** Project a digest and its connector warnings onto the digest-reply view-model. */
+/** The schedule zone of a scheduled digest, or nothing when the server gave none. */
+function scheduleZone(zone: string | null | undefined): { timezone?: string } {
+  const value = textOrNull(zone ?? null)
+  return value === null ? {} : { timezone: value }
+}
+
 export function toDigestVm(input: DigestVmInput): DigestVm {
   const entries = (input.digest.entries ?? []) as ApiDigestEntry[]
   const sections = toSectionsVm(entries)
@@ -260,7 +276,17 @@ export function toDigestVm(input: DigestVmInput): DigestVm {
     ...(input.warnings ?? []).map((warning) => toWarningVm(warning, lang)),
     ...noItemsWarnings(input.connectorNames ?? [], warned, returned, lang),
   ]
+  const scheduledFor = textOrNull(input.digest.scheduled_for ?? null)
   return {
+    ...(scheduledFor === null
+      ? {}
+      : {
+          schedule: {
+            scheduledFor,
+            collectedAt: textOrNull(input.digest.collected_at ?? null),
+            ...scheduleZone(input.digest.schedule_timezone),
+          },
+        }),
     lang,
     ref: typeof input.digestId === 'number' ? `d${input.digestId}` : null,
     digestId: typeof input.digestId === 'number' ? input.digestId : null,

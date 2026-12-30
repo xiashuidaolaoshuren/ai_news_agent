@@ -447,3 +447,130 @@ describe('DigestReply language notices', () => {
     expect(text).toBe('OpenRouter：所选时间范围内没有匹配的模型，已改为显示近 7 天的匹配列表。')
   })
 })
+
+describe('DigestReply scheduled digest', () => {
+  const at = (day: number, hour: number, minute: number) =>
+    new Date(2026, 8, day, hour, minute).toISOString()
+  const meta = '[data-od-id="digest-scheduled-meta"]'
+  const highlight = '[data-od-id="scheduled-digest-highlight"]'
+  const scheduled = (collectedAt: string | null) =>
+    digestVm({ schedule: { scheduledFor: at(16, 8, 0), collectedAt } })
+
+  it('shows the scheduled and collection times separately when they differ', () => {
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(at(16, 9, 40)) } })
+    const text = wrapper.get(meta).text()
+
+    expect(text).toContain('Scheduled')
+    expect(text).toContain('Scheduled for Sep 16, 08:00')
+    expect(text).toContain('Collected 09:40')
+    expect(text).toContain('5 saved items')
+  })
+
+  it('shows one time when collection ran on time', () => {
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(at(16, 8, 0)) } })
+
+    expect(wrapper.get(meta).text()).not.toContain('Collected')
+  })
+
+  it('shows the seconds when collection ran later within the due minute', () => {
+    const late = new Date(2026, 8, 16, 8, 0, 30).toISOString()
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(late) } })
+
+    expect(wrapper.get(meta).text()).toContain('Collected 08:00:30')
+  })
+
+  it('treats sub-second drift as on time', () => {
+    const drift = new Date(2026, 8, 16, 8, 0, 0, 400).toISOString()
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(drift) } })
+
+    expect(wrapper.get(meta).text()).not.toContain('Collected')
+  })
+
+  it('dates a collection that ran on another day', () => {
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(at(17, 8, 0)) } })
+
+    expect(wrapper.get(meta).text()).toContain('Collected Sep 17, 08:00')
+  })
+
+  it('reads a time without an offset as UTC', () => {
+    const naive = at(16, 9, 40).replace('.000Z', '')
+    const wrapper = mount(DigestReply, { props: { digest: scheduled(naive) } })
+
+    expect(wrapper.get(meta).text()).toContain('Collected 09:40')
+  })
+
+  it('leaves an interactive digest head as it was', () => {
+    const wrapper = mount(DigestReply, { props: { digest: digestVm(), newerExists: true } })
+
+    expect(wrapper.find(meta).exists()).toBe(false)
+    expect(wrapper.find(highlight).exists()).toBe(false)
+    expect(wrapper.get('.digest-meta').text()).toContain('5 items')
+  })
+
+  it('is a highlight target only when a newer digest exists', () => {
+    const digest = scheduled(at(16, 8, 0))
+
+    expect(mount(DigestReply, { props: { digest } }).find(highlight).exists()).toBe(false)
+    const newer = mount(DigestReply, { props: { digest, newerExists: true } })
+    expect(newer.get(highlight).attributes('tabindex')).toBe('-1')
+    expect(newer.get(highlight).find('.section').exists()).toBe(true)
+  })
+})
+
+describe('scheduled times in the schedule zone', () => {
+  const meta = '[data-od-id="digest-scheduled-meta"]'
+  // Built in UTC, so the assertions hold in any browser zone.
+  const utc = (day: number, hour: number, minute: number) =>
+    new Date(Date.UTC(2026, 8, day, hour, minute)).toISOString()
+
+  it('shows both times in the schedule zone and names the zone', () => {
+    const wrapper = mount(DigestReply, {
+      props: {
+        digest: digestVm({
+          schedule: {
+            scheduledFor: utc(16, 0, 0),
+            collectedAt: utc(16, 1, 40),
+            timezone: 'Asia/Shanghai',
+          },
+        }),
+      },
+    })
+
+    const text = wrapper.get(meta).text()
+    expect(text).toContain('Scheduled for Sep 16, 08:00 GMT+8')
+    expect(text).toContain('Collected 09:40')
+  })
+
+  it('dates a collection by the day in the schedule zone', () => {
+    // 16:30 UTC is 00:30 the next day in Shanghai.
+    const wrapper = mount(DigestReply, {
+      props: {
+        digest: digestVm({
+          schedule: {
+            scheduledFor: utc(16, 0, 0),
+            collectedAt: utc(16, 16, 30),
+            timezone: 'Asia/Shanghai',
+          },
+        }),
+      },
+    })
+
+    expect(wrapper.get(meta).text()).toContain('Collected Sep 17, 00:30')
+  })
+
+  it('falls back to the browser zone when the zone name is not one it can read', () => {
+    const wrapper = mount(DigestReply, {
+      props: {
+        digest: digestVm({
+          schedule: {
+            scheduledFor: utc(16, 0, 0),
+            collectedAt: null,
+            timezone: 'Not/A_Zone',
+          },
+        }),
+      },
+    })
+
+    expect(wrapper.get(meta).text()).toContain('Scheduled for Sep')
+  })
+})

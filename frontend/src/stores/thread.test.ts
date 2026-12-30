@@ -2173,3 +2173,176 @@ describe('thread store streamed digest reply', () => {
 
     expect(store.controller.visibleMessages.value[0]?.chips).toBeUndefined()
   })
+
+describe('thread store scheduled digest context', () => {
+  const entries: never[] = []
+  const scheduledRow = message({
+    id: 2,
+    sequence: 2,
+    role: 'assistant',
+    digest_id: 9,
+    digest: {
+      generated_at: '2026-09-16T08:00:00Z',
+      scheduled_for: '2026-09-16T08:00:00Z',
+      collected_at: '2026-09-16T08:00:00Z',
+      entries,
+    },
+  })
+  const newerRow = message({
+    id: 4,
+    sequence: 4,
+    role: 'assistant',
+    digest_id: 16,
+    digest: { generated_at: '2026-09-17T10:00:00Z', entries },
+  })
+
+  async function opened(rows: MessageOut[]) {
+    const store = makeStore({ loadMessages: async () => rows })
+    await store.controller.openSession(sessionOut())
+    return store.controller
+  }
+
+  it('names the newer digest that untargeted questions use', async () => {
+    const controller = await opened([scheduledRow, newerRow])
+
+    expect(controller.latestContextRef.value).toBe('d16')
+  })
+
+  it('has no notice while the scheduled digest is the latest, or in ordinary chats', async () => {
+    expect((await opened([scheduledRow])).latestContextRef.value).toBeNull()
+    expect((await opened([newerRow])).latestContextRef.value).toBeNull()
+  })
+
+  it('knows the scheduled digest before the earlier page is loaded', async () => {
+    const controller = await opened([newerRow])
+
+    controller.focusScheduledDigest('s1', 9)
+
+    expect(controller.latestContextRef.value).toBe('d16')
+  })
+
+  it('knows the scheduled digest from the session after a reload, before its row loads', async () => {
+    const store = makeStore({ loadMessages: async () => [newerRow] })
+    await store.controller.openSession(sessionOut({ scheduled_digest_id: 9 }))
+
+    expect(store.controller.latestContextRef.value).toBe('d16')
+  })
+
+  it('stays dismissed until the chat is continued again', async () => {
+    const controller = await opened([scheduledRow, newerRow])
+
+    controller.dismissContextNotice()
+    expect(controller.latestContextRef.value).toBeNull()
+
+    controller.focusScheduledDigest('s1', 9)
+    expect(controller.latestContextRef.value).toBe('d16')
+  })
+
+  it('holds the focus request until that conversation has loaded', async () => {
+    const store = makeStore({ loadMessages: async () => [scheduledRow, newerRow] })
+    store.controller.focusScheduledDigest('s1', 9)
+    expect(store.controller.scheduledFocus.value).toBeNull()
+
+    await store.controller.openSession(sessionOut())
+
+    expect(store.controller.scheduledFocus.value?.digestId).toBe(9)
+    store.controller.clearScheduledFocus()
+    expect(store.controller.scheduledFocus.value).toBeNull()
+  })
+
+  it('reopens the active chat to pick up a digest added elsewhere', async () => {
+    let rows = [scheduledRow]
+    const store = makeStore({ loadMessages: async () => rows })
+    await store.controller.openSession(sessionOut())
+    store.controller.draft.value = 'half typed'
+    rows = [scheduledRow, newerRow]
+
+    store.controller.focusScheduledDigest('s1', 9)
+    await store.controller.reopen('s1')
+
+    expect(store.controller.messages.value.map((item) => item.id)).toEqual([2, 4])
+    expect(store.controller.latestContextRef.value).toBe('d16')
+    expect(store.controller.scheduledFocus.value?.digestId).toBe(9)
+    expect(store.controller.draft.value).toBe('half typed')
+  })
+
+  it('does not reload another chat, or one with a request running', async () => {
+    const load = vi.fn(async () => [scheduledRow])
+    const store = makeStore({ loadMessages: load })
+    await store.controller.openSession(sessionOut())
+    await store.controller.reopen('s2')
+    expect(load).toHaveBeenCalledTimes(1)
+
+    store.controller.markUserSent('hello', SENT_SOURCES)
+    await store.controller.reopen('s1')
+
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(store.controller.messages.value).toHaveLength(1)
+  })
+
+  it('does not reload a chat whose running request was resumed', async () => {
+    const load = vi.fn(async () => [scheduledRow])
+    const store = makeStore({
+      loadMessages: load,
+      getRequest: () => new Promise<RequestOut>(() => undefined),
+    })
+    void store.controller.openSession(sessionOut({ active_request_id: 'r1' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.controller.run.value).not.toBeNull()
+
+    await store.controller.reopen('s1')
+
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(store.controller.messages.value).toHaveLength(1)
+  })
+
+  it('leaves a first load that is still in flight alone', async () => {
+    const page = deferred<MessageOut[]>()
+    const load = vi.fn(() => page.promise)
+    const store = makeStore({ loadMessages: load })
+    const opening = store.controller.openSession(sessionOut())
+
+    await store.controller.reopen('s1')
+    page.resolve([scheduledRow])
+    await opening
+
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows Retry without stale rows when the reload fails, keeping the focus request', async () => {
+    let failing = false
+    const store = makeStore({
+      loadMessages: async () => {
+        if (failing) {
+          throw new Error('offline')
+        }
+        return [scheduledRow]
+      },
+    })
+    await store.controller.openSession(sessionOut())
+    failing = true
+    store.controller.focusScheduledDigest('s1', 9)
+
+    await store.controller.reopen('s1')
+
+    expect(store.controller.messages.value).toEqual([])
+    expect(store.controller.loadError.value).toBe('offline')
+
+    failing = false
+    await store.controller.retryLoad()
+
+    expect(store.controller.messages.value.map((item) => item.id)).toEqual([2])
+    expect(store.controller.loadError.value).toBeNull()
+    expect(store.controller.scheduledFocus.value?.digestId).toBe(9)
+  })
+
+  it('drops the focus request when another conversation is opened instead', async () => {
+    const store = makeStore({ loadMessages: async () => [scheduledRow] })
+    store.controller.focusScheduledDigest('s1', 9)
+
+    await store.controller.openSession(sessionOut({ id: 's2' }))
+    await store.controller.openSession(sessionOut())
+
+    expect(store.controller.scheduledFocus.value).toBeNull()
+  })
+})

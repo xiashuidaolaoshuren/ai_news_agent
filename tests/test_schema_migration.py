@@ -672,6 +672,8 @@ def test_two_processes_upgrade_v5_database_at_once(tmp_path: Path) -> None:
         "start_at = float(sys.argv[2])\n"
         "while time.time() < start_at:\n"
         "    time.sleep(0.001)\n"
+        "import ai_news_agent.repositories.digest_store as digest_store\n"
+        "digest_store.local_timezone_name = lambda: 'UTC'\n"
         "from ai_news_agent.storage import DigestStore\n"
         "DigestStore(sys.argv[1]).init_schema()\n"
         "print('migrated')\n"

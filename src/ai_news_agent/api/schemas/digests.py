@@ -137,6 +137,8 @@ class DigestView(BaseModel):
     entries: list[DigestEntryViewUnion] = Field(default_factory=list)
     scheduled_for: str | None = None
     collected_at: str | None = None
+    # The schedule's current time zone; null for ordinary digests.
+    schedule_timezone: str | None = None
 
 
 def build_digest_view(
@@ -145,6 +147,7 @@ def build_digest_view(
     news_items: list[NewsItem] | None = None,
     scheduled_for: str | None = None,
     collected_at: str | None = None,
+    schedule_timezone: str | None = None,
 ) -> DigestView:
     """Map a saved digest and optional news evidence to a DigestView DTO."""
     from ai_news_agent.services.digest_views import build_digest_view_payload
@@ -154,5 +157,6 @@ def build_digest_view(
             **build_digest_view_payload(digest, news_items=news_items),
             "scheduled_for": scheduled_for,
             "collected_at": collected_at,
+            "schedule_timezone": schedule_timezone,
         }
     )

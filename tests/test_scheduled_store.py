@@ -60,6 +60,40 @@ def _seed_digest(
 # --- b5: ScheduleStore roundtrip, constraints, pre-v6 reads, bound transactions ---
 
 
+def test_new_schedule_row_seeds_the_local_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    monkeypatch.setattr(
+        "ai_news_agent.repositories.digest_store.local_timezone_name",
+        lambda: "Asia/Shanghai",
+    )
+    db_path = tmp_path / "schedule.db"
+    _init_db(db_path)
+
+    seeded = ScheduleStore(db_path).get_schedule()
+
+    assert seeded is not None
+    assert seeded.timezone == "Asia/Shanghai"
+
+
+def test_reopening_keeps_an_existing_schedule_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = tmp_path / "schedule.db"
+    _init_db(db_path)
+    monkeypatch.setattr(
+        "ai_news_agent.repositories.digest_store.local_timezone_name",
+        lambda: "Asia/Shanghai",
+    )
+    _init_db(db_path)
+
+    assert ScheduleStore(db_path).get_schedule().timezone == "UTC"
+
+
 def test_fresh_schedule_seed_and_roundtrip_last_checked(tmp_path: Path) -> None:
     from ai_news_agent.scheduling.models import DigestSchedule
     from ai_news_agent.scheduling.store import ScheduleStore

@@ -7,7 +7,11 @@ import SourceLogo from '@/components/thread/SourceLogo.vue'
 import { t } from '@/i18n/labels'
 import type { ComposerVm } from '@/vm/composer'
 
-const props = defineProps<{ vm: ComposerVm }>()
+const props = defineProps<{
+  vm: ComposerVm
+  /** The newer digest untargeted questions use, when it is not the scheduled one. */
+  contextRef?: string | null
+}>()
 
 const emit = defineEmits<{
   send: []
@@ -17,6 +21,7 @@ const emit = defineEmits<{
   removeRef: []
   openSettings: [name: string | null]
   dismissCounts: []
+  dismissContext: []
 }>()
 
 const dock = useTemplateRef<HTMLElement>('dock')
@@ -190,6 +195,27 @@ defineExpose({
         Open Settings
       </button>
       <button type="button" class="icon-btn" aria-label="Dismiss notice" @click="emit('dismissCounts')">
+        <AppIcon name="close" />
+      </button>
+    </div>
+    <div
+      v-if="props.contextRef && !props.vm.ref"
+      class="alert alert-info dock-note"
+      role="status"
+      data-od-id="latest-context-notice"
+    >
+      <AppIcon name="info" />
+      <p>
+        Questions without a selected entry use the latest digest in this chat
+        ({{ props.contextRef }}). Use an entry’s <b>Ask about this</b> to ask about the scheduled
+        one.
+      </p>
+      <button
+        type="button"
+        class="icon-btn"
+        aria-label="Dismiss notice"
+        @click="emit('dismissContext')"
+      >
         <AppIcon name="close" />
       </button>
     </div>

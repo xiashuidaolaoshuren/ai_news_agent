@@ -8,7 +8,10 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  Clock,
+  Copy,
   Dot,
+  Download,
   ExternalLink,
   FlaskConical,
   History,
@@ -16,17 +19,22 @@ import {
   Layers,
   LoaderCircle,
   Lock,
+  Mail,
   Menu,
+  MessageSquare,
   Moon,
   Pencil,
+  Phone,
   Plus,
   RefreshCw,
+  Send,
   Settings,
   Reply,
   Search,
   Sparkles,
   Square,
   Sun,
+  SquareTerminal,
   Trash,
   X,
 } from 'lucide-vue-next'
@@ -63,6 +71,14 @@ const props = defineProps<{
     | 'book'
     | 'archive'
     | 'chev'
+    | 'clock'
+    | 'msg'
+    | 'mail'
+    | 'phone'
+    | 'terminal'
+    | 'copy'
+    | 'download'
+    | 'send'
   }>()
 
 const ICONS = {
@@ -95,6 +111,14 @@ const ICONS = {
   book: BookOpen,
   archive: Archive,
   chev: ChevronRight,
+  clock: Clock,
+  msg: MessageSquare,
+  mail: Mail,
+  phone: Phone,
+  terminal: SquareTerminal,
+  copy: Copy,
+  download: Download,
+  send: Send,
 } as const
 
 const icon = computed(() => ICONS[props.name])

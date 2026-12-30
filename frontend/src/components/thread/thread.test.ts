@@ -1437,3 +1437,226 @@ describe('Thread', () => {
     expect(wrapper.find('[data-od-id^="related-reply-"]').exists()).toBe(false)
   })
 })
+
+describe('Thread scheduled digest highlight', () => {
+  const scheduledDigest = {
+    ...DIGEST,
+    scheduled_for: '2026-09-16T08:00:00Z',
+    collected_at: '2026-09-16T08:00:00Z',
+  } as DigestView
+  const scheduledRow = assistantMessage({ id: 2, sequence: 2, digest_id: 9, digest: scheduledDigest })
+  const newerRow = assistantMessage({ id: 4, sequence: 4, digest_id: 16 })
+  const target = '[data-od-id="scheduled-digest-highlight"]'
+
+  function stubScroll() {
+    const scrolled = vi.fn()
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrolled,
+    })
+    onTestFinished(() => {
+      if (original === undefined) {
+        Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+      } else {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', original)
+      }
+    })
+    return scrolled
+  }
+
+  function mountThread(rows: MessageOut[], extra: Record<string, unknown> = {}) {
+    const wrapper = mount(Thread, {
+      props: { messages: toMessages(rows), focusDigest: { digestId: 9, token: 1 }, ...extra },
+      attachTo: document.body,
+    })
+    onTestFinished(() => wrapper.unmount())
+    return wrapper
+  }
+
+  it('scrolls to the scheduled digest without animation and highlights it', async () => {
+    const scrolled = stubScroll()
+
+    const wrapper = mountThread([scheduledRow, newerRow])
+    await flushPromises()
+
+    expect(scrolled).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' })
+    expect(wrapper.get(`${target} .section`).classes()).toContain('hl')
+    expect(document.activeElement).toBe(wrapper.get(target).element)
+    expect(wrapper.emitted('focused')).toHaveLength(1)
+  })
+
+  it('removes the highlight after the flash', async () => {
+    stubScroll()
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+
+    const wrapper = mountThread([scheduledRow, newerRow])
+    await vi.advanceTimersByTimeAsync(10)
+    expect(wrapper.get(`${target} .section`).classes()).toContain('hl')
+    await vi.advanceTimersByTimeAsync(1300)
+
+    expect(wrapper.get(`${target} .section`).classes()).not.toContain('hl')
+  })
+
+  it('leaves the view alone when the scheduled digest is the latest', async () => {
+    const scrolled = stubScroll()
+
+    const wrapper = mountThread([scheduledRow])
+    await flushPromises()
+
+    expect(scrolled).not.toHaveBeenCalled()
+    expect(wrapper.find(target).exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('[data-scheduled-digest="9"]').element)
+    expect(wrapper.emitted('focused')).toEqual([[true]])
+  })
+
+  it('leaves focus to the composer when the latest scheduled digest is offscreen', async () => {
+    stubScroll()
+    // The container shows 0..600; the digest sits entirely above it, behind long follow-ups.
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      return this.classList.contains('thread')
+        ? new DOMRect(0, 0, 800, 600)
+        : new DOMRect(0, -900, 800, 300)
+    })
+    onTestFinished(() => rects.mockRestore())
+    const followUp = assistantMessage({
+      id: 3,
+      sequence: 3,
+      content: 'A long follow-up answer.',
+      digest_id: null,
+      digest: null,
+    })
+
+    const wrapper = mountThread([scheduledRow, followUp])
+    await flushPromises()
+
+    expect(document.activeElement).not.toBe(wrapper.get('[data-scheduled-digest="9"]').element)
+    expect(wrapper.emitted('focused')).toEqual([[false]])
+  })
+
+  it('reports that nothing took focus when the scheduled digest is not there', async () => {
+    stubScroll()
+
+    const wrapper = mountThread([newerRow])
+    await flushPromises()
+
+    expect(wrapper.emitted('focused')).toEqual([[false]])
+  })
+
+  it('pages back until the scheduled digest is loaded', async () => {
+    const scrolled = stubScroll()
+    const loadOlder = vi.fn(async (): Promise<OlderPageResult> => {
+      await wrapper.setProps({ messages: toMessages([scheduledRow, newerRow]) })
+      return { status: 'loaded', requestedCursor: 'c1', nextCursor: null }
+    })
+
+    const wrapper = mountThread([newerRow], { loadOlder, canLoadOlder: true })
+    await flushPromises()
+
+    expect(loadOlder).toHaveBeenCalledTimes(1)
+    expect(scrolled).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for the transcript before focusing', async () => {
+    const scrolled = stubScroll()
+
+    const wrapper = mountThread([], { loading: true })
+    await flushPromises()
+    expect(wrapper.emitted('focused')).toBeUndefined()
+
+    await wrapper.setProps({ loading: false, messages: toMessages([scheduledRow, newerRow]) })
+    await flushPromises()
+
+    expect(scrolled).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Thread scheduled digest header and dock growth', () => {
+  const scheduledDigest = {
+    ...DIGEST,
+    scheduled_for: '2026-09-16T08:00:00Z',
+    collected_at: '2026-09-16T08:00:00Z',
+  } as DigestView
+  const scheduledRow = assistantMessage({ id: 2, sequence: 2, digest_id: 9, digest: scheduledDigest })
+  const newerRow = assistantMessage({ id: 4, sequence: 4, digest_id: 16 })
+
+  function mountThread(rows: MessageOut[]) {
+    const wrapper = mount(Thread, {
+      props: { messages: toMessages(rows), focusDigest: { digestId: 9, token: 1 } },
+      attachTo: document.body,
+    })
+    onTestFinished(() => wrapper.unmount())
+    return wrapper
+  }
+
+  it('brings the digest header into view, not only its highlighted section', async () => {
+    const scrolled: HTMLElement[] = []
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) {
+        scrolled.push(this)
+      },
+    })
+    onTestFinished(() => {
+      if (original === undefined) {
+        Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+      } else {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', original)
+      }
+    })
+
+    const wrapper = mountThread([scheduledRow, newerRow])
+    await flushPromises()
+
+    const header = wrapper.get('[data-od-id="scheduled-digest-highlight"]').element.closest('.digest-reply')
+    expect(header).not.toBeNull()
+    expect(scrolled).toContain(header)
+  })
+
+  it('keeps the latest content in view when the composer dock grows', async () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    })
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    })
+    let onResize: (() => void) | null = null
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          onResize = callback
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+
+    // No focus request: the reader is simply at the end of the transcript.
+    const wrapper = mount(Thread, {
+      props: { messages: toMessages([newerRow]) },
+      attachTo: document.body,
+    })
+    onTestFinished(() => wrapper.unmount())
+    await flushPromises()
+    const thread = wrapper.get('.thread').element as HTMLElement
+    Object.defineProperty(thread, 'scrollHeight', { configurable: true, value: 900 })
+    thread.scrollTop = 0
+
+    expect(onResize).not.toBeNull()
+    onResize!()
+
+    expect(thread.scrollTop).toBe(900)
+  })
+})

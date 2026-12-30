@@ -1,14 +1,19 @@
-import { describe, expect, it } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { describe, expect, it, vi } from 'vitest'
 
 import type {
   HistoryItemShowOut,
   HistorySearchMatchOut,
   HistorySearchResultOut,
+  SessionOut,
 } from '@/api/generated/types.gen'
 import {
   createHistoryController,
+  defaultHistoryDeps,
   type HistoryDeps,
 } from '@/stores/history'
+import { useSessionsStore } from '@/stores/sessions'
+import { useThreadStore } from '@/stores/thread'
 import type { HistorySearchQuery } from '@/vm'
 import type { RefVm } from '@/vm/types'
 
@@ -66,6 +71,7 @@ interface Harness {
   shows: string[]
   askedRefs: RefVm[]
   timers: Timer[]
+  chats: { started: number[]; opened: [string, number][]; deletedCount: number }
   /** Run the scheduled work that is still pending, then settle its promises. */
   flush(): Promise<void>
   /** Let an already started request finish. */
@@ -75,6 +81,21 @@ interface Harness {
 interface HarnessOptions {
   search?(query: HistorySearchQuery): Promise<HistorySearchResultOut>
   show?(token: string): Promise<HistoryItemShowOut>
+  startChat?(digestId: number): Promise<{ session_id: string; created: boolean }>
+  findChat?(sessionId: string): Promise<SessionOut | null>
+}
+
+function chatSession(id: string): SessionOut {
+  return {
+    id,
+    title: 'Scheduled digest for 2026-09-16',
+    connector_names: null,
+    items_per_source: null,
+    created_at: '2026-09-16T08:00:00Z',
+    updated_at: '2026-09-16T08:00:00Z',
+    digest_count: 1,
+    active_request_id: null,
+  }
 }
 
 function makeHistory(options: HarnessOptions = {}): Harness {
@@ -82,6 +103,7 @@ function makeHistory(options: HarnessOptions = {}): Harness {
   const shows: string[] = []
   const askedRefs: RefVm[] = []
   const timers: Timer[] = []
+  const chats: Harness['chats'] = { started: [], opened: [], deletedCount: 0 }
 
   const deps: HistoryDeps = {
     async search(query): Promise<HistorySearchResultOut> {
@@ -95,6 +117,21 @@ function makeHistory(options: HarnessOptions = {}): Harness {
     askAbout: (ref) => {
       askedRefs.push(ref)
     },
+    startChat: async (digestId) => {
+      chats.started.push(digestId)
+      return options.startChat === undefined
+        ? { session_id: 'chat-new', created: true }
+        : options.startChat(digestId)
+    },
+    findChat: async (sessionId) =>
+      options.findChat === undefined ? chatSession(sessionId) : options.findChat(sessionId),
+    openChat: (session, digestId) => {
+      chats.opened.push([session.id, digestId])
+    },
+    chatDeleted: () => {
+      chats.deletedCount += 1
+    },
+    chatTitle: (sessionId) => (sessionId === 'chat-1' ? 'Scheduled digest for 2026-09-16' : null),
     catalog: () => [
       { name: 'juya', label: 'Juya' },
       { name: 'github', label: 'GitHub' },
@@ -123,7 +160,7 @@ function makeHistory(options: HarnessOptions = {}): Harness {
     await settle()
   }
 
-  return { deps, searches, shows, askedRefs, timers, flush, settle }
+  return { deps, searches, shows, askedRefs, timers, chats, flush, settle }
 }
 
 describe('history search', () => {
@@ -459,5 +496,148 @@ describe('history idle state', () => {
       'juya',
       'github',
     ])
+  })
+})
+
+describe('history openChat', () => {
+  it('reloads the transcript only when the chat is already on screen', () => {
+    setActivePinia(createPinia())
+    const sessions = useSessionsStore()
+    const reopen = vi.spyOn(useThreadStore(), 'reopen').mockResolvedValue(undefined)
+    const { openChat } = defaultHistoryDeps()
+
+    openChat(chatSession('chat-1'), 15)
+    expect(sessions.activeId).toBe('chat-1')
+    expect(reopen).not.toHaveBeenCalled()
+
+    openChat(chatSession('chat-1'), 15)
+    expect(reopen).toHaveBeenCalledExactlyOnceWith('chat-1')
+  })
+})
+
+describe('history scheduled digest focus', () => {
+  it('leaves the caret in the composer on Start chat and focuses the digest on Continue chat', async () => {
+    setActivePinia(createPinia())
+    const focus = vi.spyOn(useThreadStore(), 'focusScheduledDigest')
+    vi.spyOn(useThreadStore(), 'reopen').mockResolvedValue(undefined)
+    const harness = makeHistory({
+      search: async () =>
+        resultOut({ matches: [{ ...MATCH, scheduled: true, scheduled_chat_id: null }] }),
+    })
+    const controller = createHistoryController({
+      ...harness.deps,
+      openChat: defaultHistoryDeps().openChat,
+    })
+    controller.setFilters({ text: 'kimi' })
+    await harness.flush()
+    const match = controller.vm.value.matches[0]!
+
+    await expect(controller.startChat(match)).resolves.toBe(true)
+    expect(useSessionsStore().activeId).toBe('chat-new')
+    expect(focus).not.toHaveBeenCalled()
+
+    await expect(controller.continueChat(match)).resolves.toBe(true)
+    expect(focus).toHaveBeenCalledExactlyOnceWith('chat-new', 15)
+  })
+})
+
+describe('history scheduled chat', () => {
+  async function openScheduled(chatId: string | null, options: HarnessOptions = {}) {
+    const scheduled: HistorySearchMatchOut = {
+      ...MATCH,
+      scheduled: true,
+      scheduled_chat_id: chatId,
+    }
+    const harness = makeHistory({
+      search: async () => resultOut({ matches: [scheduled] }),
+      ...options,
+    })
+    const controller = createHistoryController(harness.deps)
+    controller.setFilters({ text: 'kimi' })
+    await harness.flush()
+    const match = controller.vm.value.matches[0]!
+    controller.open(match)
+    await harness.settle()
+    return { harness, controller, match }
+  }
+
+  it('starts a chat, opens it, and then offers Continue chat', async () => {
+    const { harness, controller, match } = await openScheduled(null)
+    expect(controller.vm.value.opened?.chat?.chatId).toBeNull()
+
+    await expect(controller.startChat(match)).resolves.toBe(true)
+
+    expect(harness.chats.started).toEqual([15])
+    expect(harness.chats.opened).toEqual([['chat-new', 15]])
+    expect(controller.vm.value.opened?.chat?.chatId).toBe('chat-new')
+    expect(controller.vm.value.matches[0]?.scheduledChatId).toBe('chat-new')
+  })
+
+  it('continues the existing chat without starting another, naming it', async () => {
+    const { harness, controller, match } = await openScheduled('chat-1')
+    expect(controller.vm.value.opened?.chat?.title).toBe('Scheduled digest for 2026-09-16')
+
+    await expect(controller.continueChat(match)).resolves.toBe(true)
+
+    expect(harness.chats.started).toEqual([])
+    expect(harness.chats.opened).toEqual([['chat-1', 15]])
+  })
+
+  it('offers Start chat again when the chat was deleted elsewhere', async () => {
+    const { harness, controller, match } = await openScheduled('chat-1', {
+      findChat: async () => null,
+    })
+
+    await expect(controller.continueChat(match)).resolves.toBe(false)
+
+    expect(harness.chats.opened).toEqual([])
+    expect(harness.chats.deletedCount).toBe(1)
+    expect(controller.vm.value.opened?.chat?.chatId).toBeNull()
+    expect(controller.vm.value.matches[0]?.scheduledChatId).toBeNull()
+    expect(controller.vm.value.opened?.chat?.error).toContain('deleted')
+  })
+
+  it('keeps Continue chat and reports a failed lookup', async () => {
+    const { harness, controller, match } = await openScheduled('chat-1', {
+      findChat: async () => {
+        throw new Error('offline')
+      },
+    })
+
+    await expect(controller.continueChat(match)).resolves.toBe(false)
+
+    expect(harness.chats.opened).toEqual([])
+    expect(controller.vm.value.opened?.chat?.chatId).toBe('chat-1')
+    expect(controller.vm.value.opened?.chat?.error).toBe('offline')
+    expect(controller.vm.value.opened?.chat?.pending).toBe(false)
+  })
+
+  it('ignores a second click while the chat is being created', async () => {
+    let release: (value: { session_id: string; created: boolean }) => void = () => undefined
+    const { harness, controller, match } = await openScheduled(null, {
+      startChat: () =>
+        new Promise((resolve) => {
+          release = resolve
+        }),
+    })
+
+    const first = controller.startChat(match)
+    expect(controller.vm.value.opened?.chat?.pending).toBe(true)
+    await expect(controller.startChat(match)).resolves.toBe(false)
+    release({ session_id: 'chat-new', created: true })
+    await first
+
+    expect(harness.chats.started).toEqual([15])
+    expect(controller.vm.value.opened?.chat?.pending).toBe(false)
+  })
+
+  it('has no chat actions for an ordinary result', async () => {
+    const harness = makeHistory()
+    const controller = createHistoryController(harness.deps)
+    controller.setFilters({ text: 'kimi' })
+    await harness.flush()
+    controller.open(controller.vm.value.matches[0]!)
+
+    expect(controller.vm.value.opened?.chat).toBeUndefined()
   })
 })

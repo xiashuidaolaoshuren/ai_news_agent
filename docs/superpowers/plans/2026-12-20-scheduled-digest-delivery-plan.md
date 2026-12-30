@@ -79,9 +79,10 @@ Python paths are under `src/ai_news_agent/`. Existing paths were read on 2026-12
 | T10, T12 | `frontend/openapi.json`, `frontend/src/api/generated/*` | regenerate | OpenAPI spec and client for the new routes |
 | T13 | `frontend/src/vm/schedule.ts`, `frontend/src/stores/schedule.ts`, and their tests | create | `ScheduleVm`, `useScheduleStore` |
 | T14 | `frontend/src/components/settings/SchedulePanel.vue`, `ChannelCard.vue`, and their tests | create | Schedule tab |
-| T14 | `frontend/src/components/settings/SettingsDialog.vue`, `frontend/src/styles/settings.css` | modify | Tab entry and styles |
-| T15 | `frontend/src/components/history/HistoryPanel.vue`, `frontend/src/stores/history.ts`, `frontend/src/vm/history.ts` | modify | Scheduled tag, Start chat, Continue chat |
-| T15 | `frontend/src/components/thread/DigestReply.vue`, `Thread.vue`, `frontend/src/stores/thread.ts`, `frontend/src/vm/digest.ts`, `frontend/src/styles/thread.css` | modify | Times, highlight, latest-context notice |
+| T14 | `frontend/src/components/settings/SettingsDialog.vue`, `frontend/src/components/settings/settings-dialog.test.ts`, `frontend/src/styles/settings.css`, `frontend/src/stores/settings.ts`, `frontend/src/components/ui/AppIcon.vue` | modify | Tab entry, styles, tab union, and schedule/channel icons |
+| T15 | `frontend/src/components/history/HistoryPanel.vue`, `frontend/src/stores/history.ts`, `frontend/src/vm/history.ts`, `frontend/src/styles/history.css` | modify | Scheduled tag, Start chat, Continue chat |
+| T15 | `frontend/src/components/thread/DigestReply.vue`, `Thread.vue`, `format.ts`, `frontend/src/stores/thread.ts`, `frontend/src/vm/digest.ts`, `frontend/src/styles/thread.css`, `frontend/src/components/composer/Composer.vue`, `frontend/src/App.vue`, `frontend/src/i18n/labels.ts`, and their tests | modify | Times, highlight, latest-context notice in composer dock, and wiring |
+| T15 | `src/ai_news_agent/repositories/digest_store.py`, `session_store.py`, `session_records.py`, `src/ai_news_agent/api/schemas/digests.py`, `sessions.py`, `src/ai_news_agent/api/routers/sessions.py`, `frontend/openapi.json`, `frontend/src/api/generated/`, `frontend/src/vm/schedule.ts`, `frontend/src/components/settings/SchedulePanel.vue`, `ChannelCard.vue`, `SettingsDialog.vue`, `frontend/src/styles/settings.css`, and their tests | modify | Schedule zone on digest views, scheduled digest id on sessions, zone-aware times, Settings review fixes |
 
 ## Blast radius
 
@@ -308,7 +309,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T13 — Schedule store
 
-- [ ] **Do:** Load and change schedule data through the generated client.
+- [x] **Do:** Load and change schedule data through the generated client.
 - **Category:** frontend — state + view model
 - **Consumes:** T10 routes and types.
 - **Produces:** `ScheduleVm`, `toScheduleVm`, `useScheduleStore`.
@@ -320,7 +321,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T14 — Schedule tab
 
-- [ ] **Do:** Build the Schedule tab in Settings from the prototype, without its demo controls.
+- [x] **Do:** Build the Schedule tab in Settings from the prototype, without its demo controls.
 - **Category:** frontend — UI state + layout
 - **Consumes:** T13 store; the `SettingsDialog.vue` tab pattern.
 - **Produces:** the tab and its channel cards, using these prototype anchors:
@@ -328,7 +329,7 @@ Backend first, because its recovery rules limit what the UI can promise.
   - Status: `schedule-status`, `schedule-last-check`, `schedule-last-outcome`, `schedule-stale-warning`, `delivery-history`
   - Channels: `channel-{email,wecom,whatsapp}`, `channel-status-{ch}`, `save-channel-{ch}`, `send-test-{ch}`, `test-awaiting-{ch}`, `confirm-test-{ch}`, `resend-test-{ch}`, `channel-unreadable-{ch}`, `whatsapp-not-ready`, `destination-change-warning`
   - Setup: `schedule-setup`, `generate-setup-script`, `setup-script-copy`, `setup-script-download`, `schedule-dry-run`, `schedule-dry-run-result`
-- **Acceptance:** Each channel state shows from real data: not configured, needs test, awaiting confirmation, active, **Not ready**, and unreadable. The next due time appears before saving, along with the note on live source settings and the 20-story cap. Send test says it sends a fixed sample. The remote view hides values and disables inputs. The dialog works by keyboard and at 400 px, and announces status changes.
+- **Acceptance:** Each channel state shows from real data: not configured, needs test, awaiting confirmation, active, off (with a **Turn on** control), **Not ready**, and unreadable. Email includes SMTP username and sender fields. Delivery history lists delivery records only (missed/quiet/failed runs appear under last outcome); stale-check warning reflects the 45-minute threshold. The next due time appears before saving, along with the note on live source settings and the 20-story cap. Send test says it sends a fixed sample. The remote view hides sources, topic, and destination values and disables inputs. The dialog works by keyboard and at 400 px, and announces status changes.
 - **Blocked by:** T13
 - **TDD suitable:** partial
 - **TDD suitable reason:** states, gating, and payloads are testable. Layout, theme, and motion are compared with the prototype.
@@ -337,7 +338,7 @@ Backend first, because its recovery rules limit what the UI can promise.
 
 #### T15 — Scheduled digests in history and chat
 
-- [ ] **Do:** Tag scheduled results, open their chat, and show which digest each kind of question uses.
+- [x] **Do:** Tag scheduled results, open their chat, and show which digest each kind of question uses.
 - **Category:** frontend — history/thread UI + state
 - **Consumes:** T12 route and fields.
 - **Produces:** the history and thread flow, using prototype anchors `history-scheduled-tag`, `history-start-chat`, `history-continue-chat`, `digest-scheduled-meta`, `scheduled-digest-highlight`, and `latest-context-notice`.
@@ -383,3 +384,6 @@ Backend first, because its recovery rules limit what the UI can promise.
 | 2026-12-27 | T12 file map adds the history query, the unit of work schedule store, and the session router that builds digest views; the regenerate row lists `frontend/openapi.json` | Equivalent |
 | 2026-12-27 | T10 refuses all schedule controls in remote mode (a header-less local proxy cannot be detected), enables a channel on confirmation, turns it off on a destination change, persists an owed date on schedule edits, and keeps fake mode from sending or issuing a setup script | Material |
 | 2026-12-27 | T10 confirmation names the accepted test it confirms (`test_id`, with `pending_test_id` on local channel reads), so one tab cannot confirm another tab's destination; T5 binds a channel with no saved destination when its test is accepted, so an environment WeCom webhook can be confirmed; schedule edits record already-missed dates first. T13/T14 send `test_id` | Material |
+| 2026-12-28 | T14 adds SMTP username and sender fields and a Turn on control for an off channel; delivery history lists delivery records only (missed/quiet appear under last outcome); stale copy says 45 minutes; remote view omits sources, topic, and destinations; file map adds `stores/settings.ts`, `AppIcon.vue`, and `settings-dialog.test.ts` | Material |
+| 2026-12-28 | T15 file map adds `App.vue`, `Composer.vue`, `thread/format.ts`, `styles/history.css`, `i18n/labels.ts`, and their tests; review fixes bind a shown destination to its pending test, clear write-only drafts, and move the context notice into the composer dock | Equivalent |
+| 2026-12-28 | Browser QA polish: scheduled digest views carry `schedule_timezone` and sessions carry `scheduled_digest_id` (two additive API fields, client regenerated); schedule times, including channel test times, show in the schedule's zone; the latest-context notice survives a reload; Thread keeps the latest in view as the dock grows and shows the digest header on focus; Settings shows the composer source order and logos, "Changes apply from the next future time" help, "Times are in {zone}", `N of 3` attempts, humanized delivery errors, and resets tab scroll | Material |

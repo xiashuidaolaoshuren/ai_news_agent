@@ -270,13 +270,43 @@ class SessionStore:
                 """,
                 params,
             ).fetchall()
+            scheduled = self._scheduled_digest_ids(conn, session_ids)
         return {
             row["session_id"]: SessionRequestStats(
                 digest_count=int(row["digest_count"]),
                 active_request_id=row["active_request_id"],
+                scheduled_digest_id=scheduled.get(row["session_id"]),
             )
             for row in rows
         }
+
+    @staticmethod
+    def _scheduled_digest_ids(
+        conn: sqlite3.Connection, session_ids: list[str] | None
+    ) -> dict[str, int]:
+        """The scheduled digest each scheduled chat was started from, by session id."""
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_chats'"
+        ).fetchone()
+        if table is None:
+            return {}
+        where_sql = ""
+        params: list[str] = []
+        if session_ids is not None:
+            placeholders = ",".join("?" for _ in session_ids)
+            where_sql = f"WHERE sc.session_id IN ({placeholders})"
+            params.extend(session_ids)
+        rows = conn.execute(
+            f"""
+            SELECT sc.session_id, MIN(d.id) AS digest_id
+            FROM scheduled_chats sc
+            JOIN digests d ON d.run_id = sc.run_id
+            {where_sql}
+            GROUP BY sc.session_id
+            """,
+            params,
+        ).fetchall()
+        return {row["session_id"]: int(row["digest_id"]) for row in rows}
 
     def update_request_run_id(
         self,

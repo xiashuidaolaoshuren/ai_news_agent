@@ -326,6 +326,37 @@
   font-size: 12.5px;
 }
 
+/* The head of a scheduled digest: its tag, due time, and collection time. */
+.sched-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Interactive digests keep their sections as direct grid items of the reply. */
+.digest-sections {
+  display: contents;
+}
+
+/* A scheduled digest's sections, as one target Continue chat can scroll to. */
+.sched-target {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  scroll-margin-top: 16px;
+}
+
+/* Without motion the flash cannot play, so the mark is held until it is removed. */
+@media (prefers-reduced-motion: reduce) {
+  .sched-target .section.hl {
+    background: var(--info-bg);
+    box-shadow: inset 0 0 0 1px var(--info-bd);
+  }
+}
+
 .ref {
   font: 500 12px/1 var(--font-mono);
   color: var(--muted);

@@ -111,6 +111,7 @@ def _session_out(record: SessionRecord, stats: SessionRequestStats) -> SessionOu
         updated_at=record.updated_at,
         digest_count=stats.digest_count,
         active_request_id=stats.active_request_id,
+        scheduled_digest_id=stats.scheduled_digest_id,
     )
 
 

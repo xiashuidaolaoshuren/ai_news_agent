@@ -163,6 +163,19 @@
   padding-top: 2px;
 }
 
+/* Start chat or Continue chat on a scheduled result. */
+.opened-chat {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.opened-chat p {
+  margin: 0;
+}
+
 .opened-body {
   padding: 12px;
   display: grid;

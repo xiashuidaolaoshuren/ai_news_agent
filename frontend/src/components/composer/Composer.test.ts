@@ -174,6 +174,41 @@ describe('composer source counts', () => {
   })
 })
 
+describe('composer latest context notice', () => {
+  const notice = '[data-od-id="latest-context-notice"]'
+
+  it('sits in the dock, after the count notice and directly above the form', () => {
+    const wrapper = mount(Composer, {
+      props: { vm: vm({ countsSeen: false }), contextRef: 'd16' },
+    })
+    const note = wrapper.get(notice)
+
+    expect(note.text()).toContain('the latest digest in this chat (d16)')
+    expect(note.element.parentElement?.classList.contains('composer-dock')).toBe(true)
+    expect(note.element.previousElementSibling?.getAttribute('data-od-id')).toBe(
+      'source-count-notice',
+    )
+    expect(note.element.nextElementSibling?.matches('form.composer')).toBe(true)
+  })
+
+  it('is hidden while an entry is selected, and without a context', () => {
+    const entry = { digestId: 15, rank: 3, title: 'NVIDIA/OpenShell' }
+    const selected = mount(Composer, { props: { vm: vm({ ref: entry }), contextRef: 'd16' } })
+    const none = mount(Composer, { props: { vm: vm(), contextRef: null } })
+
+    expect(selected.find(notice).exists()).toBe(false)
+    expect(none.find(notice).exists()).toBe(false)
+  })
+
+  it('asks to dismiss the notice', async () => {
+    const wrapper = mount(Composer, { props: { vm: vm(), contextRef: 'd16' } })
+
+    await wrapper.get(`${notice} [aria-label="Dismiss notice"]`).trigger('click')
+
+    expect(wrapper.emitted('dismissContext')).toHaveLength(1)
+  })
+})
+
 describe('composer busy state', () => {
   it('disables the sources and Send, and offers Cancel', async () => {
     const wrapper = mount(Composer, { props: { vm: vm({ busy: true, notice: 'running' }) } })

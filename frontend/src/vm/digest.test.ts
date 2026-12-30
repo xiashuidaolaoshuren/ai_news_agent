@@ -445,3 +445,41 @@ describe('digest language', () => {
     expect(vm.lang).toBe('en')
   })
 })
+
+describe('toDigestVm scheduled times', () => {
+  const base = { generated_at: '2026-09-16T09:40:00Z', entries: [] }
+
+  it('carries the scheduled and collection times of a scheduled digest', () => {
+    const vm = toDigestVm({
+      digest: {
+        ...base,
+        scheduled_for: '2026-09-16T08:00:00+00:00',
+        collected_at: '2026-09-16T09:40:00+00:00',
+      },
+    })
+
+    expect(vm.schedule).toEqual({
+      scheduledFor: '2026-09-16T08:00:00+00:00',
+      collectedAt: '2026-09-16T09:40:00+00:00',
+    })
+  })
+
+  it('carries the schedule zone of a scheduled digest', () => {
+    const vm = toDigestVm({
+      digest: {
+        ...base,
+        scheduled_for: '2026-09-16T00:00:00+00:00',
+        collected_at: null,
+        schedule_timezone: 'Asia/Shanghai',
+      },
+    })
+
+    expect(vm.schedule?.timezone).toBe('Asia/Shanghai')
+  })
+
+  it('leaves an interactive digest without schedule times', () => {
+    const vm = toDigestVm({ digest: { ...base, scheduled_for: null, collected_at: null } })
+
+    expect(vm.schedule).toBeUndefined()
+  })
+})

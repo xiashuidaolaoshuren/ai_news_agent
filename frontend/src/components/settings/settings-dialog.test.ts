@@ -1,8 +1,48 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SettingsDialog, { type SettingsDialogVm } from '@/components/settings/SettingsDialog.vue'
+import { createScheduleController, type ScheduleDeps } from '@/stores/schedule'
 import type { KeysVm, SourceProfileVm } from '@/vm/settings'
+
+// The Schedule tab reads the store the app uses; only its server deps are fake.
+const hoisted = vi.hoisted(() => ({ store: null as unknown }))
+
+vi.mock('@/stores/schedule', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/stores/schedule')>()
+  return { ...actual, useScheduleStore: () => hoisted.store }
+})
+
+function scheduleDeps() {
+  return {
+    getStatus: async () => ({
+      can_manage: true,
+      enabled: true,
+      time: '08:00',
+      timezone: 'Asia/Shanghai',
+      next_due_at: null,
+      last_checked_at: null,
+      check_stale: false,
+      last_run: null,
+      last_delivery: null,
+      channels: [],
+    }),
+    listRecords: async () => [],
+    getSchedule: async () => ({
+      enabled: true,
+      time: '08:00',
+      timezone: 'Asia/Shanghai',
+      sources: ['juya'],
+      topic: null,
+    }),
+    listChannels: async () => ({ secret_key_configured: true, secrets: {}, channels: [] }),
+    previewSchedule: async () => ({ next_due_at: null, owed_date: null }),
+  }
+}
+
+beforeEach(() => {
+  hoisted.store = createScheduleController(scheduleDeps() as unknown as ScheduleDeps)
+})
 
 const KEYS: KeysVm = {
   readOnly: false,
@@ -72,7 +112,7 @@ function dialogVm(overrides: Partial<SettingsDialogVm> = {}): SettingsDialogVm {
 
 function mountDialog(
   overrides: Partial<{
-    tab: 'sources' | 'keys'
+    tab: 'sources' | 'keys' | 'schedule'
     focus: string | null
     githubAuthError: boolean
   }> = {},
@@ -216,5 +256,85 @@ describe('SettingsDialog', () => {
     expect(wrapper.emitted('focusDone')).toBeUndefined()
 
     wrapper.unmount()
+  })
+
+  it('moves through Sources, Keys and Schedule with the arrow keys, wrapping at both ends', async () => {
+    const fromKeys = mountDialog({ tab: 'keys' })
+    fromKeys
+      .get('[data-od-id="settings-tab-keys"]')
+      .element.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flushPromises()
+    expect(fromKeys.emitted('setTab')).toEqual([['schedule']])
+
+    const fromSchedule = mountDialog({ tab: 'schedule' })
+    fromSchedule
+      .get('[data-od-id="settings-tab-schedule"]')
+      .element.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flushPromises()
+    expect(fromSchedule.emitted('setTab')).toEqual([['sources']])
+
+    const fromSources = mountDialog()
+    fromSources
+      .get('[data-od-id="settings-tab-sources"]')
+      .element.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    await flushPromises()
+    expect(fromSources.emitted('setTab')).toEqual([['schedule']])
+  })
+
+  it('asks for the Schedule tab from the tab list', async () => {
+    const wrapper = mountDialog()
+
+    await wrapper.get('[data-od-id="settings-tab-schedule"]').trigger('click')
+
+    expect(wrapper.emitted('setTab')).toEqual([['schedule']])
+  })
+
+  it('renders the Schedule panel on its tab with the Keys-style footer', async () => {
+    const wrapper = mountDialog({ tab: 'schedule' })
+    await flushPromises()
+
+    expect(wrapper.get('[data-od-id="settings-tab-schedule"]').attributes('aria-selected')).toBe(
+      'true',
+    )
+    expect(wrapper.find('[data-od-id="settings-schedule"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Secrets are never shown after saving.')
+    expect(wrapper.find('[data-od-id="save-sources"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('passes the Juya all state to the Schedule panel as the 20-story cap', async () => {
+    const all = mount(SettingsDialog, {
+      attachTo: document.body,
+      props: {
+        vm: dialogVm({ tab: 'schedule', profiles: [{ name: 'juya', hidden: false, itemCount: 'all' }] }),
+      },
+    })
+    mounted.push(all)
+    await flushPromises()
+    expect(all.find('[data-od-id="schedule-juya-cap"]').exists()).toBe(true)
+    all.unmount()
+
+    const counted = mount(SettingsDialog, {
+      attachTo: document.body,
+      props: {
+        vm: dialogVm({ tab: 'schedule', profiles: [{ name: 'juya', hidden: false, itemCount: 5 }] }),
+      },
+    })
+    mounted.push(counted)
+    await flushPromises()
+    expect(counted.find('[data-od-id="schedule-juya-cap"]').exists()).toBe(false)
+    counted.unmount()
+  })
+})
+
+describe('SettingsDialog tab scroll', () => {
+  it('opens each tab at its top, not where the last one was left', async () => {
+    const wrapper = mountDialog({ tab: 'sources' })
+    const body = document.querySelector<HTMLElement>('.modal-body')!
+    body.scrollTop = 120
+
+    await wrapper.setProps({ vm: dialogVm({ tab: 'keys' }) })
+
+    expect(body.scrollTop).toBe(0)
   })
 })

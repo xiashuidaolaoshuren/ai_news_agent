@@ -156,7 +156,7 @@ export function createSettingsController(deps: SettingsDeps) {
     saved: false,
     loadError: null as string | null,
     isOpen: false,
-    tab: 'sources' as 'sources' | 'keys',
+    tab: 'sources' as 'sources' | 'keys' | 'schedule',
     focus: null as string | null,
     credentials: { ...EMPTY_CREDENTIALS } as CredentialsVm,
     keysDraft: { ...EMPTY_KEYS_DRAFT } as KeysDraft,
@@ -333,7 +333,10 @@ export function createSettingsController(deps: SettingsDeps) {
     }
   }
 
-  function open(tab: 'sources' | 'keys' = 'sources', focus: string | null = null): void {
+  function open(
+    tab: 'sources' | 'keys' | 'schedule' = 'sources',
+    focus: string | null = null,
+  ): void {
     state.tab = tab
     state.focus = focus
     state.isOpen = true
