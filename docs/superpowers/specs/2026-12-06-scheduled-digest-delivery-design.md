@@ -99,7 +99,7 @@ The design separates three things so retries and status reporting stay clear:
 One record stored in SQLite, edited through local Settings:
 
 - enabled flag
-- time of day and IANA timezone
+- time of day and IANA timezone (a new schedule starts in the machine's own zone, or UTC when that cannot be read; an existing schedule keeps its saved zone)
 - source selection and optional topic (defaulting to Juya only)
 - enabled channels and non-secret channel configuration (one destination per channel, SMTP host and port, TLS mode, Twilio sender and template identifier)
 - destination confirmation state per channel (confirmed destination fingerprint / timestamp; reset whenever the destination changes)

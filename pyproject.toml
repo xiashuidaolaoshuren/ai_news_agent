@@ -35,6 +35,7 @@ dependencies = [
   "filelock>=3.29.0",
   "tokenizers>=0.20",
   "tzdata>=2024.1",
+  "tzlocal>=5.0",
 ]
 
 [project.scripts]
