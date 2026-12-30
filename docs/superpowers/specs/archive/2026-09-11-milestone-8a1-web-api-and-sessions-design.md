@@ -1,7 +1,7 @@
 # Milestone 8A.1: Web API and Session-Scoped Chat
 
 Date: 2026-09-11
-Status: approved design
+Status: implemented (archived)
 
 ## Summary
 

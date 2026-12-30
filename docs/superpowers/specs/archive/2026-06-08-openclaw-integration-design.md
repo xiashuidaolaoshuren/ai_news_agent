@@ -1,6 +1,7 @@
 # Milestone 3 OpenClaw Integration Design
 
 Date: 2026-06-08  
+Status: removed (see ADR-0011; archived)  
 Amended: 2026-08-11 (source defaults aligned with ADR-0001 / source role split)
 
 ## Summary

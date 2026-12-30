@@ -1,7 +1,8 @@
 # Prototype Backend Alignment — Design
 
 **Created:** 2026-10-05  
-**Follow-on to:** Milestone 8A.1 Web API and Sessions (`docs/superpowers/specs/2026-09-11-milestone-8a1-web-api-and-sessions-design.md`)
+**Status:** implemented (archived)  
+**Follow-on to:** Milestone 8A.1 Web API and Sessions (`docs/superpowers/specs/archive/2026-09-11-milestone-8a1-web-api-and-sessions-design.md`)
 
 ## Goal
 

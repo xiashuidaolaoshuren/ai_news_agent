@@ -1,8 +1,8 @@
 # Settings panel, per-source settings, credentials, and access token
 
-Status: agreed
+Status: implemented (archived)
 Date: 2026-10-20
-Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Decisions: [ADR-0013](../../adr/0013-global-source-profiles.md), [ADR-0014](../../adr/0014-owner-access-and-credential-boundary.md).
+Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../../GLOSSARY.md). Decisions: [ADR-0013](../../../adr/0013-global-source-profiles.md), [ADR-0014](../../../adr/0014-owner-access-and-credential-boundary.md).
 
 ## Goal
 

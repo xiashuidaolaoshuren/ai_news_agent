@@ -1,6 +1,7 @@
 # AI News Research Agent Design
 
 Date: 2026-05-02  
+Status: implemented; partially superseded (archived)  
 Amended: 2026-05-19 (Bilibili connector library refactor)
 Amended: 2026-05-21 (Milestone 2 LLM tool usage layer)
 Amended: 2026-06-29 (Milestone 4 inserted: Pydantic + LangChain @tool migration; former M4 -> M5, former M5 -> M6)
@@ -382,7 +383,7 @@ Zhihu is an opt-in Chinese-language practitioner source whose atomic item is one
 
 Use only returned search evidence. Do not crawl linked pages, infer popularity or freshness, or turn thin snippets into unsupported takeaways. Timeframe requests receive an explicit caveat because this search contract is relevance-based.
 
-Detailed Milestone 6 behavior is specified in `docs/superpowers/specs/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md`.
+Detailed Milestone 6 behavior is specified in `docs/superpowers/specs/archive/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md`.
 
 ### Future Sources
 
@@ -521,7 +522,7 @@ Automated LLM-as-judge evaluation can be added later after the workflow stabiliz
 - Replace hand-written `*_to_dict` / `*_from_dict` / `_encode_value` serialization with `model_dump(mode="json")` / `model_validate()`; preserve stored SQLite row compatibility
 - Migrate the custom tool registry to LangChain `@tool` / `BaseTool` with Pydantic `args_schema` (single source of truth for tool schemas, eliminating dual-schema drift)
 - Keep the bounded LangGraph tool-calling loop, progress-line streaming, and `ToolObservation` return contract
-- See `docs/superpowers/specs/2026-06-29-pydantic-and-langchain-tool-migration-design.md`
+- See `docs/superpowers/specs/archive/2026-06-29-pydantic-and-langchain-tool-migration-design.md`
 
 ### Milestone 5: Source Role Split (before broader expansion)
 
@@ -545,7 +546,7 @@ Out of scope for Milestone 5: arXiv, Hugging Face, generic RSS, true star-veloci
 - Expose both sources through the registry, workflow, tools, CLI, Gradio, and OpenClaw
 - Keep Juya-only defaults, one overall mixed `top_n`, and sectional presentation
 - Defer arXiv, generic RSS/blog sources, Hugging Face datasets/Spaces, and Zhihu crawling/direct-answer/hotlist capabilities
-- See ADR-0002 / `docs/superpowers/specs/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md`
+- See ADR-0002 / `docs/superpowers/specs/archive/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md`
 
 ### Milestone 6.5: Hugging Face And Zhihu Rank Deep-Dive
 
@@ -553,7 +554,7 @@ Out of scope for Milestone 5: arXiv, Hugging Face, generic RSS, true star-veloci
 - Hugging Face: **family card** at the same **display rank** as the comparison-table row
 - Zhihu: one **practitioner-insight card**, evidence-first, no page fetch, no multi-result synthesis
 - Keep existing phrases and OpenClaw `/followup` path taxonomy; do not reshape tool JSON or sources/study-first/caveats
-- See ADR-0005 / Milestone 6.5 section of `docs/superpowers/specs/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md`
+- See ADR-0005 / Milestone 6.5 section of `docs/superpowers/specs/archive/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md`
 
 ### Milestone 7: Memory, Scheduling, And Deployment
 
@@ -562,7 +563,7 @@ Milestone 7 is four independent jobs. Ship them as separate slices, not one spec
 - **7A** — Automated quality evaluation (deferred)
 - **7B** — Scheduled daily or weekly digest generation (deferred)
 - **7C** — Deploy the agent or a lightweight API (deferred)
-- **7D.1** — Historical digest search and read-only reopen of saved entries; filtered SQLite scan, no vectors; opening a hit does not change latest-digest context. See ADR-0007 / `docs/superpowers/specs/2026-08-28-milestone-7d-historical-digest-search-design.md`
+- **7D.1** — Historical digest search and read-only reopen of saved entries; filtered SQLite scan, no vectors; opening a hit does not change latest-digest context. See ADR-0007 / `docs/superpowers/specs/archive/2026-08-28-milestone-7d-historical-digest-search-design.md`
 - **7D.2+** — Trend synthesis, personalization, conversation memory, FTS, or vector search if a real archive outgrows the scan (deferred)
 
 ## Implementation Planning Defaults

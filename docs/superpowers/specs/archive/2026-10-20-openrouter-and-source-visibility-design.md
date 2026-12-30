@@ -1,8 +1,8 @@
 # OpenRouter source, source visibility, and related stories
 
-Status: agreed
+Status: implemented (archived)
 Date: 2026-10-20
-Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Decisions: [ADR-0012](../../adr/0012-openrouter-source-role-and-related-coverage.md).
+Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../../GLOSSARY.md). Decisions: [ADR-0012](../../../adr/0012-openrouter-source-role-and-related-coverage.md).
 
 ## Goal
 

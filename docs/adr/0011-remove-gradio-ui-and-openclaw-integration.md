@@ -28,4 +28,4 @@ What remains is one supported chat surface: browser sessions over `/api/v1` with
 - `InterfaceToolRouter` keeps a narrower constructor (store, tool model, connector factories, interface name) and one method.
 - The CLI keeps `digest`, `history-search`, `history-show`, `demo-db`, and `service`; the service now hosts only `/api/v1` and `/`.
 - User-facing guidance no longer refers to Gradio; the Bilibili proxy warning asks for a service restart.
-- Historical OpenClaw design documents remain in `docs/superpowers/specs/` for reference.
+- Historical OpenClaw design documents remain in `docs/superpowers/specs/archive/` for reference.

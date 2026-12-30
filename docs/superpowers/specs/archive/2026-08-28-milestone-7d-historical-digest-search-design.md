@@ -1,7 +1,7 @@
 # Milestone 7D.1: Historical Digest Search
 
 Date: 2026-08-28  
-Status: approved design
+Status: implemented (archived)
 
 ## Summary
 
