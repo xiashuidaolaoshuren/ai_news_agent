@@ -1,7 +1,7 @@
 # Scheduled digest delivery v2 — Reliable local delivery
 
-Status: Draft for review; not approved for implementation  
-Date: 2026-12-30  
+Status: Approved (design); implementation not started  
+Date: 2026-12-30 (approved 2026-12-31)  
 Extends: [Scheduled digest delivery v1](2026-12-06-scheduled-digest-delivery-design.md) and [ADR-0017 — Local scheduled digest delivery through an OS-triggered check](../../adr/0017-local-scheduled-digest-delivery.md)  
 Related: [Owner access and credential boundary](../../adr/0014-owner-access-and-credential-boundary.md), [project vocabulary](../../../GLOSSARY.md#scheduled-delivery), [v1 implementation plan](../plans/2026-12-20-scheduled-digest-delivery-plan.md)
 
@@ -20,7 +20,7 @@ This is a follow-up to v1, not a replacement for its design or a task plan. V1 g
 - A successful dry run shows what the application would do, not whether Windows is configured to invoke it. A recent manual check can also obscure a broken background task if the app only shows one check timestamp.
 - A laptop may be signed in before its network is usable. Spending both generation attempts while conclusively offline can lose a day's digest without doing useful work.
 
-[HK Job Radar's one-shot runner and catch-up logic](https://github.com/prui0474/hk-job-radar/blob/2fff725692bb7a9bfefc76625f719c06e05d0130/src/hk_job_radar/pipeline.py#L409-L486) and [setup diagnostics](https://github.com/prui0474/hk-job-radar/blob/2fff725692bb7a9bfefc76625f719c06e05d0130/src/hk_job_radar/doctor.py#L774-L803) inform this proposal. We need the recovery and diagnostic behavior, not a resident scheduler or a rule that sends early after a long shutdown.
+[HK Job Radar's one-shot runner and catch-up logic](https://github.com/prui0474/hk-job-radar/blob/2fff725692bb7a9bfefc76625f719c06e05d0130/src/hk_job_radar/pipeline.py#L409-L486) and [setup diagnostics](https://github.com/prui0474/hk-job-radar/blob/2fff725692bb7a9bfefc76625f719c06e05d0130/src/hk_job_radar/doctor.py#L774-L803) inform this design. We need the recovery and diagnostic behavior, not a resident scheduler or a rule that sends early after a long shutdown.
 
 ## Scope and decision status
 
@@ -32,11 +32,11 @@ This is a follow-up to v1, not a replacement for its design or a task plan. V1 g
 - Same-day catch-up only. A new schedule never creates retroactive work. An existing invocation may finish after midnight. No automatic or manual resend when provider acceptance is uncertain.
 - Keep v1 source selection, freshness, rendering, credential rules, fixed-sample confirmation, delivery channels, scheduled history and conversation isolation. A scheduled digest does not create a browser Session or change manual follow-up context.
 
-### Proposed v2 decisions and assumptions
+### Agreed v2 decisions and assumptions
 
-These are recommendations for review, not decisions already approved by the owner.
+Approved by the owner on 2026-12-31. Each row is an agreed default; where it names something to verify, such as the UTC trigger representation, the design is approved but the Windows behavior it relies on must still pass the release gates below.
 
-| Proposal | Default and consequence |
+| Decision | Default and consequence |
 |---|---|
 | Execution opportunities | Add a time-aligned trigger and an owner-login trigger to the existing 15-minute recovery checks. Use one recognized task and one runner. |
 | Login delay | Wait 60 seconds after sign-in for user services and networking. A login is never permission to send early. |
@@ -67,19 +67,19 @@ The canonical entry point remains `ai-news-agent scheduled-run --db-path <absolu
 |---|---|---|
 | Scheduled | Configured daily due instant | Provide an execution opportunity at the requested minute, including 23:59. |
 | Periodic | Every 15 minutes | Catch up, process eligible retries, reconcile interrupted work, record missed dates and observe background execution. |
-| Login | Current owner's sign-in plus the proposed delay | Evaluate outstanding work promptly after startup. Unlocking does not create another obligation. |
+| Login | Current owner's sign-in plus the agreed 60-second delay | Evaluate outstanding work promptly after startup. Unlocking does not create another obligation. |
 
 Keep interactive limited execution while signed in, including while locked. Enable missed-start recovery and battery operation. Do not stop on a battery transition. Never wake the PC. Windows ignores overlapping task instances; the application lock also covers competing CLI and UI requests. Each invocation has a 30-minute overall limit. A competing request does not spend attempts or queue a duplicate send.
 
-After sleep, rely initially on normal missed-start recovery and the periodic check. A separate wake-event trigger is not part of the proposal. Verify recovery latency on Windows rather than promising an immediate wake event.
+After sleep, rely initially on normal missed-start recovery and the periodic check. A separate wake-event trigger is not part of this design. Verify recovery latency on Windows rather than promising an immediate wake event.
 
 ### Due dates and timezone coverage
 
 The [existing timing engine](../../../src/ai_news_agent/scheduling/timing.py) supplies each effective due instant. Accept every valid minute without rounding. For a spring-forward gap use the first valid instant after the gap. For a repeated fall-back time use the first occurrence. Once due, that date remains eligible until completed, exhausted, superseded or expired. Travel does not silently change the saved timezone.
 
-**Proposed Windows representation:** calculate effective due instants for the next 400 local dates, including the current date when applicable. Derive the distinct UTC times of day and register recurring UTC-anchored triggers covering them. Compare the resulting Windows trigger behavior against the expected UTC instants, not the display strings or only the next Windows check. A seasonal trigger firing on the wrong side of a transition merely requests an ordinary eligibility check. It cannot cause early or duplicate work.
+**Agreed Windows representation:** calculate effective due instants for the next 400 local dates, including the current date when applicable. Derive the distinct UTC times of day and register recurring UTC-anchored triggers covering them. Compare the resulting Windows trigger behavior against the expected UTC instants, not the display strings or only the next Windows check. A seasonal trigger firing on the wrong side of a transition merely requests an ordinary eligibility check. It cannot cause early or duplicate work.
 
-The horizon is a verification window, not a permanent guarantee against rule changes. Recalculate coverage during setup, schedule preview and verification, including after a Windows timezone or timezone-data change. Unknown coverage is not a pass. If Windows cannot reliably preserve the proposed representation, return the trigger strategy for review before release; do not silently round times, mutate tasks in the background or permit next-day catch-up.
+The horizon is a verification window, not a permanent guarantee against rule changes. Recalculate coverage during setup, schedule preview and verification, including after a Windows timezone or timezone-data change. Unknown coverage is not a pass. If Windows cannot reliably preserve this representation, return the trigger strategy for review before release; do not silently round times, mutate tasks in the background or permit next-day catch-up.
 
 **Near midnight:** a 23:55 invocation admitted before midnight may persist and complete permitted initial delivery after midnight under its original scheduled date. If Windows first starts the process at 00:01, yesterday is missed. No new retry starts for yesterday. Warn when the configured time leaves less than one recovery interval before midnight. If no installed trigger covers the due time and no periodic check remains before midnight, explicitly show **Schedule not fully covered**.
 
@@ -174,6 +174,8 @@ Once configured, lead with readiness, daily time and zone, next digest due, next
 
 Manual execution does nothing early, while disabled, after completion, before a retry deadline or after exhaustion. It may process an eligible retry without regenerating. It cannot resend Accepted or Unknown messages. A busy runner reports **Already running**. Closing the browser after acceptance must not cancel the invocation. There is no force flag.
 
+**Sequencing requirement:** the notice that Windows automation needs updating after a schedule edit, and the **Schedule not fully covered** warning near midnight, must ship in the same slice as the schedule-aligned and login triggers. They cannot be deferred to a later UI slice: once triggers follow the saved time, saving a new time makes the installed trigger stale, and the app would otherwise fall back to the 15-minute checks without telling the owner. The Schedule Doctor, readiness states, delivery-aware preview and **Run due work now** may follow in later slices. Two frontend fixes do not depend on v2 and may land first as a separate change: warning on schedule times between 23:46 and 23:59 under v1's quarter-hour checks, and showing each pending retry's next attempt time (already returned as `next_attempt_at`) in delivery history.
+
 ## API and persistence contracts
 
 Extend the existing [Schedule API](../../../src/ai_news_agent/api/routers/schedule.py) under `/api/v1/schedule`. Preserve existing response semantics for existing callers. Detailed diagnostics and operations are local only.
@@ -248,6 +250,6 @@ These scenarios define observable outcomes, not implementation tasks.
 
 **Do not claim release readiness** until the late-night gap is covered by a regression test and live execution, the timezone strategy survives Windows verification, stale or incorrect automation cannot report Ready, manual execution cannot bypass eligibility, and existing duplicate prevention and Unknown handling remain intact.
 
-## Review focus
+## Trade-offs and release validation
 
-The principal trade-off is precise triggering versus requiring the owner to update Windows automation after some schedule edits. Review the proposed UTC trigger representation and coverage horizon, the 60-second sign-in delay, the evidence required for Ready, and which Windows network signals are sufficiently conclusive to defer work. These are proposed defaults and validation boundaries, not claims that Windows behavior has already been verified.
+The principal trade-off accepted by this design is precise triggering versus requiring the owner to update Windows automation after some schedule edits. The UTC trigger representation and coverage horizon, the 60-second sign-in delay, the evidence required for Ready, and which Windows network signals are conclusive enough to defer work are agreed defaults and validation boundaries. They are not claims that Windows behavior has already been verified; the release gates above decide whether they hold.
