@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -196,6 +197,39 @@ def _cancel_slot(
         return updated
 
 
+def _cancel_claim_tx(
+    tx: ScheduleStore,
+    record_id: int,
+    claimed_attempt: int,
+    previous: DeliveryRecord | None,
+    at: datetime,
+    *,
+    reason: str = "destination_changed",
+) -> DeliveryRecord | None:
+    current = tx.get_delivery(record_id)
+    if (
+        current is None
+        or current.id is None
+        or current.status != "submitting"
+        or current.attempt_count != claimed_attempt
+    ):
+        return current
+    base = previous if previous is not None else current
+    update: dict[str, Any] = {
+        "status": "cancelled",
+        "provider_message_id": None,
+        "next_attempt_at": None,
+        "error_summary": reason,
+        "updated_at": at,
+    }
+    if previous is None:
+        update["attempt_count"] = 0
+        update["last_attempt_at"] = None
+    updated = base.model_copy(update=update)
+    tx.update_delivery(updated)
+    return updated
+
+
 def _cancel_claim(
     store: ScheduleStore,
     record_id: int,
@@ -207,30 +241,48 @@ def _cancel_claim(
 ) -> DeliveryRecord | None:
     """Turn an unsubmitted claim into a terminal cancelled slot."""
     with store.immediate_transaction() as tx:
-        current = tx.get_delivery(record_id)
-        if (
-            current is None
-            or current.id is None
-            or current.status != "submitting"
-            or current.attempt_count != claimed_attempt
-        ):
-            tx.commit()
-            return current
-        base = previous if previous is not None else current
-        update: dict[str, Any] = {
-            "status": "cancelled",
-            "provider_message_id": None,
-            "next_attempt_at": None,
-            "error_summary": reason,
-            "updated_at": at,
-        }
-        if previous is None:
-            update["attempt_count"] = 0
-            update["last_attempt_at"] = None
-        updated = base.model_copy(update=update)
-        tx.update_delivery(updated)
+        record = _cancel_claim_tx(
+            tx, record_id, claimed_attempt, previous, at, reason=reason
+        )
         tx.commit()
-        return updated
+        return record
+
+
+def _fail_claim_tx(
+    tx: ScheduleStore,
+    record_id: int,
+    claimed_attempt: int,
+    previous: DeliveryRecord | None,
+    at: datetime,
+    reason: str,
+) -> DeliveryRecord | None:
+    current = tx.get_delivery(record_id)
+    if (
+        current is None
+        or current.id is None
+        or current.status != "submitting"
+        or current.attempt_count != claimed_attempt
+    ):
+        return current
+    base = previous if previous is not None else current
+    summary = (
+        previous.error_summary
+        if previous is not None and previous.error_summary
+        else reason
+    )
+    update: dict[str, Any] = {
+        "status": "failed",
+        "provider_message_id": None,
+        "next_attempt_at": None,
+        "error_summary": summary,
+        "updated_at": at,
+    }
+    if previous is None:
+        update["attempt_count"] = 0
+        update["last_attempt_at"] = None
+    updated = base.model_copy(update=update)
+    tx.update_delivery(updated)
+    return updated
 
 
 def _fail_claim(
@@ -243,35 +295,11 @@ def _fail_claim(
 ) -> DeliveryRecord | None:
     """Fail an unsubmitted claim without consuming the attempt."""
     with store.immediate_transaction() as tx:
-        current = tx.get_delivery(record_id)
-        if (
-            current is None
-            or current.id is None
-            or current.status != "submitting"
-            or current.attempt_count != claimed_attempt
-        ):
-            tx.commit()
-            return current
-        base = previous if previous is not None else current
-        summary = (
-            previous.error_summary
-            if previous is not None and previous.error_summary
-            else reason
+        record = _fail_claim_tx(
+            tx, record_id, claimed_attempt, previous, at, reason
         )
-        update: dict[str, Any] = {
-            "status": "failed",
-            "provider_message_id": None,
-            "next_attempt_at": None,
-            "error_summary": summary,
-            "updated_at": at,
-        }
-        if previous is None:
-            update["attempt_count"] = 0
-            update["last_attempt_at"] = None
-        updated = base.model_copy(update=update)
-        tx.update_delivery(updated)
         tx.commit()
-        return updated
+        return record
 
 
 def _load_usable_digest(
@@ -502,6 +530,132 @@ def reconcile_interrupted_deliveries(
                     )
                 tx.commit()
     return outcomes
+
+
+def _window_closed_outcome(
+    name: ChannelName,
+    scheduled_date: date,
+    claimed_id: int,
+    claimed_attempt: int,
+    failed_record: DeliveryRecord | None,
+) -> DispatchOutcome:
+    return DispatchOutcome(
+        channel=name,
+        kind="scheduled",
+        status="failed",
+        scheduled_date=scheduled_date,
+        record_id=claimed_id,
+        attempt_count=(
+            failed_record.attempt_count
+            if failed_record is not None
+            else claimed_attempt
+        ),
+        reason="retry_window_closed",
+        detail=failed_record.error_summary if failed_record is not None else None,
+    )
+
+
+def _final_send_gate(
+    store: ScheduleStore,
+    *,
+    name: ChannelName,
+    scheduled_date: date,
+    claimed_id: int,
+    claimed_attempt: int,
+    previous: DeliveryRecord | None,
+    claimed_fingerprint: str,
+    destination_fingerprint: str,
+    is_retry: bool,
+    admitted: datetime,
+    now_boundary: datetime,
+    deadline: float | None,
+    monotonic_fn: Callable[[], float] | None,
+) -> DispatchOutcome | None:
+    """Re-admit a claim under the write lock, immediately before sending.
+
+    Returns None when the send may proceed, otherwise the outcome of the claim
+    that was released. The transaction ends before any provider I/O.
+    """
+    with store.immediate_transaction() as tx:
+        current = tx.get_delivery(claimed_id)
+        if (
+            current is None
+            or current.status != "submitting"
+            or current.attempt_count != claimed_attempt
+        ):
+            return _skip(name, "not_eligible", day=scheduled_date)
+
+        def undo(outcome: DispatchOutcome) -> DispatchOutcome:
+            _undo_claim_tx(tx, claimed_id, claimed_attempt, previous)
+            tx.commit()
+            return outcome
+
+        def cancel(reason: str) -> DispatchOutcome:
+            record = _cancel_claim_tx(
+                tx, claimed_id, claimed_attempt, previous, now_boundary, reason=reason
+            )
+            tx.commit()
+            return _cancelled_outcome(
+                name,
+                scheduled_date,
+                record,
+                attempt_count=claimed_attempt,
+                reason=reason,
+            )
+
+        run = tx.get_run(scheduled_date)
+        if run is not None and run.delivery_closed_at is not None:
+            if previous is None:
+                return undo(_skip(name, "schedule_disabled", day=scheduled_date))
+            return cancel("schedule_disabled")
+        schedule = tx.get_schedule()
+        if schedule is None:
+            return undo(_skip(name, "no_schedule", day=scheduled_date))
+        if not schedule.enabled:
+            return undo(_skip(name, "disabled", day=scheduled_date))
+        try:
+            config = tx.get_channel(name)
+            moved = (
+                config is None
+                or config.destination_fingerprint is None
+                or config.destination_fingerprint != claimed_fingerprint
+                or destination_identity(config.destination_fingerprint)
+                != destination_fingerprint
+            )
+        except (ValueError, TypeError):
+            return undo(_invalid_config_outcome(name, day=scheduled_date))
+        if moved:
+            return cancel("destination_changed")
+        assert config is not None
+        if not config.enabled:
+            return undo(_skip(name, "disabled", day=scheduled_date))
+        if config.confirmed_at is None:
+            return undo(_skip(name, "unconfirmed", day=scheduled_date))
+        if is_retry:
+            if not can_start(schedule, scheduled_date, now_boundary):
+                failed_record = _fail_claim_tx(
+                    tx,
+                    claimed_id,
+                    claimed_attempt,
+                    previous,
+                    now_boundary,
+                    "retry_window_closed",
+                )
+                tx.commit()
+                return _window_closed_outcome(
+                    name, scheduled_date, claimed_id, claimed_attempt, failed_record
+                )
+            if (
+                previous is not None
+                and previous.next_attempt_at is not None
+                and now_boundary < previous.next_attempt_at
+            ):
+                return undo(_skip(name, "retry_wait", day=scheduled_date))
+        elif not can_start(schedule, scheduled_date, admitted):
+            return undo(_skip(name, "not_startable", day=scheduled_date))
+        if _deadline_passed(deadline, monotonic_fn):
+            return undo(_skip(name, "deadline", day=scheduled_date))
+    return None
 
 
 def dispatch_scheduled(
@@ -1161,31 +1315,7 @@ def dispatch_scheduled(
             _undo_claim(store, claimed_id, claimed_attempt, previous)
             outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
             continue
-        boundary_run = store.get_run(scheduled_date)
         now_boundary = _require_aware(now_fn(), "now_fn()")
-        if boundary_run is not None and boundary_run.delivery_closed_at is not None:
-            if previous is not None:
-                cancelled_record = _cancel_claim(
-                    store,
-                    claimed_id,
-                    claimed_attempt,
-                    previous,
-                    now_boundary,
-                    reason="schedule_disabled",
-                )
-                outcomes.append(
-                    _cancelled_outcome(
-                        name,
-                        scheduled_date,
-                        cancelled_record,
-                        attempt_count=previous.attempt_count,
-                        reason="schedule_disabled",
-                    )
-                )
-            else:
-                _undo_claim(store, claimed_id, claimed_attempt, None)
-                outcomes.append(_skip(name, "schedule_disabled", day=scheduled_date))
-            continue
         if post_config is not None and post_config.destination_fingerprint is not None:
             try:
                 post_identity = destination_identity(post_config.destination_fingerprint)
@@ -1221,69 +1351,77 @@ def dispatch_scheduled(
             _undo_claim(store, claimed_id, claimed_attempt, previous)
             outcomes.append(_skip(name, "unconfirmed", day=scheduled_date))
             continue
-        if is_retry:
-            if fresh_schedule is None:
-                _undo_claim(store, claimed_id, claimed_attempt, previous)
-                outcomes.append(_skip(name, "no_schedule", day=scheduled_date))
-                continue
-            if not fresh_schedule.enabled:
-                _undo_claim(store, claimed_id, claimed_attempt, previous)
-                outcomes.append(_skip(name, "disabled", day=scheduled_date))
-                continue
-            if not can_start(fresh_schedule, scheduled_date, now_boundary):
-                failed_record = _fail_claim(
-                    store,
-                    claimed_id,
-                    claimed_attempt,
-                    previous,
-                    now_boundary,
-                    "retry_window_closed",
-                )
-                outcomes.append(
-                    DispatchOutcome(
-                        channel=name,
-                        kind="scheduled",
-                        status="failed",
-                        scheduled_date=scheduled_date,
-                        record_id=claimed_id,
-                        attempt_count=(
-                            failed_record.attempt_count
-                            if failed_record is not None
-                            else claimed_attempt
-                        ),
-                        reason="retry_window_closed",
-                        detail=(
-                            failed_record.error_summary
-                            if failed_record is not None
-                            else None
-                        ),
+        if fresh_schedule is None:
+            _undo_claim(store, claimed_id, claimed_attempt, previous)
+            outcomes.append(_skip(name, "no_schedule", day=scheduled_date))
+            continue
+        # A disabled schedule falls through to the final gate, which checks
+        # the date's closure before anything else.
+        if fresh_schedule.enabled:
+            if is_retry:
+                if not can_start(fresh_schedule, scheduled_date, now_boundary):
+                    failed_record = _fail_claim(
+                        store,
+                        claimed_id,
+                        claimed_attempt,
+                        previous,
+                        now_boundary,
+                        "retry_window_closed",
                     )
-                )
-                continue
-            if (
-                previous is not None
-                and previous.next_attempt_at is not None
-                and now_boundary < previous.next_attempt_at
-            ):
-                _undo_claim(store, claimed_id, claimed_attempt, previous)
-                outcomes.append(_skip(name, "retry_wait", day=scheduled_date))
-                continue
-        else:
-            if fresh_schedule is None:
-                _undo_claim(store, claimed_id, claimed_attempt, previous)
-                outcomes.append(_skip(name, "no_schedule", day=scheduled_date))
-                continue
-            if not fresh_schedule.enabled:
-                _undo_claim(store, claimed_id, claimed_attempt, previous)
-                outcomes.append(_skip(name, "disabled", day=scheduled_date))
-                continue
-            if not can_start(fresh_schedule, scheduled_date, admitted):
+                    outcomes.append(
+                        _window_closed_outcome(
+                            name,
+                            scheduled_date,
+                            claimed_id,
+                            claimed_attempt,
+                            failed_record,
+                        )
+                    )
+                    continue
+                if (
+                    previous is not None
+                    and previous.next_attempt_at is not None
+                    and now_boundary < previous.next_attempt_at
+                ):
+                    _undo_claim(store, claimed_id, claimed_attempt, previous)
+                    outcomes.append(_skip(name, "retry_wait", day=scheduled_date))
+                    continue
+            elif not can_start(fresh_schedule, scheduled_date, admitted):
                 _undo_claim(store, claimed_id, claimed_attempt, previous)
                 outcomes.append(_skip(name, "not_startable", day=scheduled_date))
                 continue
         if _deadline_passed(deadline, monotonic_fn):
             _undo_claim(store, claimed_id, claimed_attempt, previous)
             outcomes.append(_skip(name, "deadline", day=scheduled_date))
+            continue
+
+        gate_store = _bounded_schedule_store(db_path, deadline, monotonic_fn)
+        if gate_store is None:
+            _undo_claim(store, claimed_id, claimed_attempt, previous)
+            outcomes.append(_skip(name, "deadline", day=scheduled_date))
+            continue
+        try:
+            blocked = _final_send_gate(
+                gate_store,
+                name=name,
+                scheduled_date=scheduled_date,
+                claimed_id=claimed_id,
+                claimed_attempt=claimed_attempt,
+                previous=previous,
+                claimed_fingerprint=claimed_fingerprint,
+                destination_fingerprint=destination.fingerprint,
+                is_retry=is_retry,
+                admitted=admitted,
+                now_boundary=now_boundary,
+                deadline=deadline,
+                monotonic_fn=monotonic_fn,
+            )
+        except sqlite3.OperationalError:
+            # Nothing was sent, so do not leave the claim to become "unknown".
+            _undo_claim(store, claimed_id, claimed_attempt, previous)
+            raise
+        if blocked is not None:
+            outcomes.append(blocked)
             continue
 
         try:
@@ -1404,6 +1542,41 @@ def _update_existing_claim(
     return updated.id
 
 
+def _undo_claim_tx(
+    tx: ScheduleStore,
+    record_id: int,
+    claimed_attempt: int,
+    previous: DeliveryRecord | None,
+) -> None:
+    current = tx.get_delivery(record_id)
+    if current is None or current.status != "submitting":
+        return
+    if current.attempt_count != claimed_attempt:
+        return
+    if previous is None:
+        tx.delete_delivery(record_id)
+    elif (
+        current.kind == "scheduled"
+        and current.scheduled_date is not None
+        and (run := tx.get_run(current.scheduled_date)) is not None
+        and run.delivery_closed_at is not None
+        and previous.status in ("pending", "retryable")
+    ):
+        tx.update_delivery(
+            previous.model_copy(
+                update={
+                    "status": "cancelled",
+                    "provider_message_id": None,
+                    "next_attempt_at": None,
+                    "error_summary": "schedule_disabled",
+                    "updated_at": current.updated_at,
+                }
+            )
+        )
+    else:
+        tx.update_delivery(previous)
+
+
 def _undo_claim(
     store: ScheduleStore,
     record_id: int,
@@ -1411,33 +1584,7 @@ def _undo_claim(
     previous: DeliveryRecord | None,
 ) -> None:
     with store.immediate_transaction() as tx:
-        current = tx.get_delivery(record_id)
-        if current is None or current.status != "submitting":
-            return
-        if current.attempt_count != claimed_attempt:
-            return
-        if previous is None:
-            tx.delete_delivery(record_id)
-        elif (
-            current.kind == "scheduled"
-            and current.scheduled_date is not None
-            and (run := tx.get_run(current.scheduled_date)) is not None
-            and run.delivery_closed_at is not None
-            and previous.status in ("pending", "retryable")
-        ):
-            tx.update_delivery(
-                previous.model_copy(
-                    update={
-                        "status": "cancelled",
-                        "provider_message_id": None,
-                        "next_attempt_at": None,
-                        "error_summary": "schedule_disabled",
-                        "updated_at": current.updated_at,
-                    }
-                )
-            )
-        else:
-            tx.update_delivery(previous)
+        _undo_claim_tx(tx, record_id, claimed_attempt, previous)
         tx.commit()
 
 

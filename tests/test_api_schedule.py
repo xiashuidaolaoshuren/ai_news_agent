@@ -1452,7 +1452,8 @@ def test_put_disable_after_30m_cross_midnight_and_bare_pending_not_closed(
 ) -> None:
     application = _app(tmp_path)
     store = application.schedule_store
-    now = datetime(2026, 3, 10, 0, 35, tzinfo=UTC)
+    # 12:35 UTC: 2026-03-09 has ended in every timezone, including UTC-12.
+    now = datetime(2026, 3, 10, 12, 35, tzinfo=UTC)
     yesterday = date(2026, 3, 9)
     today = date(2026, 3, 10)
     store.save_schedule(
@@ -1525,3 +1526,94 @@ def test_put_disable_materializes_only_usable_orphan_not_absent_date(
     assert orphan_row is not None
     assert orphan_row.status == "generated"
     assert orphan_row.delivery_closed_at == now + timedelta(minutes=2)
+
+
+@pytest.mark.parametrize(
+    ("disable_at", "closes_mar_9"),
+    [
+        (datetime(2026, 3, 10, 0, 35, tzinfo=UTC), True),
+        (datetime(2026, 3, 10, 12, 35, tzinfo=UTC), False),
+    ],
+)
+def test_t2_fix1_disable_after_utc_midnight_closes_date_still_current_in_west_zone(
+    tmp_path: Path, disable_at: datetime, closes_mar_9: bool
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    application = _app(tmp_path)
+    store = application.schedule_store
+    mar_8, mar_9 = date(2026, 3, 8), date(2026, 3, 9)
+    store.save_schedule(
+        DigestSchedule(enabled=True, time_of_day="08:00", timezone="UTC"),
+        at=disable_at - timedelta(days=3),
+    )
+    for day in (mar_8, mar_9):
+        _seed_usable_digest(application, day)
+        store.save_run(
+            ScheduledRun(
+                scheduled_date=day,
+                status="generated",
+                generation_attempts=1,
+                run_id=store.find_usable_run_id(day),
+            )
+        )
+
+    _put_at(application, disable_at, "08:00", enabled=False)
+    reenabled_at = disable_at + timedelta(minutes=1)
+    client = _client(_at(application, reenabled_at))
+    edit = {**SCHEDULE_BODY, "time": "08:00", "timezone": "America/New_York"}
+    assert client.put(BASE, json=edit).status_code == 200
+
+    assert store.get_run(mar_8).delivery_closed_at is None
+    if not closes_mar_9:
+        assert store.get_run(mar_9).delivery_closed_at is None
+        return
+    assert store.get_run(mar_9).delivery_closed_at == disable_at
+    outcomes = dispatch_scheduled(
+        application.db_path,
+        mar_9,
+        registry=ChannelRegistry({}),
+        admitted_at=reenabled_at,
+        renderers={},
+        now_fn=lambda: reenabled_at,
+    )
+    assert outcomes
+    assert {outcome.reason for outcome in outcomes} == {"schedule_disabled"}
+
+
+def test_t2_fix4_put_schedule_samples_now_inside_immediate_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    application = _app(tmp_path)
+    clock = [datetime(2026, 3, 10, 7, 59, 59, tzinfo=UTC)]
+    application = replace(
+        application,
+        delivery_runtime=replace(
+            application.delivery_runtime, now_fn=lambda: clock[0]
+        ),
+    )
+    application.schedule_store.save_schedule(
+        DigestSchedule(enabled=False, time_of_day="08:00", timezone="UTC"),
+        at=clock[0] - timedelta(days=1),
+    )
+    client = _client(application)
+    real_transaction = ScheduleStore.immediate_transaction
+
+    @contextmanager
+    def slow_transaction(self: ScheduleStore):
+        with real_transaction(self) as tx:
+            clock[0] = datetime(2026, 3, 10, 8, 0, 1, tzinfo=UTC)
+            yield tx
+
+    monkeypatch.setattr(ScheduleStore, "immediate_transaction", slow_transaction)
+    body = {**SCHEDULE_BODY, "time": "08:00", "timezone": "UTC"}
+
+    assert client.put(BASE, json=body).status_code == 200
+
+    saved = application.schedule_store.get_schedule()
+    assert saved.active_from == datetime(2026, 3, 11, 8, 0, tzinfo=UTC)
+    state = application.schedule_store.get_automation_state()
+    assert state.config_changed_at == datetime(2026, 3, 10, 8, 0, 1, tzinfo=UTC)

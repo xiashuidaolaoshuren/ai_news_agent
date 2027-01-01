@@ -70,12 +70,14 @@ def _effective_or_stored(
 def _blocks_future_slot(run: ScheduledRun | None) -> bool:
     if run is None:
         return False
-    if run.status in _BLOCKING_STATUSES:
+    if run.delivery_closed_at is not None or run.status in _BLOCKING_STATUSES:
         return True
     return run.status == "failed" and run.generation_attempts >= 2
 
 
 def _is_uncompleted_obligation(run: ScheduledRun) -> bool:
+    if run.delivery_closed_at is not None:
+        return False
     if run.status == "pending":
         return True
     return run.status == "failed" and run.generation_attempts < 2

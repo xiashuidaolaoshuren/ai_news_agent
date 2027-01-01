@@ -940,6 +940,8 @@ def _llm_failure_row(
 
 
 _CLEANUP_DB_TIMEOUT_SECONDS = 0.25
+# Before the worker deadline, ordinary write contention is worth waiting out.
+_PRE_WORKER_DB_TIMEOUT_SECONDS = 5.0
 
 
 def _bounded_store(
@@ -947,6 +949,7 @@ def _bounded_store(
     deadline: float | None,
     *,
     monotonic_fn: Callable[[], float] | None = None,
+    max_timeout: float = _CLEANUP_DB_TIMEOUT_SECONDS,
 ) -> ScheduleStore:
     """Build a cleanup store whose SQLite busy wait cannot outlive ``deadline``."""
     if deadline is None:
@@ -955,9 +958,19 @@ def _bounded_store(
     remaining = deadline - clock()
     if remaining <= 0:
         raise TimeoutError("cleanup deadline exceeded")
-    return ScheduleStore(
-        db_path, timeout=min(_CLEANUP_DB_TIMEOUT_SECONDS, remaining)
+    return ScheduleStore(db_path, timeout=min(max_timeout, remaining))
+
+
+def _unstarted_store(
+    db_path: Path, deadline: float | None, worker_deadline: float | None
+) -> ScheduleStore:
+    """Store for undoing an unadmitted attempt within the invocation budget."""
+    max_timeout = (
+        _PRE_WORKER_DB_TIMEOUT_SECONDS
+        if worker_deadline is not None and time.monotonic() < worker_deadline
+        else _CLEANUP_DB_TIMEOUT_SECONDS
     )
+    return _bounded_store(db_path, deadline, max_timeout=max_timeout)
 
 
 def _load_persisted_context(
@@ -1010,37 +1023,21 @@ def _restore_unstarted_attempt(
     db_path: Path,
     day: date,
     existing: ScheduledRun | None,
+    *,
+    deadline: float | None = None,
+    worker_deadline: float | None = None,
 ) -> None:
-    """Undo a generating row when disabled/closed before worker admission."""
-    store = ScheduleStore(db_path)
-    with store.immediate_transaction() as tx:
-        current = tx.get_run(day)
-        if current is None or current.status != "generating":
-            tx.commit()
-            return
-        if existing is not None:
-            tx.save_run(existing)
-        elif current.generation_attempts == 1:
-            assert tx._bound_conn is not None
-            if current.delivery_closed_at is None:
-                tx._bound_conn.execute(
-                    "DELETE FROM scheduled_runs WHERE scheduled_date = ? "
-                    "AND status = 'generating' AND generation_attempts = 1 "
-                    "AND delivery_closed_at IS NULL",
-                    (day.isoformat(),),
-                )
-            else:
-                tx.save_run(
-                    current.model_copy(
-                        update={
-                            "status": "pending",
-                            "generation_attempts": 0,
-                            "run_id": None,
-                            "reason": "schedule_disabled",
-                        }
-                    )
-                )
-        tx.commit()
+    """Undo a generating row when disabled/closed before worker admission.
+
+    Fails closed once the deadline passes or the lock cannot be had in time;
+    the next check reconciles the leftover generating row.
+    """
+    try:
+        _unstarted_store(
+            db_path, deadline, worker_deadline
+        ).restore_unstarted_generating_run(day, existing)
+    except (TimeoutError, sqlite3.OperationalError):
+        pass
 
 
 def _revert_unstarted_attempt(
@@ -1048,14 +1045,15 @@ def _revert_unstarted_attempt(
     day: date,
     existing: ScheduledRun | None,
     scheduled_for: datetime | None,
+    *,
+    deadline: float | None = None,
+    worker_deadline: float | None = None,
 ) -> None:
     """Undo a generating row written for a worker that was never admitted."""
-    store = ScheduleStore(db_path)
     if existing is not None:
-        store.save_run(existing.model_copy(update={"status": "missed"}))
-        return
-    store.save_run(
-        ScheduledRun(
+        row = existing.model_copy(update={"status": "missed"})
+    else:
+        row = ScheduledRun(
             scheduled_date=day,
             status="missed",
             generation_attempts=0,
@@ -1066,7 +1064,10 @@ def _revert_unstarted_attempt(
             juya_omitted_count=0,
             reason=None,
         )
-    )
+    try:
+        _unstarted_store(db_path, deadline, worker_deadline).save_run(row)
+    except (TimeoutError, sqlite3.OperationalError):
+        pass
 
 
 def _finish_failed(
@@ -1077,20 +1078,33 @@ def _finish_failed(
     reason: str,
     failed_sources: tuple[SourceKind, ...],
     omitted: int,
+    deadline: float | None = None,
 ) -> CheckOutcome:
     if row is not None:
-        store.save_run(
-            row.model_copy(
-                update={
-                    "status": "failed",
-                    "run_id": None,
-                    "reason": reason,
-                    "failed_sources": failed_sources,
-                    "juya_omitted_count": omitted,
-                }
-            )
+        failed = row.model_copy(
+            update={
+                "status": "failed",
+                "run_id": None,
+                "reason": reason,
+                "failed_sources": failed_sources,
+                "juya_omitted_count": omitted,
+            }
         )
+        if not store.finalize_failed_generating_run(day, failed):
+            return _generated_from_late_marker(store, day, deadline=deadline)
     return CheckOutcome("failed", reason=reason, scheduled_date=day)
+
+
+def _generated_from_late_marker(
+    store: ScheduleStore, day: date, *, deadline: float | None
+) -> CheckOutcome:
+    """Reconcile a digest that appeared while a failure was being recorded."""
+    marker = store.find_usable_run_id(day)
+    assert marker is not None
+    _save_generated_from_marker(
+        store.db_path, day, store.get_run(day), marker, deadline=deadline
+    )
+    return CheckOutcome("generated", scheduled_date=day, run_id=marker)
 
 
 def _reconcile_marker_and_finish(
@@ -1118,6 +1132,7 @@ def _reconcile_marker_and_finish(
             reason="timeout",
             failed_sources=(),
             omitted=0,
+            deadline=deadline,
         )
     if message is None or process_failed:
         return _finish_failed(
@@ -1127,6 +1142,7 @@ def _reconcile_marker_and_finish(
             reason="worker_crashed",
             failed_sources=(),
             omitted=0,
+            deadline=deadline,
         )
 
     error_stages: tuple[str, ...] = ()
@@ -1164,14 +1180,14 @@ def _reconcile_marker_and_finish(
             if row is not None and row.scheduled_for is not None
             else (base_row.scheduled_for if base_row is not None else None)
         )
-        store.save_run(
-            _llm_failure_row(
-                day=day,
-                existing=base_row,
-                scheduled_for=scheduled_for,
-                reason=worker_reason,
-            )
+        rolled_back = _llm_failure_row(
+            day=day,
+            existing=base_row,
+            scheduled_for=scheduled_for,
+            reason=worker_reason,
         )
+        if not store.finalize_failed_generating_run(day, rolled_back):
+            return _generated_from_late_marker(store, day, deadline=deadline)
         return CheckOutcome("failed", reason=worker_reason, scheduled_date=day)
     if worker_outcome == "done" and message is not None:
         raw_stages = message.get("error_stages")
@@ -1241,6 +1257,7 @@ def _reconcile_marker_and_finish(
             reason=reason,
             failed_sources=failed_sources,
             omitted=omitted,
+            deadline=deadline,
         )
 
     if worker_outcome == "error":
@@ -1254,6 +1271,7 @@ def _reconcile_marker_and_finish(
                 sorted(collect_connectors, key=lambda kind: kind.value)
             ),
             omitted=0,
+            deadline=deadline,
         )
     reason = _failure_reason(error_stages, tuple(collect_connectors))
     return _finish_failed(
@@ -1263,6 +1281,7 @@ def _reconcile_marker_and_finish(
         reason=reason,
         failed_sources=tuple(sorted(collect_connectors, key=lambda kind: kind.value)),
         omitted=0,
+        deadline=deadline,
     )
 
 
@@ -1318,15 +1337,17 @@ def _classify_or_recover(
                 bounded = _bounded_store(db_path, deadline)
                 row = bounded.get_run(day)
                 if row is not None:
-                    bounded.save_run(
-                        row.model_copy(
-                            update={
-                                "status": "failed",
-                                "run_id": None,
-                                "reason": "store_failed",
-                            }
-                        )
+                    failed = row.model_copy(
+                        update={
+                            "status": "failed",
+                            "run_id": None,
+                            "reason": "store_failed",
+                        }
                     )
+                    if not bounded.finalize_failed_generating_run(day, failed):
+                        return _generated_from_late_marker(
+                            bounded, day, deadline=deadline
+                        )
             except Exception:
                 pass
         if timed_out and not _has_budget(deadline):
@@ -1424,8 +1445,16 @@ def _reconcile_generating_rows(
                 "reason": "interrupted",
             }
         )
-        store.save_run(updated)
+        if store.finalize_failed_generating_run(run_day, updated):
+            current = store.get_run(run_day)
+            assert current is not None
+            runs[run_day] = current
+            continue
+        marker = store.find_usable_run_id(run_day)
+        assert marker is not None
+        updated = _save_generated_from_marker(db_path, run_day, run, marker)
         runs[run_day] = updated
+        recovered[run_day] = updated
     return runs, recovered
 
 
@@ -1578,59 +1607,69 @@ def _run_generation_check(
     start_now = _require_aware(now_fn() if now_fn is not None else now)
     now_utc = start_now
     abort_outcome: CheckOutcome | None = None
-    tx_store = (
-        ScheduleStore(db)
-        if time.monotonic() >= worker_deadline
-        else _bounded_store(db, deadline)
+    now_mono = time.monotonic()
+    remaining = max(0.0, deadline - now_mono)
+    # Past the deadline the transaction still runs, but never waits for a lock.
+    tx_timeout = min(
+        _PRE_WORKER_DB_TIMEOUT_SECONDS
+        if now_mono < worker_deadline
+        else _CLEANUP_DB_TIMEOUT_SECONDS,
+        remaining,
     )
-    with tx_store.immediate_transaction() as tx:
-        tx_schedule = tx.get_schedule()
-        if tx_schedule is None:
-            abort_outcome = CheckOutcome("not_due", reason="no_schedule")
-        elif not tx_schedule.enabled:
-            abort_outcome = CheckOutcome("not_due", reason="disabled")
-        elif not can_start(tx_schedule, day, start_now):
-            missed_runs = dict(tx.list_runs())
-            if day not in missed_runs:
-                missed_runs[day] = ScheduledRun(
-                    scheduled_date=day,
-                    status="pending",
-                    generation_attempts=0,
-                    scheduled_for=target.scheduled_for,
-                )
-            for missed_row in missed_run_rows(tx_schedule, missed_runs, start_now).values():
-                tx.save_run(missed_row)
-            tx.commit()
-            abort_outcome = CheckOutcome("not_due", reason="not_due")
-        else:
-            tx_runs = tx.list_runs()
-            tx_existing = tx_runs.get(day)
-            tx_target = due_target(tx_schedule, tx_runs, start_now)
-            if (
-                (tx_existing is not None and tx_existing.delivery_closed_at is not None)
-                or tx_target is None
-                or tx_target.scheduled_date != day
-            ):
+    try:
+        with ScheduleStore(db, timeout=tx_timeout).immediate_transaction() as tx:
+            tx_schedule = tx.get_schedule()
+            if tx_schedule is None:
+                abort_outcome = CheckOutcome("not_due", reason="no_schedule")
+            elif not tx_schedule.enabled:
+                abort_outcome = CheckOutcome("not_due", reason="disabled")
+            elif not can_start(tx_schedule, day, start_now):
+                missed_runs = dict(tx.list_runs())
+                if day not in missed_runs:
+                    missed_runs[day] = ScheduledRun(
+                        scheduled_date=day,
+                        status="pending",
+                        generation_attempts=0,
+                        scheduled_for=target.scheduled_for,
+                    )
+                for missed_row in missed_run_rows(tx_schedule, missed_runs, start_now).values():
+                    tx.save_run(missed_row)
+                tx.commit()
                 abort_outcome = CheckOutcome("not_due", reason="not_due")
             else:
-                existing = tx_existing
-                attempts = (
-                    tx_existing.generation_attempts if tx_existing is not None else 0
-                ) + 1
-                tx.save_run(
-                    ScheduledRun(
-                        scheduled_date=day,
-                        status="generating",
-                        generation_attempts=attempts,
-                        run_id=None,
-                        scheduled_for=tx_target.scheduled_for,
-                        collected_at=start_now,
-                        failed_sources=(),
-                        juya_omitted_count=0,
-                        reason=None,
+                tx_runs = tx.list_runs()
+                tx_existing = tx_runs.get(day)
+                tx_target = due_target(tx_schedule, tx_runs, start_now)
+                if (
+                    (tx_existing is not None and tx_existing.delivery_closed_at is not None)
+                or tx.find_usable_run_id(day) is not None
+                    or tx_target is None
+                    or tx_target.scheduled_date != day
+                ):
+                    abort_outcome = CheckOutcome("not_due", reason="not_due")
+                else:
+                    existing = tx_existing
+                    attempts = (
+                        tx_existing.generation_attempts if tx_existing is not None else 0
+                    ) + 1
+                    tx.save_run(
+                        ScheduledRun(
+                            scheduled_date=day,
+                            status="generating",
+                            generation_attempts=attempts,
+                            run_id=None,
+                            scheduled_for=tx_target.scheduled_for,
+                            collected_at=start_now,
+                            failed_sources=(),
+                            juya_omitted_count=0,
+                            reason=None,
+                        )
                     )
-                )
-                tx.commit()
+                    tx.commit()
+    except (TimeoutError, sqlite3.OperationalError):
+        if time.monotonic() < worker_deadline:
+            raise
+        return CheckOutcome("failed", reason="timeout", scheduled_date=day)
     if abort_outcome is not None:
         return abort_outcome
 
@@ -1683,10 +1722,47 @@ def _run_generation_check(
                 previous_row=existing,
                 deadline=deadline,
             )
-        admit_now = _require_aware(now_fn() if now_fn is not None else now)
-        admit_store = _bounded_store(db, deadline)
-        admit_schedule = admit_store.get_schedule()
-        admit_run = admit_store.get_run(day)
+        admit_schedule: DigestSchedule | None = None
+        admit_run: ScheduledRun | None = None
+        admit_error = time.monotonic() >= worker_deadline
+        if not admit_error:
+            try:
+                admit_schedule = _bounded_store(
+                    db, worker_deadline, max_timeout=_PRE_WORKER_DB_TIMEOUT_SECONDS
+                ).get_schedule()
+                admit_run = _bounded_store(
+                    db, worker_deadline, max_timeout=_PRE_WORKER_DB_TIMEOUT_SECONDS
+                ).get_run(day)
+            except (TimeoutError, sqlite3.OperationalError):
+                admit_error = True
+        if admit_error:
+            try:
+                admit_send.close()
+            except Exception:
+                pass
+            _stop_worker(proc, deadline=stop_deadline)
+            try:
+                result_recv.close()
+            except Exception:
+                pass
+            if time.monotonic() >= worker_deadline:
+                return _classify_or_recover(
+                    db,
+                    day,
+                    None,
+                    process_failed=True,
+                    timed_out=True,
+                    previous_row=existing,
+                    deadline=deadline,
+                )
+            _restore_unstarted_attempt(
+                db,
+                day,
+                existing,
+                deadline=deadline,
+                worker_deadline=worker_deadline,
+            )
+            return CheckOutcome("failed", reason="store_failed", scheduled_date=day)
         if (
             admit_schedule is None
             or not admit_schedule.enabled
@@ -1701,13 +1777,21 @@ def _run_generation_check(
                 result_recv.close()
             except Exception:
                 pass
-            _restore_unstarted_attempt(db, day, existing)
+            _restore_unstarted_attempt(
+                db,
+                day,
+                existing,
+                deadline=deadline,
+                worker_deadline=worker_deadline,
+            )
             return CheckOutcome(
                 "not_due",
                 reason="disabled"
                 if admit_schedule is None or not admit_schedule.enabled
                 else "not_due",
             )
+        # Sampled after the admission reads: a slow read may cross midnight.
+        admit_now = _require_aware(now_fn() if now_fn is not None else now)
         if not can_start(admit_schedule, day, admit_now):
             try:
                 admit_send.close()
@@ -1718,7 +1802,14 @@ def _run_generation_check(
                 result_recv.close()
             except Exception:
                 pass
-            _revert_unstarted_attempt(db, day, existing, target.scheduled_for)
+            _revert_unstarted_attempt(
+                db,
+                day,
+                existing,
+                target.scheduled_for,
+                deadline=deadline,
+                worker_deadline=worker_deadline,
+            )
             return CheckOutcome("not_due", reason="not_due")
         try:
             admit_send.send_bytes(b"1")

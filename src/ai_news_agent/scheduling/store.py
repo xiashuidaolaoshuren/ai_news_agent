@@ -148,16 +148,22 @@ def _find_usable_run_id_on_conn(conn: sqlite3.Connection, day: date) -> int | No
 def _close_dates_for_disable(
     conn: sqlite3.Connection, old_timezone: str, when: datetime
 ) -> None:
-    """Cancel pending/retryable slots and durably close active dates on disable."""
-    affected = _affected_disable_dates(old_timezone, when)
+    """Cancel pending/retryable slots and durably close active dates on disable.
+
+    The saved timezone may have been edited after work was created, so the
+    floor also covers the date still current in the westernmost (UTC-12) zone.
+    """
+    min_date = min(
+        min(_affected_disable_dates(old_timezone, when)),
+        (when - timedelta(hours=12)).date(),
+    )
+    min_text = min_date.isoformat()
     when_text = _format_instant(when)
     has_deliveries = _table_exists(conn, "delivery_records")
-    has_runs = _table_exists(conn, "scheduled_runs")
 
     if has_deliveries:
-        placeholders = ", ".join("?" for _ in affected)
         conn.execute(
-            f"""
+            """
             UPDATE delivery_records SET
               status = 'cancelled',
               next_attempt_at = NULL,
@@ -165,43 +171,59 @@ def _close_dates_for_disable(
               error_summary = 'schedule_disabled'
             WHERE kind = 'scheduled'
               AND status IN ('pending', 'retryable')
-              AND scheduled_date IN ({placeholders})
+              AND scheduled_date >= ?
             """,
-            (when_text, *(day.isoformat() for day in affected)),
+            (when_text, min_text),
         )
 
-    if not has_runs:
+    if not _table_exists(conn, "scheduled_runs"):
         return
 
-    for day in affected:
-        day_text = day.isoformat()
+    day_texts = {
+        str(row[0])
+        for row in conn.execute(
+            """
+            SELECT scheduled_date FROM scheduled_runs
+            WHERE scheduled_date >= ? AND status IN ('generated', 'generating')
+            """,
+            (min_text,),
+        )
+    }
+    if has_deliveries:
+        day_texts.update(
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT scheduled_date FROM delivery_records
+                WHERE kind = 'scheduled'
+                  AND scheduled_date >= ?
+                  AND status IN ('pending', 'retryable', 'submitting', 'accepted', 'unknown', 'cancelled')
+                """,
+                (min_text,),
+            )
+        )
+    if _runs_has_scheduled_date(conn):
+        day_texts.update(
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT r.scheduled_date
+                FROM runs r
+                JOIN digests d ON d.run_id = r.id
+                WHERE r.scheduled_date >= ?
+                  AND EXISTS (
+                    SELECT 1 FROM digest_entries de WHERE de.digest_id = d.id
+                  )
+                """,
+                (min_text,),
+            )
+        )
+
+    for day_text in sorted(day_texts):
         run_row = conn.execute(
-            "SELECT status, delivery_closed_at FROM scheduled_runs WHERE scheduled_date = ?",
+            "SELECT 1 FROM scheduled_runs WHERE scheduled_date = ?",
             (day_text,),
         ).fetchone()
-        marker_run_id = _find_usable_run_id_on_conn(conn, day)
-        has_delivery_work = False
-        if has_deliveries:
-            has_delivery_work = (
-                conn.execute(
-                    """
-                    SELECT 1 FROM delivery_records
-                    WHERE kind = 'scheduled'
-                      AND scheduled_date = ?
-                      AND status IN ('pending', 'retryable', 'submitting', 'accepted', 'unknown', 'cancelled')
-                    LIMIT 1
-                    """,
-                    (day_text,),
-                ).fetchone()
-                is not None
-            )
-        should_close = (
-            (run_row is not None and run_row[0] in ("generated", "generating"))
-            or marker_run_id is not None
-            or has_delivery_work
-        )
-        if not should_close:
-            continue
         if run_row is not None:
             conn.execute(
                 """
@@ -211,7 +233,9 @@ def _close_dates_for_disable(
                 """,
                 (when_text, day_text),
             )
-        elif marker_run_id is not None:
+            continue
+        marker_run_id = _find_usable_run_id_on_conn(conn, _as_date(day_text))
+        if marker_run_id is not None:
             conn.execute(
                 """
                 INSERT INTO scheduled_runs (
@@ -455,6 +479,79 @@ class ScheduleStore:
                     _format_instant(run.delivery_closed_at),
                 ),
             )
+
+    def restore_unstarted_generating_run(
+        self, day: date | str, previous: ScheduledRun | None
+    ) -> None:
+        """Undo the ``generating`` row of a worker that never started.
+
+        ``previous`` is restored verbatim (without it, the first-attempt row is
+        deleted), so a disable that raced admission leaves no closure behind.
+        Nothing changes once a usable digest or a delivery record exists.
+        """
+        day_value = _as_date(day)
+        with self.immediate_transaction() as tx:
+            current = tx.get_run(day_value)
+            if (
+                current is None
+                or current.status != "generating"
+                or tx.find_usable_run_id(day_value) is not None
+                or tx._has_scheduled_deliveries(day_value)
+                or (previous is None and current.generation_attempts != 1)
+            ):
+                return
+            with tx._conn(write=True) as conn:
+                conn.execute(
+                    "DELETE FROM scheduled_runs WHERE scheduled_date = ?",
+                    (day_value.isoformat(),),
+                )
+            if previous is not None:
+                tx.save_run(previous)
+            tx.commit()
+
+    def finalize_failed_generating_run(
+        self, day: date | str, updated: ScheduledRun
+    ) -> bool:
+        """Save the outcome of a generation that produced no digest.
+
+        Returns False without writing when a usable digest exists, so the caller
+        can reconcile it. A ``generating`` row ending ``failed`` or ``missed``
+        with nothing to deliver also drops its closure, so a later activation
+        may still generate for that date.
+        """
+        day_value = _as_date(day)
+        with self.immediate_transaction() as tx:
+            if tx.find_usable_run_id(day_value) is not None:
+                return False
+            current = tx.get_run(day_value)
+            reopen = (
+                current is not None
+                and current.status == "generating"
+                and updated.status in ("failed", "missed")
+                and updated.run_id is None
+                and not tx._has_scheduled_deliveries(day_value)
+            )
+            tx.save_run(updated)
+            if reopen:
+                with tx._conn(write=True) as conn:
+                    conn.execute(
+                        "UPDATE scheduled_runs SET delivery_closed_at = NULL "
+                        "WHERE scheduled_date = ?",
+                        (day_value.isoformat(),),
+                    )
+            tx.commit()
+        return True
+
+    def _has_scheduled_deliveries(self, day: date) -> bool:
+        with self._conn() as conn:
+            if not _table_exists(conn, "delivery_records"):
+                return False
+            row = conn.execute(
+                "SELECT 1 FROM delivery_records "
+                "WHERE kind = 'scheduled' AND scheduled_date = ? LIMIT 1",
+                (day.isoformat(),),
+            ).fetchone()
+        return row is not None
 
     # -- delivery channels ------------------------------------------------
 
