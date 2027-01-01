@@ -47,9 +47,9 @@ Python paths are under `src/ai_news_agent/`. Created paths are provisional.
 |------|------|---------------|----------------|
 | T1 | `docs/superpowers/specs/2026-12-30-reliable-local-digest-delivery-design.md` | modify | Record spike results |
 | T2 | `repositories/digest_store.py`, `app/fake_runtime_db.py` | modify | Schema 7 and v6 backup cleanup |
-| T2 | `scheduling/models.py`, `scheduling/store.py`, `scheduling/runner.py` | modify | Delivery-closed date, automation state, execution rows, concurrent generation guard on disable |
+| T2 | `scheduling/models.py`, `scheduling/store.py`, `scheduling/runner.py`, `scheduling/timing.py` | modify | Delivery-closed date, automation state, execution rows, concurrent generation guard on disable, closed-date slot blocking |
 | T2 | `delivery/dispatch.py`, `api/routers/schedule.py` | modify | Disable cancels today's delivery |
-| T2 | `tests/test_schema_migration.py`, `tests/test_delivery_dispatch.py`, `tests/test_api_schedule.py`, `tests/test_scheduled_store.py`, `tests/test_scheduled_runner.py`, `tests/test_history_store.py`, `tests/test_research_store.py`, `tests/test_source_settings.py` | modify | Schema 7, cancel-on-disable, and schema-version expectations |
+| T2 | `tests/test_schema_migration.py`, `tests/test_delivery_dispatch.py`, `tests/test_api_schedule.py`, `tests/test_scheduled_store.py`, `tests/test_scheduled_runner.py`, `tests/test_scheduled_timing.py`, `tests/test_history_store.py`, `tests/test_research_store.py`, `tests/test_source_settings.py` | modify | Schema 7, cancel-on-disable, and schema-version expectations |
 | T3 | `scheduling/triggers.py`, `tests/test_scheduled_triggers.py` | create | Trigger times, coverage, identity |
 | T4 | `scheduling/inspection.py`, `tests/test_task_inspection.py`, `tests/fixtures/task_*.xml` | create | Read the installed task |
 | T5 | `scheduling/setup_script.py`, `tests/test_setup_script.py`, `README.md`, ADR-0017 | modify | v2 triggers and upgrade |
@@ -242,3 +242,4 @@ Follow the slices and **Blocked by**, not task numbers: T8 (coverage notices) si
 |------|--------|------|
 | 2026-12-31 | Initial plan | — |
 | 2026-12-31 | T2: guard concurrent generation admission on disable; cover schema-7 fake backup cleanup and affected store tests | File map |
+| 2026-12-31 | T2: add scheduling/timing.py and tests/test_scheduled_timing.py so closed-date slot blocking matches runner and dry_run | File map |
