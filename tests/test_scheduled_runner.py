@@ -5180,3 +5180,72 @@ def test_t2_fix5_disable_during_failed_worker_then_reenable_for_future_time_gene
     )
     assert channels["email"].sent == []
     assert store.get_run(day).delivery_closed_at == now
+
+
+# --- T2 round 2: reconciliation stays within the invocation deadline ---
+
+
+@pytest.mark.parametrize("has_digest", [False, True])
+@pytest.mark.parametrize("expired", [False, True])
+def test_t2_r2_reconcile_generating_rows_respects_invocation_deadline(
+    tmp_path: Path, monkeypatch, has_digest: bool, expired: bool
+) -> None:
+    import sqlite3
+    import time as _time
+
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    store = ScheduleStore(db_path)
+    if has_digest:
+        _persist_committed_bundle(db_path, day=day)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generating",
+            generation_attempts=1,
+            scheduled_for=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        )
+    )
+
+    # A reserved lock lets reconciliation read but not write.
+    locker = sqlite3.connect(db_path)
+    locker.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+    requested: list[float] = []
+
+    def spy_connect(*args, **kwargs):  # noqa: ANN002, ANN003
+        if "timeout" in kwargs:
+            requested.append(kwargs["timeout"])
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", spy_connect)
+    timeout_seconds = 1.0
+    started = _time.monotonic()
+    try:
+        outcome = run_scheduled_check(
+            db_path,
+            now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC),
+            invocation_started=started - (5.0 if expired else 0.0),
+            timeout_seconds=timeout_seconds,
+            composition=github_digest_composition,
+        )
+        elapsed = _time.monotonic() - started
+    finally:
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+        locker.rollback()
+        locker.close()
+
+    assert requested
+    assert max(requested) <= (0.25 if expired else timeout_seconds)
+    assert elapsed < 3.0
+    assert outcome.status == "failed"
+    assert outcome.reason == "timeout"
+    assert _read_counter(db_path, "collect") == 0
+    row = store.get_run(day)
+    assert row is not None
+    assert row.status == "generating"

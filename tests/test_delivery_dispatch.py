@@ -4373,3 +4373,125 @@ def test_t2_fix6_disable_during_now_fn_blocks_send_without_charging_attempt(
     assert slot.error_summary == "schedule_disabled"
     assert slot.attempt_count == 1
     assert slot.next_attempt_at is None
+
+
+# --- T2 round 2: the final gate must judge the clock after its lock wait ---
+
+
+def _advance_clock_while_gate_waits(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, to: datetime
+) -> None:
+    """Move ``clock`` to ``to`` once the final send gate holds its write lock."""
+    from contextlib import contextmanager
+
+    from ai_news_agent.delivery import dispatch
+
+    real_gate = dispatch._final_send_gate
+    real_transaction = ScheduleStore.immediate_transaction
+    in_gate = [False]
+
+    @contextmanager
+    def delayed_transaction(self: ScheduleStore) -> Any:
+        with real_transaction(self) as tx:
+            if in_gate[0]:
+                clock.set(to)
+            yield tx
+
+    def gate(*args: Any, **kwargs: Any) -> Any:
+        in_gate[0] = True
+        try:
+            return real_gate(*args, **kwargs)
+        finally:
+            in_gate[0] = False
+
+    monkeypatch.setattr(ScheduleStore, "immediate_transaction", delayed_transaction)
+    monkeypatch.setattr(dispatch, "_final_send_gate", gate)
+
+
+def test_t2_r2_retry_crossing_midnight_during_final_send_gate_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-r2-midnight.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    before = datetime(2026, 12, 26, 23, 59, 59, 950_000, tzinfo=UTC)
+    after = datetime(2026, 12, 27, 0, 0, 0, 50_000, tzinfo=UTC)
+    t0 = datetime(2026, 12, 26, 23, 30, tzinfo=UTC)
+    seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=t0))
+    _run_id, digest_id, _digest, _run = seed_digest(db_path, day=DAY)
+    store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=DAY,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="retryable",
+            attempt_count=1,
+            created_at=t0,
+            updated_at=t0,
+            last_attempt_at=t0,
+            next_attempt_at=t0 + timedelta(minutes=15),
+            error_summary="temporary_failure",
+        )
+    )
+    clock = FakeClock(before)
+    _advance_clock_while_gate_waits(monkeypatch, clock, after)
+    channel = FakeChannel(identity="fp-email")
+
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": channel}),
+        admitted_at=before,
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+    )
+
+    assert channel.sent == []
+    (outcome,) = scheduled_outcomes(outcomes)
+    assert outcome.status == "failed"
+    assert outcome.reason == "retry_window_closed"
+    slot = store.get_scheduled_delivery(DAY, "email")
+    assert slot is not None
+    assert slot.status == "failed"
+    assert slot.attempt_count == 1
+    assert slot.next_attempt_at is None
+    assert slot.updated_at == after
+
+
+def test_t2_r2_admitted_initial_send_survives_midnight_during_final_send_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-r2-admitted.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    before = datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 27, 0, 0, 1, tzinfo=UTC)
+    seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=before))
+    seed_digest(db_path, day=DAY)
+    clock = FakeClock(before)
+    _advance_clock_while_gate_waits(monkeypatch, clock, after)
+    channel = FakeChannel(identity="fp-email")
+
+    dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": channel}),
+        admitted_at=before,
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+    )
+
+    assert len(channel.sent) == 1
+    slot = store.get_scheduled_delivery(DAY, "email")
+    assert slot is not None
+    assert slot.status == "accepted"

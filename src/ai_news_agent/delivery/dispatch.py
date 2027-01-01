@@ -567,7 +567,7 @@ def _final_send_gate(
     destination_fingerprint: str,
     is_retry: bool,
     admitted: datetime,
-    now_boundary: datetime,
+    now_fn: Callable[[], datetime],
     deadline: float | None,
     monotonic_fn: Callable[[], float] | None,
 ) -> DispatchOutcome | None:
@@ -575,6 +575,11 @@ def _final_send_gate(
 
     Returns None when the send may proceed, otherwise the outcome of the claim
     that was released. The transaction ends before any provider I/O.
+
+    A retry is judged against the clock read after the lock is held, because the
+    wait for it can cross midnight. A first attempt keeps ``admitted``.
+    ``now_fn`` runs inside the write transaction, so it must not write to the
+    database.
     """
     with store.immediate_transaction() as tx:
         current = tx.get_delivery(claimed_id)
@@ -584,6 +589,7 @@ def _final_send_gate(
             or current.attempt_count != claimed_attempt
         ):
             return _skip(name, "not_eligible", day=scheduled_date)
+        gate_now = _require_aware(now_fn(), "now_fn()")
 
         def undo(outcome: DispatchOutcome) -> DispatchOutcome:
             _undo_claim_tx(tx, claimed_id, claimed_attempt, previous)
@@ -592,7 +598,7 @@ def _final_send_gate(
 
         def cancel(reason: str) -> DispatchOutcome:
             record = _cancel_claim_tx(
-                tx, claimed_id, claimed_attempt, previous, now_boundary, reason=reason
+                tx, claimed_id, claimed_attempt, previous, gate_now, reason=reason
             )
             tx.commit()
             return _cancelled_outcome(
@@ -632,13 +638,13 @@ def _final_send_gate(
         if config.confirmed_at is None:
             return undo(_skip(name, "unconfirmed", day=scheduled_date))
         if is_retry:
-            if not can_start(schedule, scheduled_date, now_boundary):
+            if not can_start(schedule, scheduled_date, gate_now):
                 failed_record = _fail_claim_tx(
                     tx,
                     claimed_id,
                     claimed_attempt,
                     previous,
-                    now_boundary,
+                    gate_now,
                     "retry_window_closed",
                 )
                 tx.commit()
@@ -648,7 +654,7 @@ def _final_send_gate(
             if (
                 previous is not None
                 and previous.next_attempt_at is not None
-                and now_boundary < previous.next_attempt_at
+                and gate_now < previous.next_attempt_at
             ):
                 return undo(_skip(name, "retry_wait", day=scheduled_date))
         elif not can_start(schedule, scheduled_date, admitted):
@@ -1412,7 +1418,7 @@ def dispatch_scheduled(
                 destination_fingerprint=destination.fingerprint,
                 is_retry=is_retry,
                 admitted=admitted,
-                now_boundary=now_boundary,
+                now_fn=now_fn,
                 deadline=deadline,
                 monotonic_fn=monotonic_fn,
             )

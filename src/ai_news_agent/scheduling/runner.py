@@ -974,7 +974,11 @@ def _unstarted_store(
 
 
 def _load_persisted_context(
-    db_path: Path, run_id: int, *, deadline: float | None = None
+    db_path: Path,
+    run_id: int,
+    *,
+    deadline: float | None = None,
+    max_timeout: float = _CLEANUP_DB_TIMEOUT_SECONDS,
 ) -> Any | None:
     if deadline is None:
         digest_store = DigestStore(db_path)
@@ -985,9 +989,7 @@ def _load_persisted_context(
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("cleanup deadline exceeded")
-    conn = sqlite3.connect(
-        db_path, timeout=min(_CLEANUP_DB_TIMEOUT_SECONDS, remaining)
-    )
+    conn = sqlite3.connect(db_path, timeout=min(max_timeout, remaining))
     try:
         conn.row_factory = sqlite3.Row
         digest_store = DigestStore(db_path, conn=conn)
@@ -1364,9 +1366,16 @@ def _save_generated_from_marker(
     marker: int,
     *,
     deadline: float | None = None,
+    worker_deadline: float | None = None,
 ) -> ScheduledRun:
-    store = _bounded_store(db_path, deadline)
-    context = _load_persisted_context(db_path, marker, deadline=deadline)
+    max_timeout = (
+        _PRE_WORKER_DB_TIMEOUT_SECONDS
+        if worker_deadline is not None and time.monotonic() < worker_deadline
+        else _CLEANUP_DB_TIMEOUT_SECONDS
+    )
+    context = _load_persisted_context(
+        db_path, marker, deadline=deadline, max_timeout=max_timeout
+    )
     failed_sources: tuple[SourceKind, ...] = ()
     omitted = 0
     collected_at = row.collected_at if row is not None else None
@@ -1400,15 +1409,45 @@ def _save_generated_from_marker(
                 "collected_at": collected_at,
             }
         )
-    store.save_run(updated)
+    _bounded_store(db_path, deadline, max_timeout=max_timeout).save_run(updated)
     return updated
 
 
 def _reconcile_generating_rows(
-    db_path: Path, *, today: date
+    db_path: Path,
+    *,
+    today: date,
+    deadline: float | None = None,
+    worker_deadline: float | None = None,
 ) -> tuple[dict[date, ScheduledRun], dict[date, ScheduledRun]]:
-    store = ScheduleStore(db_path)
-    runs = store.list_runs()
+    def store() -> ScheduleStore:
+        # Rebuilt per operation so each lock wait gets only the budget left.
+        # Past the deadline it still runs, but never waits for a lock.
+        if deadline is None:
+            return ScheduleStore(db_path)
+        now_mono = time.monotonic()
+        max_timeout = (
+            _PRE_WORKER_DB_TIMEOUT_SECONDS
+            if worker_deadline is not None and now_mono < worker_deadline
+            else _CLEANUP_DB_TIMEOUT_SECONDS
+        )
+        return ScheduleStore(
+            db_path, timeout=max(0.0, min(max_timeout, deadline - now_mono))
+        )
+
+    def save_from_marker(
+        day: date, row: ScheduledRun, marker: int
+    ) -> ScheduledRun:
+        return _save_generated_from_marker(
+            db_path,
+            day,
+            row,
+            marker,
+            deadline=deadline,
+            worker_deadline=worker_deadline,
+        )
+
+    runs = store().list_runs()
     recovered: dict[date, ScheduledRun] = {}
     for run_day, run in list(runs.items()):
         if (
@@ -1417,17 +1456,15 @@ def _reconcile_generating_rows(
             and run.collected_at is None
             and run.run_id is not None
         ):
-            updated = _save_generated_from_marker(
-                db_path, run_day, run, run.run_id
-            )
+            updated = save_from_marker(run_day, run, run.run_id)
             runs[run_day] = updated
             recovered[run_day] = updated
             continue
         if run.status not in ("generating", "failed", "pending"):
             continue
-        marker = store.find_usable_run_id(run_day)
+        marker = store().find_usable_run_id(run_day)
         if marker is not None:
-            updated = _save_generated_from_marker(db_path, run_day, run, marker)
+            updated = save_from_marker(run_day, run, marker)
             runs[run_day] = updated
             recovered[run_day] = updated
             continue
@@ -1445,14 +1482,14 @@ def _reconcile_generating_rows(
                 "reason": "interrupted",
             }
         )
-        if store.finalize_failed_generating_run(run_day, updated):
-            current = store.get_run(run_day)
+        if store().finalize_failed_generating_run(run_day, updated):
+            current = store().get_run(run_day)
             assert current is not None
             runs[run_day] = current
             continue
-        marker = store.find_usable_run_id(run_day)
+        marker = store().find_usable_run_id(run_day)
         assert marker is not None
-        updated = _save_generated_from_marker(db_path, run_day, run, marker)
+        updated = save_from_marker(run_day, run, marker)
         runs[run_day] = updated
         recovered[run_day] = updated
     return runs, recovered
@@ -1553,9 +1590,18 @@ def _run_generation_check(
     if not schedule.enabled:
         return CheckOutcome("not_due", reason="disabled")
 
-    runs, recovered = _reconcile_generating_rows(
-        db, today=now_utc.astimezone(ZoneInfo(schedule.timezone)).date()
-    )
+    try:
+        runs, recovered = _reconcile_generating_rows(
+            db,
+            today=now_utc.astimezone(ZoneInfo(schedule.timezone)).date(),
+            deadline=deadline,
+            worker_deadline=worker_deadline,
+        )
+    except (TimeoutError, sqlite3.OperationalError):
+        if time.monotonic() < worker_deadline:
+            raise
+        # Whatever was not reconciled is picked up by the next check.
+        return CheckOutcome("failed", reason="timeout")
     _mark_missed_dates(db, schedule, runs, now_utc)
     # Sample a fresh instant after reconciliation/bookkeeping so a database
     # wait that crosses midnight cannot admit a prior-day attempt later.
