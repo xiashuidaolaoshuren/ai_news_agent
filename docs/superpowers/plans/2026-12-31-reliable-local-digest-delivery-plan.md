@@ -46,10 +46,10 @@ Python paths are under `src/ai_news_agent/`. Created paths are provisional.
 | Task | Path | Create/modify | Responsibility |
 |------|------|---------------|----------------|
 | T1 | `docs/superpowers/specs/2026-12-30-reliable-local-digest-delivery-design.md` | modify | Record spike results |
-| T2 | `repositories/digest_store.py` | modify | Schema 7 |
-| T2 | `scheduling/models.py`, `scheduling/store.py` | modify | Delivery-closed date, automation state, execution rows |
+| T2 | `repositories/digest_store.py`, `app/fake_runtime_db.py` | modify | Schema 7 and v6 backup cleanup |
+| T2 | `scheduling/models.py`, `scheduling/store.py`, `scheduling/runner.py` | modify | Delivery-closed date, automation state, execution rows, concurrent generation guard on disable |
 | T2 | `delivery/dispatch.py`, `api/routers/schedule.py` | modify | Disable cancels today's delivery |
-| T2 | `tests/test_schema_migration.py`, `tests/test_delivery_dispatch.py`, `tests/test_api_schedule.py` | modify | |
+| T2 | `tests/test_schema_migration.py`, `tests/test_delivery_dispatch.py`, `tests/test_api_schedule.py`, `tests/test_scheduled_store.py`, `tests/test_scheduled_runner.py`, `tests/test_history_store.py`, `tests/test_research_store.py`, `tests/test_source_settings.py` | modify | Schema 7, cancel-on-disable, and schema-version expectations |
 | T3 | `scheduling/triggers.py`, `tests/test_scheduled_triggers.py` | create | Trigger times, coverage, identity |
 | T4 | `scheduling/inspection.py`, `tests/test_task_inspection.py`, `tests/fixtures/task_*.xml` | create | Read the installed task |
 | T5 | `scheduling/setup_script.py`, `tests/test_setup_script.py`, `README.md`, ADR-0017 | modify | v2 triggers and upgrade |
@@ -80,7 +80,7 @@ Follow the slices and **Blocked by**, not task numbers: T8 (coverage notices) si
 
 #### T1 — Windows trigger spike
 
-- [ ] **Do:** With the owner's go-ahead, register a throwaway task against an isolated database and confirm the Windows behavior the design relies on.
+- [x] **Do:** With the owner's go-ahead, register a throwaway task against an isolated database and confirm the Windows behavior the design relies on.
 - **Category:** other — live verification spike
 - **Produces:** results in the spec: UTC-anchored daily triggers keep their UTC instant across a Windows timezone change and export with it; an `AtLogOn` trigger with a 60-second delay registers without elevation; the registration date can be set and read back; exported XML from a standard account. Sample XML saved as T4 fixtures, with account names replaced.
 - **Acceptance:** Each item is recorded as confirmed, refuted or not tested. If UTC triggers or unelevated logon registration fail, stop and return to design review. The test task is removed and no other task is touched.
@@ -241,3 +241,4 @@ Follow the slices and **Blocked by**, not task numbers: T8 (coverage notices) si
 | Date | Change | Kind |
 |------|--------|------|
 | 2026-12-31 | Initial plan | — |
+| 2026-12-31 | T2: guard concurrent generation admission on disable; cover schema-7 fake backup cleanup and affected store tests | File map |
