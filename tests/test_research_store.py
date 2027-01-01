@@ -195,8 +195,8 @@ def test_fresh_and_v4_databases_gain_research_records(tmp_path: Path) -> None:
     DigestStore(upgraded).init_schema()
 
     for db_path in (fresh, upgraded):
-        assert SCHEMA_VERSION == "6"
-        assert _stored_schema_version(db_path) == "6"
+        assert SCHEMA_VERSION == "7"
+        assert _stored_schema_version(db_path) == "7"
         assert "research_records" in _table_names(db_path)
         keys = _foreign_keys(db_path, "research_records")
         assert any(
@@ -208,7 +208,7 @@ def test_fresh_and_v4_databases_gain_research_records(tmp_path: Path) -> None:
     assert kept is not None
     assert kept.status == "active"
     DigestStore(upgraded).init_schema()
-    assert _stored_schema_version(upgraded) == "6"
+    assert _stored_schema_version(upgraded) == "7"
 
 
 class _FailingV5Store(DigestStore):
@@ -257,7 +257,7 @@ def test_failed_v5_migration_leaves_database_usable_at_v4(tmp_path: Path) -> Non
         kept = SessionStore(db_path).get_request("sess-v4", "req-v4")
         assert kept is not None
         DigestStore(db_path).init_schema()
-        assert _stored_schema_version(db_path) == "6"
+        assert _stored_schema_version(db_path) == "7"
         assert "research_records" in _table_names(db_path)
 
 

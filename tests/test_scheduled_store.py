@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
@@ -1205,3 +1205,350 @@ def test_scheduled_digest_entries_in_history_search_and_dn_rn_reload(
     assert latest.entries[0].title == "Manual digest"
     assert store.get_latest_followup_context().run_id == 1
     assert store.get_latest_followup_context().run_id != result.run_id
+
+
+# --- T2: automation_state, check_executions, delivery_closed_at, config_changed_at ---
+
+
+def test_automation_state_and_check_executions_roundtrip_and_bound_tx(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.models import AutomationState, CheckExecution
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = tmp_path / "t2-store.db"
+    _init_db(db_path)
+    store = ScheduleStore(db_path)
+
+    initial = store.get_automation_state()
+    assert initial == AutomationState()
+
+    t1 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)
+    updated_state = AutomationState(
+        last_background_check_at=t1,
+        last_manual_check_at=t2,
+        background_outcome="generated",
+        background_reason="ok",
+        background_duration_ms=1234,
+        blocker="llm_unset",
+        blocker_at=t1,
+        automation_id="win-task-1",
+        config_changed_at=t2,
+    )
+    store.save_automation_state(updated_state)
+    assert store.get_automation_state() == updated_state
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        AutomationState(last_background_check_at=datetime(2026, 12, 26, 8, 0))
+
+    exec1 = CheckExecution(
+        execution_id="exec-1",
+        requested_at=t1,
+        started_at=t1,
+        finished_at=t1,
+        status="completed",
+        outcome="generated",
+        reason=None,
+    )
+    exec2 = CheckExecution(
+        execution_id="exec-2",
+        requested_at=t2,
+        status="pending",
+    )
+    with store.immediate_transaction() as tx:
+        tx.save_check_execution(exec1)
+        tx.save_check_execution(exec2)
+        assert tx.get_check_execution("exec-1") == exec1
+        assert tx.latest_check_execution() == exec2
+        tx.commit()
+
+    assert store.get_check_execution("exec-1") == exec1
+    assert store.latest_check_execution() == exec2
+    assert store.get_check_execution("missing") is None
+
+
+def test_save_run_never_erases_delivery_closed_at(tmp_path: Path) -> None:
+    from ai_news_agent.scheduling.models import ScheduledRun
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = tmp_path / "t2-coalesce.db"
+    _init_db(db_path)
+    store = ScheduleStore(db_path)
+    day = date(2026, 12, 26)
+    closed_at = datetime(2026, 12, 26, 8, 10, tzinfo=UTC)
+
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            delivery_closed_at=closed_at,
+        )
+    )
+    # Concurrent writer saves the same row with delivery_closed_at=None.
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generated",
+            generation_attempts=1,
+            reason="updated",
+            delivery_closed_at=None,
+        )
+    )
+
+    loaded = store.get_run(day)
+    assert loaded is not None
+    assert loaded.delivery_closed_at == closed_at
+    assert loaded.reason == "updated"
+
+
+def test_save_schedule_updates_config_changed_at_only_on_timing_or_enabled(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.models import AutomationState, DigestSchedule
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = tmp_path / "t2-config-changed.db"
+    _init_db(db_path)
+    store = ScheduleStore(db_path)
+    t0 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    store.save_automation_state(
+        AutomationState(
+            last_background_check_at=t0,
+            automation_id="win-task-abc",
+            blocker="none",
+        )
+    )
+
+    # First enable updates config_changed_at and preserves other fields.
+    t1 = t0 + timedelta(minutes=5)
+    base = DigestSchedule(enabled=True, time_of_day=time(8, 0), timezone="UTC")
+    store.save_schedule(base, at=t1)
+    state = store.get_automation_state()
+    assert state.config_changed_at == t1
+    assert state.last_background_check_at == t0
+    assert state.automation_id == "win-task-abc"
+    assert state.blocker == "none"
+
+    # Metadata-only change (sources/topic/active_from) must NOT update config_changed_at.
+    t2 = t1 + timedelta(minutes=5)
+    store.save_schedule(
+        base.model_copy(
+            update={
+                "sources": (SourceKind.GITHUB,),
+                "topic": "agents",
+                "active_from": t2,
+            }
+        ),
+        at=t2,
+    )
+    assert store.get_automation_state().config_changed_at == t1
+
+    # time_of_day change updates config_changed_at.
+    t3 = t2 + timedelta(minutes=5)
+    store.save_schedule(base.model_copy(update={"time_of_day": time(9, 0)}), at=t3)
+    assert store.get_automation_state().config_changed_at == t3
+
+    # timezone change updates config_changed_at.
+    t4 = t3 + timedelta(minutes=5)
+    store.save_schedule(
+        base.model_copy(update={"time_of_day": time(9, 0), "timezone": "Asia/Shanghai"}),
+        at=t4,
+    )
+    assert store.get_automation_state().config_changed_at == t4
+
+    # enabled change updates config_changed_at.
+    t5 = t4 + timedelta(minutes=5)
+    store.save_schedule(
+        base.model_copy(
+            update={"enabled": False, "time_of_day": time(9, 0), "timezone": "Asia/Shanghai"}
+        ),
+        at=t5,
+    )
+    assert store.get_automation_state().config_changed_at == t5
+
+
+def test_v6_saved_off_with_unfinished_work_cleans_up_before_activating(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.models import DeliveryRecord, DigestSchedule, ScheduledRun
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = tmp_path / "t2-v6-off.db"
+    digest_store = _init_db(db_path)
+    store = ScheduleStore(db_path)
+    day = date(2026, 12, 26)
+    t0 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    _run_id, digest_id = _seed_digest(digest_store, generated_at=t0)
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("UPDATE runs SET scheduled_date = ?", (day.isoformat(),))
+        con.commit()
+    finally:
+        con.close()
+    store.save_run(ScheduledRun(scheduled_date=day, status="generated", generation_attempts=1, run_id=1))
+    slot_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=day,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="retryable",
+            attempt_count=1,
+            created_at=t0,
+            updated_at=t0,
+            last_attempt_at=t0,
+            next_attempt_at=t0 + timedelta(minutes=15),
+            error_summary="temporary_failure",
+        )
+    )
+
+    # Schedule was already saved off (like a migrated v6 DB) with unclosed work.
+    activate_at = t0 + timedelta(minutes=10)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            active_from=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+        ),
+        at=activate_at,
+    )
+
+    slot = store.get_delivery(slot_id)
+    assert slot is not None
+    assert slot.status == "cancelled"
+    assert slot.error_summary == "schedule_disabled"
+    assert slot.next_attempt_at is None
+    assert slot.attempt_count == 1
+    run = store.get_run(day)
+    assert run is not None
+    assert run.delivery_closed_at == activate_at
+
+
+# --- T2 review fix 1: timezone edit before disable must not bypass cancellation ---
+
+
+@pytest.mark.parametrize(
+    ("old_zone", "new_zone"),
+    [
+        ("Asia/Shanghai", "America/New_York"),
+        ("UTC", "Pacific/Honolulu"),
+    ],
+)
+@pytest.mark.parametrize(
+    "case", ["retryable_slot", "slotless_generated", "generating", "orphan_marker"]
+)
+def test_t2_fix1_timezone_edit_before_disable_cancels_retryable_and_slotless_and_orphan(
+    tmp_path: Path, old_zone: str, new_zone: str, case: str
+) -> None:
+    from ai_news_agent.scheduling.models import DeliveryRecord, DigestSchedule, ScheduledRun
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = tmp_path / "t2-fix1.db"
+    digest_store = _init_db(db_path)
+    store = ScheduleStore(db_path)
+    day = date(2026, 12, 26)
+    # 01:00 UTC is Dec 26 in the old zones and still Dec 25 in the new ones.
+    t0 = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
+    base = DigestSchedule(enabled=True, time_of_day=time(0, 30), timezone=old_zone)
+    store.save_schedule(base, at=t0 - timedelta(days=2))
+
+    run_id = digest_id = None
+    if case != "generating":
+        run_id, digest_id = _seed_digest(digest_store, generated_at=t0)
+        con = sqlite3.connect(db_path)
+        try:
+            con.execute(
+                "UPDATE runs SET scheduled_date = ? WHERE id = ?",
+                (day.isoformat(), run_id),
+            )
+            con.commit()
+        finally:
+            con.close()
+    if case != "orphan_marker":
+        store.save_run(
+            ScheduledRun(
+                scheduled_date=day,
+                status="generating" if case == "generating" else "generated",
+                generation_attempts=1,
+                run_id=run_id,
+            )
+        )
+    slot_id = None
+    if case == "retryable_slot":
+        slot_id = store.insert_delivery(
+            DeliveryRecord(
+                kind="scheduled",
+                scheduled_date=day,
+                channel="email",
+                digest_id=digest_id,
+                destination_fingerprint="fp-email",
+                status="retryable",
+                attempt_count=1,
+                created_at=t0,
+                updated_at=t0,
+                last_attempt_at=t0,
+                next_attempt_at=t0 + timedelta(minutes=15),
+                error_summary="temporary_failure",
+            )
+        )
+
+    edited = base.model_copy(update={"timezone": new_zone})
+    store.save_schedule(edited, at=t0 + timedelta(minutes=5))
+    disabled_at = t0 + timedelta(minutes=10)
+    store.save_schedule(
+        edited.model_copy(update={"enabled": False}), at=disabled_at
+    )
+    store.save_schedule(base, at=t0 + timedelta(minutes=15))
+
+    run = store.get_run(day)
+    assert run is not None
+    assert run.delivery_closed_at == disabled_at
+    if slot_id is not None:
+        slot = store.get_delivery(slot_id)
+        assert slot is not None
+        assert slot.status == "cancelled"
+        assert slot.error_summary == "schedule_disabled"
+        assert slot.next_attempt_at is None
+
+
+# --- T2 review fix 5: guarded helpers never discard usable work ---
+
+
+def test_t2_fix5_generating_helpers_keep_closed_row_when_digest_exists(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.scheduling.models import ScheduledRun
+    from ai_news_agent.scheduling.store import ScheduleStore
+
+    db_path = tmp_path / "t2-fix5.db"
+    digest_store = _init_db(db_path)
+    store = ScheduleStore(db_path)
+    day = date(2026, 12, 26)
+    closed_at = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    generating = ScheduledRun(
+        scheduled_date=day,
+        status="generating",
+        generation_attempts=1,
+        delivery_closed_at=closed_at,
+    )
+    store.save_run(generating)
+    run_id, _digest_id = _seed_digest(digest_store)
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "UPDATE runs SET scheduled_date = ? WHERE id = ?",
+            (day.isoformat(), run_id),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    store.restore_unstarted_generating_run(day, None)
+    assert store.get_run(day) == generating
+    failed = generating.model_copy(update={"status": "failed"})
+    assert store.finalize_failed_generating_run(day, failed) is False
+    assert store.get_run(day) == generating

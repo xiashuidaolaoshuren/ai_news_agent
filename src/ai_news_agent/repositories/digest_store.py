@@ -32,7 +32,7 @@ from ai_news_agent.models import (
 )
 
 
-SCHEMA_VERSION = "6"
+SCHEMA_VERSION = "7"
 
 _MIGRATION_BUSY_TIMEOUT_MS = 60_000
 
@@ -405,6 +405,50 @@ class DigestStore:
             (local_timezone_name(),),
         )
 
+    def _apply_v7_ddl(self, conn: sqlite3.Connection) -> None:
+        run_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(scheduled_runs)").fetchall()
+        }
+        if "delivery_closed_at" not in run_columns:
+            conn.execute(
+                "ALTER TABLE scheduled_runs ADD COLUMN delivery_closed_at TEXT"
+            )
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS automation_state (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              last_background_check_at TEXT,
+              last_manual_check_at TEXT,
+              background_outcome TEXT,
+              background_reason TEXT,
+              background_duration_ms INTEGER CHECK (background_duration_ms >= 0),
+              blocker TEXT,
+              blocker_at TEXT,
+              automation_id TEXT,
+              config_changed_at TEXT
+            )
+            """,
+            "INSERT OR IGNORE INTO automation_state (id) VALUES (1)",
+            """
+            CREATE TABLE IF NOT EXISTS check_executions (
+              execution_id TEXT PRIMARY KEY NOT NULL,
+              requested_at TEXT NOT NULL,
+              started_at TEXT,
+              finished_at TEXT,
+              status TEXT NOT NULL CHECK (
+                status IN (
+                  'pending', 'running', 'completed',
+                  'already_running', 'failed', 'interrupted'
+                )
+              ),
+              outcome TEXT,
+              reason TEXT
+            )
+            """,
+        )
+        for statement in statements:
+            conn.execute(statement)
+
     def _apply_base_ddl(self, conn: sqlite3.Connection) -> None:
         statements = (
             """
@@ -603,6 +647,7 @@ class DigestStore:
                     "3",
                     "4",
                     "5",
+                    "6",
                 ):
                     raise RuntimeError(
                         f"Unsupported DB schema version {stored_version!r}; "
@@ -614,6 +659,7 @@ class DigestStore:
                     self._apply_v4_ddl(conn)
                     self._apply_v5_ddl(conn)
                     self._apply_v6_ddl(conn)
+                    self._apply_v7_ddl(conn)
                 else:
                     self._ensure_backup(stored_version)
                     if stored_version == "1":
@@ -624,7 +670,9 @@ class DigestStore:
                         self._apply_v4_ddl(conn)
                     if stored_version in ("1", "2", "3", "4"):
                         self._apply_v5_ddl(conn)
-                    self._apply_v6_ddl(conn)
+                    if stored_version in ("1", "2", "3", "4", "5"):
+                        self._apply_v6_ddl(conn)
+                    self._apply_v7_ddl(conn)
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO schema_meta (key, value)

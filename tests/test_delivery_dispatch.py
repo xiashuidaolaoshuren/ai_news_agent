@@ -3787,3 +3787,711 @@ def test_r2_reconcile_skips_schedule_read_when_budget_expires_mid_scan(
         monotonic_fn=clock.monotonic,
     )
     assert get_schedule_called == []
+
+
+def test_t2_b1_disable_cancels_retryable_slot_and_reenable_never_resends(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-b1.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    schedule = seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=clock.now()))
+    seed_digest(db_path, day=DAY)
+
+    ch = FakeChannel(
+        identity="fp-email",
+        results=[
+            SendResult.retryable(error_code="temporary_failure"),
+            SendResult.accepted("should-not-send"),
+        ],
+    )
+    registry = ChannelRegistry({"email": ch})
+    renderers = make_renderers()[0]
+
+    first = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=registry,
+        admitted_at=clock.now(),
+        renderers=renderers,
+        now_fn=clock.now,
+    )
+    assert {o.channel: o.status for o in first}["email"] == "retryable"
+    retry_slot = store.get_scheduled_delivery(DAY, "email")
+    assert retry_slot is not None
+    assert retry_slot.attempt_count == 1
+    assert retry_slot.next_attempt_at is not None
+
+    # Disable then re-enable the same day.
+    clock.advance(timedelta(minutes=5))
+    store.save_schedule(
+        schedule.model_copy(update={"enabled": False, "active_from": None}),
+        at=clock.now(),
+    )
+    clock.advance(timedelta(minutes=5))
+    store.save_schedule(
+        schedule.model_copy(
+            update={
+                "enabled": True,
+                "active_from": datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+            }
+        ),
+        at=clock.now(),
+    )
+
+    # Advance beyond the original retry deadline and dispatch again.
+    clock.set(retry_slot.next_attempt_at + timedelta(minutes=1))
+    second = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=registry,
+        admitted_at=clock.now(),
+        renderers=renderers,
+        now_fn=clock.now,
+    )
+
+    assert len(ch.sent) == 1
+    assert {o.channel: o.status for o in second}["email"] == "skipped"
+    final_slot = store.get_scheduled_delivery(DAY, "email")
+    assert final_slot is not None
+    assert final_slot.status == "cancelled"
+    assert final_slot.error_summary == "schedule_disabled"
+    assert final_slot.next_attempt_at is None
+    assert final_slot.attempt_count == 1
+
+
+def test_t2_b2_disable_with_zero_slots_closes_date_and_reenable_never_sends(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-b2.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    schedule = seed_schedule(store, tz="UTC")
+    seed_digest(db_path, day=DAY)
+
+    # Disable before any delivery slot exists, then re-enable the same day.
+    disable_at = clock.now() + timedelta(minutes=5)
+    clock.set(disable_at)
+    store.save_schedule(
+        schedule.model_copy(update={"enabled": False, "active_from": None}),
+        at=disable_at,
+    )
+    clock.advance(timedelta(minutes=5))
+    store.save_schedule(
+        schedule.model_copy(
+            update={
+                "enabled": True,
+                "active_from": datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+            }
+        ),
+        at=clock.now(),
+    )
+
+    # Now confirm a channel and attempt dispatch for the closed date.
+    store.save_channel(channel_config("email", confirmed_at=clock.now()), at=clock.now())
+    ch = FakeChannel(identity="fp-email", results=[SendResult.accepted("should-not-send")])
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": ch}),
+        admitted_at=clock.now(),
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+    )
+
+    assert ch.sent == []
+    assert store.get_scheduled_delivery(DAY, "email") is None
+    assert {o.channel: o.status for o in outcomes}["email"] == "skipped"
+    run = store.get_run(DAY)
+    assert run is not None
+    assert run.delivery_closed_at == disable_at
+
+
+# --- T2: dispatch closure race and reconciliation contracts -----------------
+
+
+@pytest.mark.parametrize("mode", ["first", "retry"])
+def test_t2_post_claim_disable_and_reenable_never_sends(
+    tmp_path: Path, mode: str
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / f"t2-post-claim-{mode}.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 20, tzinfo=UTC))
+    schedule = seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=clock.now()))
+    _run_id, digest_id, _digest, _run = seed_digest(db_path, day=DAY)
+
+    if mode == "retry":
+        store.insert_delivery(
+            DeliveryRecord(
+                kind="scheduled",
+                scheduled_date=DAY,
+                channel="email",
+                digest_id=digest_id,
+                destination_fingerprint="fp-email",
+                status="retryable",
+                attempt_count=1,
+                created_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                updated_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                last_attempt_at=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+                next_attempt_at=datetime(2026, 12, 26, 8, 15, tzinfo=UTC),
+                error_summary="temporary_failure",
+            )
+        )
+
+    def disable_then_reenable(_ch: Any, _cfg: Any, calls: int) -> None:
+        if calls == 2:
+            racer = ScheduleStore(db_path)
+            racer.save_schedule(
+                schedule.model_copy(update={"enabled": False, "active_from": None}),
+                at=clock.now(),
+            )
+            racer.save_schedule(
+                schedule.model_copy(
+                    update={
+                        "enabled": True,
+                        "active_from": datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+                    }
+                ),
+                at=clock.now() + timedelta(seconds=1),
+            )
+
+    ch = FakeChannel(identity="fp-email", results=[SendResult.accepted("should-not-send")])
+    ch.on_readiness = disable_then_reenable
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": ch}),
+        admitted_at=clock.now(),
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+    )
+
+    assert ch.sent == []
+    by_ch = {o.channel: o for o in outcomes}
+    slot = store.get_scheduled_delivery(DAY, "email")
+    if mode == "retry":
+        assert slot is not None
+        assert slot.status == "cancelled"
+        assert slot.error_summary == "schedule_disabled"
+        assert slot.next_attempt_at is None
+        assert slot.attempt_count == 1
+        assert by_ch["email"].status == "cancelled"
+        assert by_ch["email"].reason == "schedule_disabled"
+    else:
+        # Unsent first-attempt claim leaves no retryable/submitting row and charges 0 attempts.
+        assert slot is None or (slot.status == "cancelled" and slot.attempt_count == 0)
+
+
+@pytest.mark.parametrize(
+    ("provider_result", "expected_status", "expected_error"),
+    [
+        ("accepted", "accepted", None),
+        ("unknown", "unknown", "timeout"),
+        ("permanent", "failed", "recipient_rejected"),
+        ("retryable", "cancelled", "schedule_disabled"),
+    ],
+)
+def test_t2_inflight_disable_records_real_outcome_and_blocks_retry(
+    tmp_path: Path,
+    provider_result: str,
+    expected_status: str,
+    expected_error: str | None,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / f"t2-inflight-{provider_result}.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    clock = FakeClock(datetime(2026, 12, 26, 8, 0, tzinfo=UTC))
+    schedule = seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=clock.now()))
+    seed_digest(db_path, day=DAY)
+
+    result_map = {
+        "accepted": SendResult.accepted("msg-123"),
+        "unknown": SendResult.unknown(error_code="timeout"),
+        "permanent": SendResult.permanent(error_code="recipient_rejected"),
+        "retryable": SendResult.retryable(error_code="temporary_failure"),
+    }
+
+    def disable_in_flight(_ch: Any, _msg: Any, _dest: Any) -> None:
+        ScheduleStore(db_path).save_schedule(
+            schedule.model_copy(update={"enabled": False, "active_from": None}),
+            at=clock.now(),
+        )
+
+    ch = FakeChannel(identity="fp-email", results=[result_map[provider_result]])
+    ch.on_send = disable_in_flight
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": ch}),
+        admitted_at=clock.now(),
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+    )
+
+    assert len(ch.sent) == 1
+    by_ch = {o.channel: o for o in outcomes}
+    assert by_ch["email"].status == expected_status
+    slot = store.get_scheduled_delivery(DAY, "email")
+    assert slot is not None
+    assert slot.status == expected_status
+    assert slot.attempt_count == 1
+    assert slot.next_attempt_at is None
+    if expected_error is None:
+        assert slot.provider_message_id == "msg-123"
+    else:
+        assert slot.error_summary == expected_error
+    if provider_result == "retryable":
+        assert by_ch["email"].reason == "schedule_disabled"
+
+
+def test_t2_undo_claim_does_not_restore_retryable_on_closed_date(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.dispatch import _undo_claim
+
+    db_path = tmp_path / "t2-undo-closed.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    t0 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=t0))
+    _run_id, digest_id, _digest, run = seed_digest(db_path, day=DAY)
+    store.save_run(run.model_copy(update={"delivery_closed_at": t0 + timedelta(minutes=1)}))
+
+    previous = DeliveryRecord(
+        kind="scheduled",
+        scheduled_date=DAY,
+        channel="email",
+        digest_id=digest_id,
+        destination_fingerprint="fp-email",
+        status="retryable",
+        attempt_count=1,
+        created_at=t0,
+        updated_at=t0,
+        last_attempt_at=t0,
+        next_attempt_at=t0 + timedelta(minutes=15),
+        error_summary="temporary_failure",
+    )
+    rec_id = store.insert_delivery(
+        previous.model_copy(update={"status": "submitting", "attempt_count": 2, "next_attempt_at": None})
+    )
+    previous = previous.model_copy(update={"id": rec_id})
+
+    _undo_claim(store, rec_id, 2, previous)
+
+    slot = store.get_delivery(rec_id)
+    assert slot is not None
+    assert slot.status == "cancelled"
+    assert slot.error_summary == "schedule_disabled"
+    assert slot.next_attempt_at is None
+    assert slot.attempt_count == 1
+
+
+def test_t2_reconcile_still_marks_submitting_unknown_when_date_closed(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+    from ai_news_agent.delivery.channel import ChannelRegistry
+
+    db_path = tmp_path / "t2-reconcile-closed.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    t0 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    seed_schedule(store, enabled=False, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=t0))
+    _run_id, digest_id, _digest, run = seed_digest(db_path, day=DAY)
+    store.save_run(run.model_copy(update={"delivery_closed_at": t0 + timedelta(minutes=2)}))
+    rec_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=DAY,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="submitting",
+            attempt_count=1,
+            created_at=t0,
+            updated_at=t0,
+            last_attempt_at=t0,
+        )
+    )
+
+    dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": FakeChannel()}),
+        admitted_at=t0 + timedelta(minutes=5),
+        renderers=make_renderers()[0],
+        now_fn=lambda: t0 + timedelta(minutes=5),
+    )
+
+    slot = store.get_delivery(rec_id)
+    assert slot is not None
+    assert slot.status == "unknown"
+    assert slot.error_summary == "interrupted_submission"
+
+
+def test_t2_closed_day_blocks_sibling_channel_but_allows_next_day_and_active_from_edit(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry, SendResult
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-sibling-next.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    t0 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    schedule = seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=t0))
+    _run_id, _digest_id, _digest, _run = seed_digest(db_path, day=DAY)
+
+    email_ch = FakeChannel(identity="fp-email", results=[SendResult.accepted("e-1")])
+    wecom_ch = FakeChannel(identity="fp-wecom", results=[SendResult.accepted("w-1")])
+    dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": email_ch, "wecom": wecom_ch}),
+        admitted_at=t0,
+        renderers=make_renderers()[0],
+        now_fn=lambda: t0,
+    )
+    assert len(email_ch.sent) == 1
+
+    # Disable then re-enable same day; confirm sibling channel wecom.
+    store.save_schedule(schedule.model_copy(update={"enabled": False, "active_from": None}), at=t0 + timedelta(minutes=5))
+    store.save_schedule(
+        schedule.model_copy(update={"enabled": True, "active_from": datetime(2026, 12, 27, 8, 0, tzinfo=UTC)}),
+        at=t0 + timedelta(minutes=10),
+    )
+    store.save_channel(channel_config("wecom", fingerprint="fp-wecom", confirmed_at=t0 + timedelta(minutes=11)))
+
+    # Sibling wecom must NOT send for closed DAY.
+    dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": email_ch, "wecom": wecom_ch}),
+        admitted_at=t0 + timedelta(minutes=12),
+        renderers=make_renderers()[0],
+        now_fn=lambda: t0 + timedelta(minutes=12),
+    )
+    assert wecom_ch.sent == []
+    assert store.get_scheduled_delivery(DAY, "email").status == "accepted"
+
+    # Next day with active_from moved to day+2 (ordinary time edit, NOT closed) MUST still send!
+    next_day = DAY + timedelta(days=1)
+    t_next = datetime(2026, 12, 27, 8, 0, tzinfo=UTC)
+    store.save_schedule(
+        schedule.model_copy(
+            update={"enabled": True, "active_from": datetime(2026, 12, 28, 8, 0, tzinfo=UTC)}
+        ),
+        at=t_next,
+    )
+    seed_digest(db_path, day=next_day)
+    outcomes_next = dispatch_scheduled(
+        db_path,
+        next_day,
+        registry=ChannelRegistry({"email": email_ch, "wecom": wecom_ch}),
+        admitted_at=t_next,
+        renderers=make_renderers()[0],
+        now_fn=lambda: t_next,
+    )
+    by_ch = {o.channel: o for o in outcomes_next}
+    assert by_ch["email"].status == "accepted"
+    assert by_ch["wecom"].status == "accepted"
+
+
+@pytest.mark.parametrize(
+    ("old_zone", "new_zone"),
+    [
+        ("Asia/Shanghai", "America/New_York"),
+        ("UTC", "Pacific/Honolulu"),
+    ],
+)
+@pytest.mark.parametrize("case", ["retryable_slot", "slotless_generated"])
+@pytest.mark.parametrize("reenable_in_new_zone", [False, True])
+def test_t2_fix1_timezone_edit_before_disable_cancels_retryable_and_slotless_and_orphan(
+    tmp_path: Path,
+    old_zone: str,
+    new_zone: str,
+    case: str,
+    reenable_in_new_zone: bool,
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-fix1-dispatch.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    t0 = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
+    base = DigestSchedule(enabled=True, time_of_day=dt_time(0, 30), timezone=old_zone)
+    store.save_schedule(base, at=t0 - timedelta(days=2))
+    store.save_channel(channel_config("email", confirmed_at=t0))
+    _run_id, digest_id, _digest, _run = seed_digest(db_path, day=DAY)
+    rec_id = None
+    if case == "retryable_slot":
+        rec_id = store.insert_delivery(
+            DeliveryRecord(
+                kind="scheduled",
+                scheduled_date=DAY,
+                channel="email",
+                digest_id=digest_id,
+                destination_fingerprint="fp-email",
+                status="retryable",
+                attempt_count=1,
+                created_at=t0,
+                updated_at=t0,
+                last_attempt_at=t0,
+                next_attempt_at=t0 + timedelta(minutes=15),
+                error_summary="temporary_failure",
+            )
+        )
+
+    edited = base.model_copy(update={"timezone": new_zone})
+    store.save_schedule(edited, at=t0 + timedelta(minutes=5))
+    store.save_schedule(
+        edited.model_copy(update={"enabled": False}), at=t0 + timedelta(minutes=10)
+    )
+    if reenable_in_new_zone:
+        # Wait until the new zone reaches Dec 26 as well.
+        now = datetime(2026, 12, 26, 15, 0, tzinfo=UTC)
+        store.save_schedule(edited, at=now)
+    else:
+        now = t0 + timedelta(minutes=20)
+        store.save_schedule(base, at=now)
+
+    channel = FakeChannel(identity="fp-email")
+    dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": channel}),
+        admitted_at=now,
+        renderers=make_renderers()[0],
+        now_fn=lambda: now,
+    )
+
+    assert channel.sent == []
+    run = store.get_run(DAY)
+    assert run is not None
+    assert run.delivery_closed_at == t0 + timedelta(minutes=10)
+    if rec_id is not None:
+        slot = store.get_delivery(rec_id)
+        assert slot is not None
+        assert slot.status == "cancelled"
+        assert slot.error_summary == "schedule_disabled"
+
+
+# --- T2 review fix 6: a disable just before send must block it ---
+
+
+@pytest.mark.parametrize("mode", ["first", "retry"])
+@pytest.mark.parametrize("reenable", [False, True])
+def test_t2_fix6_disable_during_now_fn_blocks_send_without_charging_attempt(
+    tmp_path: Path, mode: str, reenable: bool
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-fix6.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    now = datetime(2026, 12, 26, 8, 20, tzinfo=UTC)
+    t0 = datetime(2026, 12, 26, 8, 0, tzinfo=UTC)
+    schedule = seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=t0))
+    _run_id, digest_id, _digest, _run = seed_digest(db_path, day=DAY)
+    rec_id = None
+    if mode == "retry":
+        rec_id = store.insert_delivery(
+            DeliveryRecord(
+                kind="scheduled",
+                scheduled_date=DAY,
+                channel="email",
+                digest_id=digest_id,
+                destination_fingerprint="fp-email",
+                status="retryable",
+                attempt_count=1,
+                created_at=t0,
+                updated_at=t0,
+                last_attempt_at=t0,
+                next_attempt_at=t0 + timedelta(minutes=15),
+                error_summary="temporary_failure",
+            )
+        )
+    armed = [False]
+
+    def arm_on_boundary_readiness(_ch: Any, _cfg: Any, calls: int) -> None:
+        if calls == 2:
+            armed[0] = True
+
+    def now_fn() -> datetime:
+        if armed[0]:
+            armed[0] = False
+            store.save_schedule(
+                schedule.model_copy(update={"enabled": False}), at=now
+            )
+            if reenable:
+                store.save_schedule(schedule, at=now + timedelta(seconds=1))
+        return now
+
+    channel = FakeChannel(identity="fp-email")
+    channel.on_readiness = arm_on_boundary_readiness
+    dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": channel}),
+        admitted_at=now,
+        renderers=make_renderers()[0],
+        now_fn=now_fn,
+    )
+
+    assert channel.sent == []
+    slot = store.get_scheduled_delivery(DAY, "email")
+    if mode == "first":
+        assert slot is None
+        return
+    assert slot is not None
+    assert slot.id == rec_id
+    assert slot.status == "cancelled"
+    assert slot.error_summary == "schedule_disabled"
+    assert slot.attempt_count == 1
+    assert slot.next_attempt_at is None
+
+
+# --- T2 round 2: the final gate must judge the clock after its lock wait ---
+
+
+def _advance_clock_while_gate_waits(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, to: datetime
+) -> None:
+    """Move ``clock`` to ``to`` once the final send gate holds its write lock."""
+    from contextlib import contextmanager
+
+    from ai_news_agent.delivery import dispatch
+
+    real_gate = dispatch._final_send_gate
+    real_transaction = ScheduleStore.immediate_transaction
+    in_gate = [False]
+
+    @contextmanager
+    def delayed_transaction(self: ScheduleStore) -> Any:
+        with real_transaction(self) as tx:
+            if in_gate[0]:
+                clock.set(to)
+            yield tx
+
+    def gate(*args: Any, **kwargs: Any) -> Any:
+        in_gate[0] = True
+        try:
+            return real_gate(*args, **kwargs)
+        finally:
+            in_gate[0] = False
+
+    monkeypatch.setattr(ScheduleStore, "immediate_transaction", delayed_transaction)
+    monkeypatch.setattr(dispatch, "_final_send_gate", gate)
+
+
+def test_t2_r2_retry_crossing_midnight_during_final_send_gate_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-r2-midnight.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    before = datetime(2026, 12, 26, 23, 59, 59, 950_000, tzinfo=UTC)
+    after = datetime(2026, 12, 27, 0, 0, 0, 50_000, tzinfo=UTC)
+    t0 = datetime(2026, 12, 26, 23, 30, tzinfo=UTC)
+    seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=t0))
+    _run_id, digest_id, _digest, _run = seed_digest(db_path, day=DAY)
+    store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=DAY,
+            channel="email",
+            digest_id=digest_id,
+            destination_fingerprint="fp-email",
+            status="retryable",
+            attempt_count=1,
+            created_at=t0,
+            updated_at=t0,
+            last_attempt_at=t0,
+            next_attempt_at=t0 + timedelta(minutes=15),
+            error_summary="temporary_failure",
+        )
+    )
+    clock = FakeClock(before)
+    _advance_clock_while_gate_waits(monkeypatch, clock, after)
+    channel = FakeChannel(identity="fp-email")
+
+    outcomes = dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": channel}),
+        admitted_at=before,
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+    )
+
+    assert channel.sent == []
+    (outcome,) = scheduled_outcomes(outcomes)
+    assert outcome.status == "failed"
+    assert outcome.reason == "retry_window_closed"
+    slot = store.get_scheduled_delivery(DAY, "email")
+    assert slot is not None
+    assert slot.status == "failed"
+    assert slot.attempt_count == 1
+    assert slot.next_attempt_at is None
+    assert slot.updated_at == after
+
+
+def test_t2_r2_admitted_initial_send_survives_midnight_during_final_send_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    db_path = tmp_path / "t2-r2-admitted.db"
+    init_db(db_path)
+    store = ScheduleStore(db_path)
+    before = datetime(2026, 12, 26, 23, 59, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 27, 0, 0, 1, tzinfo=UTC)
+    seed_schedule(store, tz="UTC")
+    store.save_channel(channel_config("email", confirmed_at=before))
+    seed_digest(db_path, day=DAY)
+    clock = FakeClock(before)
+    _advance_clock_while_gate_waits(monkeypatch, clock, after)
+    channel = FakeChannel(identity="fp-email")
+
+    dispatch_scheduled(
+        db_path,
+        DAY,
+        registry=ChannelRegistry({"email": channel}),
+        admitted_at=before,
+        renderers=make_renderers()[0],
+        now_fn=clock.now,
+    )
+
+    assert len(channel.sent) == 1
+    slot = store.get_scheduled_delivery(DAY, "email")
+    assert slot is not None
+    assert slot.status == "accepted"

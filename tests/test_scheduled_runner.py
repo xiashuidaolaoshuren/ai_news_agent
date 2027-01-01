@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
@@ -4496,7 +4496,9 @@ def test_scheduled_check_skips_parent_delivery_reads_after_deadline(
 
     assert outcome.status == "generated"
     assert outcome.delivery_error == "deadline"
-    assert len(get_schedule_calls) == 1
+    # Generation reads the schedule once initially and once under BEGIN IMMEDIATE
+    # after credential preflight; the expired delivery phase must not read again.
+    assert len(get_schedule_calls) == 2
     assert inspect_calls == []
 
 
@@ -4635,3 +4637,615 @@ def test_schedule_edit_during_a_crashed_generation_keeps_its_obligation(
     assert row is not None
     assert (row.status, row.generation_attempts) == (row_status, attempts)
     assert row.scheduled_for == due_at
+
+
+def test_t2_stale_runner_preflight_disable_reenable_does_not_start_generation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import DigestSchedule, ScheduleStore
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    now = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    _seed_due_schedule(db_path, active_from=datetime(2026, 12, 26, 7, 0, tzinfo=UTC))
+
+    real_preflight = runner_module._llm_unavailable_reason
+
+    def racing_preflight(path: Path) -> str | None:
+        racer = ScheduleStore(path)
+        racer.save_schedule(
+            DigestSchedule(enabled=False, time_of_day=time(8, 0), timezone="UTC"),
+            at=now,
+        )
+        racer.save_schedule(
+            DigestSchedule(
+                enabled=True,
+                time_of_day=time(8, 0),
+                timezone="UTC",
+                active_from=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+            ),
+            at=now + timedelta(seconds=1),
+        )
+        return real_preflight(path)
+
+    monkeypatch.setattr(runner_module, "_llm_unavailable_reason", racing_preflight)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=now,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "not_due"
+    assert outcome.reason in ("disabled", "not_due")
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is None or row.status != "generating"
+
+
+def test_t2_disable_before_worker_admission_restores_without_marking_missed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import DigestSchedule, ScheduleStore
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    now = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    _seed_due_schedule(db_path, active_from=datetime(2026, 12, 26, 7, 0, tzinfo=UTC))
+
+    real_spawn = runner_module._spawn_worker
+
+    def racing_spawn(*args, **kwargs):  # type: ignore[no-untyped-def]
+        res = real_spawn(*args, **kwargs)
+        ScheduleStore(db_path).save_schedule(
+            DigestSchedule(enabled=False, time_of_day=time(8, 0), timezone="UTC"),
+            at=now,
+        )
+        return res
+
+    monkeypatch.setattr(runner_module, "_spawn_worker", racing_spawn)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=now,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert outcome.status == "not_due"
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is None or row.status != "missed"
+    assert row is None or row.generation_attempts == 0
+
+
+def test_t2_inspect_delivery_work_suppresses_closed_date_and_orphan_metadata_kept(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from ai_news_agent.scheduling import DigestSchedule, ScheduleStore
+    from ai_news_agent.scheduling.models import ChannelConfig, EmailSettings
+    from ai_news_agent.scheduling.runner import _inspect_delivery_work, run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    now = datetime(2026, 12, 26, 8, 30, tzinfo=UTC)
+    store = ScheduleStore(db_path)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB, SourceKind.JUYA),
+        ),
+        at=now - timedelta(minutes=30),
+    )
+    store.save_channel(
+        ChannelConfig(
+            channel="email",
+            enabled=True,
+            settings=EmailSettings(
+                host="smtp.example.com",
+                port=587,
+                tls_mode="starttls",
+                username="u",
+                sender="a@example.com",
+                recipient="b@example.com",
+            ),
+            destination_fingerprint="fp-email",
+            confirmed_at=now - timedelta(minutes=20),
+        )
+    )
+    _persist_committed_bundle(db_path, day=day)
+    # Disable before runner reconciles orphan; re-enable same day.
+    store.save_schedule(
+        DigestSchedule(
+            enabled=False,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB, SourceKind.JUYA),
+        ),
+        at=now - timedelta(minutes=10),
+    )
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day=time(8, 0),
+            timezone="UTC",
+            sources=(SourceKind.GITHUB, SourceKind.JUYA),
+            active_from=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+        ),
+        at=now - timedelta(minutes=5),
+    )
+
+    inspection = _inspect_delivery_work(db_path, day)
+    assert inspection.has_usable_digest is False
+
+    # Runner still fills orphan metadata without erasing delivery_closed_at.
+    outcome = run_scheduled_check(
+        db_path,
+        now=now,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+    assert outcome.status == "generated"
+    row = store.get_run(day)
+    assert row is not None
+    assert row.delivery_closed_at == now - timedelta(minutes=10)
+    assert row.collected_at is not None
+
+
+# --- T2 review fix 2: midnight crossing during admission DB reads ---
+
+
+@pytest.mark.parametrize("slow_read", ["get_run", "get_schedule"])
+def test_t2_fix2_midnight_crossing_during_admission_db_reads_blocks_worker(
+    tmp_path: Path, monkeypatch, slow_read: str
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path, time_of_day=time(23, 0))
+    day = date(2026, 12, 26)
+    clock = [datetime(2026, 12, 26, 23, 59, 59, 950000, tzinfo=UTC)]
+    start = clock[0]
+    admission_armed = [False]
+
+    real_spawn = runner_module._spawn_worker
+
+    def arming_spawn(*args, **kwargs):  # type: ignore[no-untyped-def]
+        res = real_spawn(*args, **kwargs)
+        admission_armed[0] = True
+        return res
+
+    real_read = getattr(ScheduleStore, slow_read)
+
+    def slow(self, *args):  # type: ignore[no-untyped-def]
+        result = real_read(self, *args)
+        if admission_armed[0]:
+            admission_armed[0] = False
+            clock[0] = datetime(2026, 12, 27, 0, 0, 0, 50000, tzinfo=UTC)
+        return result
+
+    monkeypatch.setattr(runner_module, "_spawn_worker", arming_spawn)
+    monkeypatch.setattr(ScheduleStore, slow_read, slow)
+
+    outcome = run_scheduled_check(
+        db_path,
+        now=start,
+        now_fn=lambda: clock[0],
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+    )
+
+    assert _read_counter(db_path, "collect") == 0
+    assert outcome.status == "not_due"
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is not None
+    assert row.status == "missed"
+    assert row.generation_attempts == 0
+
+
+# --- T2 review fix 3: deadline-bounded DB waits around worker admission ---
+
+
+def _lock_exclusively(db_path: Path):  # noqa: ANN202
+    import sqlite3
+
+    locker = sqlite3.connect(db_path, check_same_thread=False)
+    locker.execute("BEGIN EXCLUSIVE")
+    return locker
+
+
+@pytest.mark.parametrize(
+    ("seconds_left", "limit"),
+    # Windows stretches each nominal 0.25s busy wait to ~0.65s (two happen here).
+    [(1.0, 2.0), (-1.0, 0.5)],
+    ids=["past-worker-deadline", "past-deadline"],
+)
+def test_t2_fix3_pre_worker_and_restore_never_use_30s_timeout_near_or_past_deadline(
+    tmp_path: Path, monkeypatch, seconds_left: float, limit: float
+) -> None:
+    import sqlite3
+
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    lockers = []
+    locked_at = []
+    timeouts_under_lock: list[float | None] = []
+    real_connect = sqlite3.connect
+    real_preflight = runner_module._llm_unavailable_reason
+
+    def spying_connect(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if lockers:
+            timeouts_under_lock.append(kwargs.get("timeout"))
+        return real_connect(*args, **kwargs)
+
+    def locking_preflight(path: Path) -> str | None:
+        result = real_preflight(path)
+        lockers.append(_lock_exclusively(path))
+        locked_at.append(_monotonic())
+        return result
+
+    monkeypatch.setattr(runner_module, "_llm_unavailable_reason", locking_preflight)
+    monkeypatch.setattr(sqlite3, "connect", spying_connect)
+    try:
+        outcome = run_scheduled_check(
+            db_path,
+            now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+            invocation_started=_monotonic() - (1800.0 - seconds_left),
+            timeout_seconds=1800.0,
+            composition=github_digest_composition,
+        )
+        elapsed = _monotonic() - locked_at[0]
+    finally:
+        for locker in lockers:
+            locker.rollback()
+            locker.close()
+
+    assert timeouts_under_lock
+    assert all(t is not None and t <= 0.25 for t in timeouts_under_lock)
+    assert elapsed < limit
+    assert outcome.status == "failed"
+    assert outcome.reason == "timeout"
+    assert outcome.scheduled_date == day
+
+
+def test_t2_fix3_restore_unstarted_attempt_is_bounded_by_deadline(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3
+
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling import runner as runner_module
+
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    ScheduleStore(db_path).save_run(
+        ScheduledRun(scheduled_date=day, status="generating", generation_attempts=1)
+    )
+    connects = []
+    real_connect = sqlite3.connect
+
+    def counting_connect(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        connects.append(kwargs.get("timeout"))
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", counting_connect)
+    runner_module._restore_unstarted_attempt(
+        db_path, day, None, deadline=_monotonic() - 1.0
+    )
+    assert connects == []
+
+    locker = _lock_exclusively(db_path)
+    try:
+        started = _monotonic()
+        runner_module._restore_unstarted_attempt(
+            db_path, day, None, deadline=started + 0.3
+        )
+        elapsed = _monotonic() - started
+    finally:
+        locker.rollback()
+        locker.close()
+    assert elapsed < 1.0
+
+
+@pytest.mark.parametrize("window", ["pre_worker", "admission"])
+def test_t2_fix3_brief_write_contention_succeeds_during_pre_worker_and_admission(
+    tmp_path: Path, monkeypatch, window: str
+) -> None:
+    import threading
+    import time as _time
+
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    threads: list[threading.Thread] = []
+
+    def hold_briefly() -> None:
+        locker = _lock_exclusively(db_path)
+
+        def release() -> None:
+            # Windows stretches a nominal 0.25s SQLite busy wait to ~0.65s.
+            _time.sleep(1.5)
+            locker.rollback()
+            locker.close()
+
+        thread = threading.Thread(target=release)
+        thread.start()
+        threads.append(thread)
+
+    name = "_llm_unavailable_reason" if window == "pre_worker" else "_spawn_worker"
+    real = getattr(runner_module, name)
+
+    def contended(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        result = real(*args, **kwargs)
+        hold_briefly()
+        return result
+
+    monkeypatch.setattr(runner_module, name, contended)
+    try:
+        outcome = run_scheduled_check(
+            db_path,
+            now=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+            invocation_started=_monotonic(),
+            composition=github_digest_composition,
+        )
+    finally:
+        for thread in threads:
+            thread.join()
+
+    assert threads
+    assert outcome.status == "generated"
+    row = ScheduleStore(db_path).get_run(day)
+    assert row is not None
+    assert row.status == "generated"
+
+
+# --- T2 review fix 5: a closed non-generated row must not suppress later work ---
+
+
+def disabling_failing_composition(db_path, request):  # noqa: ANN001, ARG001
+    """Disable the schedule while the worker runs, then fail without a digest."""
+    from ai_news_agent.scheduling import ScheduleStore
+
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(enabled=False, time_of_day=time(8, 0), timezone="UTC"),
+        at=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+    )
+    raise RuntimeError("generation blew up")
+
+
+def disabling_digest_composition(db_path, request):  # noqa: ANN001
+    """Disable the schedule while the worker runs, then persist a usable digest."""
+    from ai_news_agent.scheduling import ScheduleStore
+
+    ScheduleStore(db_path).save_schedule(
+        DigestSchedule(enabled=False, time_of_day=time(8, 0), timezone="UTC"),
+        at=datetime(2026, 12, 26, 8, 5, tzinfo=UTC),
+    )
+    return github_digest_composition(db_path, request)
+
+
+def _assert_generates_and_delivers_at(
+    db_path: Path, at: datetime, *, attempts: int
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.preview import dry_run
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+    from ai_news_agent.scheduling.timing import next_due
+
+    store = ScheduleStore(db_path)
+    day = date(2026, 12, 26)
+    before = at - timedelta(minutes=30)
+    assert next_due(store.get_schedule(), store.list_runs(), before) == (
+        at - timedelta(minutes=1)
+    )
+    assert dry_run(db_path, now=at).due is True
+
+    registry, channels = _delivery_registry()
+    outcome = run_scheduled_check(
+        db_path,
+        now=at,
+        now_fn=lambda: at,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+    )
+
+    assert outcome.status == "generated"
+    row = store.get_run(day)
+    assert row is not None
+    assert (row.status, row.generation_attempts) == ("generated", attempts)
+    assert row.delivery_closed_at is None
+    assert len(channels["email"].sent) == 1
+
+
+@pytest.mark.parametrize("new_time", ["10:00", "08:00"], ids=["future", "past"])
+def test_t2_fix5_disable_before_admission_then_reenable_for_future_time_generates_and_delivers(
+    tmp_path: Path, monkeypatch, new_time: str
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling import runner as runner_module
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+    from ai_news_agent.scheduling.timing import next_due
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    now = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    _seed_due_schedule(db_path, active_from=datetime(2026, 12, 26, 7, 0, tzinfo=UTC))
+    _seed_delivery_channel(db_path, "email")
+    store = ScheduleStore(db_path)
+    real_spawn = runner_module._spawn_worker
+
+    def racing_spawn(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        res = real_spawn(*args, **kwargs)
+        ScheduleStore(db_path).save_schedule(
+            DigestSchedule(enabled=False, time_of_day=time(8, 0), timezone="UTC"),
+            at=now,
+        )
+        return res
+
+    monkeypatch.setattr(runner_module, "_spawn_worker", racing_spawn)
+    assert (
+        run_scheduled_check(
+            db_path,
+            now=now,
+            invocation_started=_monotonic(),
+            composition=github_digest_composition,
+        ).status
+        == "not_due"
+    )
+    monkeypatch.setattr(runner_module, "_spawn_worker", real_spawn)
+    assert store.get_run(day) is None
+
+    _edit_schedule_time(db_path, at=now, new_time=new_time)
+
+    if new_time == "08:00":
+        assert next_due(store.get_schedule(), store.list_runs(), now) == datetime(
+            2026, 12, 27, 8, 0, tzinfo=UTC
+        )
+        return
+    _assert_generates_and_delivers_at(
+        db_path, datetime(2026, 12, 26, 10, 1, tzinfo=UTC), attempts=1
+    )
+
+
+@pytest.mark.parametrize("persisted_digest", [False, True])
+def test_t2_fix5_disable_during_failed_worker_then_reenable_for_future_time_generates_and_delivers(
+    tmp_path: Path, monkeypatch, persisted_digest: bool
+) -> None:
+    from ai_news_agent.scheduling import ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    day = date(2026, 12, 26)
+    now = datetime(2026, 12, 26, 8, 5, tzinfo=UTC)
+    _seed_due_schedule(db_path, active_from=datetime(2026, 12, 26, 7, 0, tzinfo=UTC))
+    _seed_delivery_channel(db_path, "email")
+    store = ScheduleStore(db_path)
+
+    first = run_scheduled_check(
+        db_path,
+        now=now,
+        invocation_started=_monotonic(),
+        composition=(
+            disabling_digest_composition
+            if persisted_digest
+            else disabling_failing_composition
+        ),
+    )
+    assert first.status == ("generated" if persisted_digest else "failed")
+    _edit_schedule_time(
+        db_path, at=datetime(2026, 12, 26, 9, 0, tzinfo=UTC), new_time="18:00"
+    )
+
+    if not persisted_digest:
+        _assert_generates_and_delivers_at(
+            db_path, datetime(2026, 12, 26, 18, 1, tzinfo=UTC), attempts=2
+        )
+        return
+    row = store.get_run(day)
+    assert row is not None
+    assert row.delivery_closed_at == now
+    registry, channels = _delivery_registry()
+    later = datetime(2026, 12, 26, 18, 1, tzinfo=UTC)
+    run_scheduled_check(
+        db_path,
+        now=later,
+        now_fn=lambda: later,
+        invocation_started=_monotonic(),
+        composition=github_digest_composition,
+        registry=registry,
+    )
+    assert channels["email"].sent == []
+    assert store.get_run(day).delivery_closed_at == now
+
+
+# --- T2 round 2: reconciliation stays within the invocation deadline ---
+
+
+@pytest.mark.parametrize("has_digest", [False, True])
+@pytest.mark.parametrize("expired", [False, True])
+def test_t2_r2_reconcile_generating_rows_respects_invocation_deadline(
+    tmp_path: Path, monkeypatch, has_digest: bool, expired: bool
+) -> None:
+    import sqlite3
+    import time as _time
+
+    from ai_news_agent.scheduling import ScheduledRun, ScheduleStore
+    from ai_news_agent.scheduling.runner import run_scheduled_check
+
+    _set_llm_env(monkeypatch)
+    db_path = _db_with_schema(tmp_path)
+    _seed_due_schedule(db_path)
+    day = date(2026, 12, 26)
+    store = ScheduleStore(db_path)
+    if has_digest:
+        _persist_committed_bundle(db_path, day=day)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=day,
+            status="generating",
+            generation_attempts=1,
+            scheduled_for=datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        )
+    )
+
+    # A reserved lock lets reconciliation read but not write.
+    locker = sqlite3.connect(db_path)
+    locker.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+    requested: list[float] = []
+
+    def spy_connect(*args, **kwargs):  # noqa: ANN002, ANN003
+        if "timeout" in kwargs:
+            requested.append(kwargs["timeout"])
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", spy_connect)
+    timeout_seconds = 1.0
+    started = _time.monotonic()
+    try:
+        outcome = run_scheduled_check(
+            db_path,
+            now=datetime(2026, 12, 26, 8, 30, tzinfo=UTC),
+            invocation_started=started - (5.0 if expired else 0.0),
+            timeout_seconds=timeout_seconds,
+            composition=github_digest_composition,
+        )
+        elapsed = _time.monotonic() - started
+    finally:
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+        locker.rollback()
+        locker.close()
+
+    assert requested
+    assert max(requested) <= (0.25 if expired else timeout_seconds)
+    assert elapsed < 3.0
+    assert outcome.status == "failed"
+    assert outcome.reason == "timeout"
+    assert _read_counter(db_path, "collect") == 0
+    row = store.get_run(day)
+    assert row is not None
+    assert row.status == "generating"

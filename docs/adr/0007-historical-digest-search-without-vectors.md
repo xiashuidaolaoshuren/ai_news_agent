@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Milestone 7 named “richer local memory or vector search.” The first memory slice is **historical digest search**: lexical recall of saved digest entries, then read-only **history show** by a stable **historical item reference**. We keep a filtered SQLite scan with deterministic application scoring, no embeddings, no FTS table, and no change to latest-digest follow-up context. Opening `dN:rN` formats that old rank from persisted evidence only (no Hugging Face/Bilibili enrich). FTS or vectors wait until a real archive proves the scan insufficient. Spec: `docs/superpowers/specs/2026-08-28-milestone-7d-historical-digest-search-design.md`.
+Milestone 7 named “richer local memory or vector search.” The first memory slice is **historical digest search**: lexical recall of saved digest entries, then read-only **history show** by a stable **historical item reference**. We keep a filtered SQLite scan with deterministic application scoring, no embeddings, no FTS table, and no change to latest-digest follow-up context. Opening `dN:rN` formats that old rank from persisted evidence only (no Hugging Face/Bilibili enrich). FTS or vectors wait until a real archive proves the scan insufficient. Spec: `docs/superpowers/specs/archive/2026-08-28-milestone-7d-historical-digest-search-design.md`.
 
 ## Considered options (rejected)
 

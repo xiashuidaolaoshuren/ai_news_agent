@@ -421,14 +421,16 @@ RUN_LIVE_BILIBILI=1 uv run pytest -m live tests/test_connectors_bilibili_live.py
 - **Milestone 3 (OpenClaw integration & Gradio UI):** Removed in October 2026 in favor of the Vue web UI and CLI ([ADR-0011](docs/adr/0011-remove-gradio-ui-and-openclaw-integration.md)).
 - **Milestone 6 (AI ecosystem & practitioner signals):** Complete (opt-in Hugging Face & Zhihu connectors, kind-aware ranking, canonical source registry).
 
-### Agreed Future Design
+### Active Design & Plan
 
-The [agent-loop and entry-bound research design](docs/superpowers/specs/2026-10-29-agent-loop-and-entry-research-design.md) is **agreed but not implemented**. It preserves predictable digest workflows while adding explicitly authorized, bounded research about a selected saved entry. Ordinary **Ask about this** remains evidence-only. See [ADR-0016](docs/adr/0016-hybrid-agent-loop-and-separate-research-records.md) for architectural trade-offs.
+- [Scheduled digest delivery design](docs/superpowers/specs/2026-12-06-scheduled-digest-delivery-design.md) · [Implementation plan](docs/superpowers/plans/2026-12-20-scheduled-digest-delivery-plan.md) · [ADR-0017](docs/adr/0017-local-scheduled-digest-delivery.md) (Slices 1–4 implemented; Slice 5 live verification pending)
 
-### Specs, Plans, and ADRs
+### Archived Specs and ADRs
 
-- [Design spec (Milestone 1)](docs/superpowers/specs/2026-05-02-ai-news-research-agent-design.md) · [Implementation plan (T1–T14)](docs/superpowers/plans/2026-05-02-ai-news-research-agent-plan.md)
-- [Milestone 2 LLM tool usage layer plan](docs/superpowers/plans/2026-05-21-llm-tool-usage-layer-plan.md)
-- [Milestone 6 AI ecosystem & practitioner signals design](docs/superpowers/specs/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md) · [Plan](docs/superpowers/plans/2026-08-16-ai-ecosystem-and-practitioner-signals-plan.md) · [ADR-0002](docs/adr/0002-milestone-6-ecosystem-and-practitioner-signals.md)
-- [Milestone 8A.1 web API & sessions design](docs/superpowers/specs/2026-09-11-milestone-8a1-web-api-and-sessions-design.md) · [Plan](docs/superpowers/plans/2026-09-11-milestone-8a1-web-api-and-sessions-plan.md)
-- [Historical OpenClaw integration design](docs/superpowers/specs/2026-06-08-openclaw-integration-design.md) · [ADR-0011 (removal)](docs/adr/0011-remove-gradio-ui-and-openclaw-integration.md)
+Completed and retired design specs live in [`docs/superpowers/specs/archive/`](docs/superpowers/specs/archive/), and architectural decisions live in [`docs/adr/`](docs/adr/). Key historical specs:
+
+- [Design spec (Milestone 1)](docs/superpowers/specs/archive/2026-05-02-ai-news-research-agent-design.md)
+- [Milestone 6 AI ecosystem & practitioner signals design](docs/superpowers/specs/archive/2026-08-16-ai-ecosystem-and-practitioner-signals-design.md) · [ADR-0002](docs/adr/0002-milestone-6-ecosystem-and-practitioner-signals.md)
+- [Milestone 8A.1 web API & sessions design](docs/superpowers/specs/archive/2026-09-11-milestone-8a1-web-api-and-sessions-design.md)
+- [Agent loop & entry-bound research design](docs/superpowers/specs/archive/2026-10-29-agent-loop-and-entry-research-design.md) · [ADR-0016](docs/adr/0016-hybrid-agent-loop-and-separate-research-records.md)
+- [Historical OpenClaw integration design](docs/superpowers/specs/archive/2026-06-08-openclaw-integration-design.md) · [ADR-0011 (removal)](docs/adr/0011-remove-gradio-ui-and-openclaw-integration.md)

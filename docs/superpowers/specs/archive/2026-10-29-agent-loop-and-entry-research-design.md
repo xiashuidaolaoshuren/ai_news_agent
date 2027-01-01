@@ -1,11 +1,11 @@
 # Agent loop and explicitly authorized entry-bound research
 
-Status: agreed; not implemented
+Status: implemented (archived)
 Date: 2026-10-29
 Review: agreed through the agent-loop and research grilling session on 2026-10-29.
-Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md).
-Decision: [ADR-0016](../../adr/0016-hybrid-agent-loop-and-separate-research-records.md).
-Related: [Targeted follow-ups](2026-10-20-targeted-followups-design.md), [ADR-0006](../../adr/0006-huggingface-live-model-card-on-rank-followup.md), and [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md).
+Vocabulary: [GLOSSARY.md](../../../../GLOSSARY.md).
+Decision: [ADR-0016](../../../adr/0016-hybrid-agent-loop-and-separate-research-records.md).
+Related: [Targeted follow-ups](2026-10-20-targeted-followups-design.md), [ADR-0006](../../../adr/0006-huggingface-live-model-card-on-rank-followup.md), and [ADR-0015](../../../adr/0015-targeted-followups-and-request-identity.md).
 
 ## Goal and status
 
@@ -28,12 +28,12 @@ Function calling structures a model's request; application code performs the ope
 
 The following were inspected on 2026-10-29:
 
-- [`graph/workflow.py`](../../../src/ai_news_agent/graph/workflow.py) defines the fixed digest workflow: parse, collect, rank, summarize, persist, render, and finalize.
-- [`tools/agent.py`](../../../src/ai_news_agent/tools/agent.py) already implements a bounded model/tool loop. Its default cap is five model turns; a single turn may request multiple tools, so this cap alone does not bound retrieval attempts, tokens, or elapsed time.
+- [`graph/workflow.py`](../../../../src/ai_news_agent/graph/workflow.py) defines the fixed digest workflow: parse, collect, rank, summarize, persist, render, and finalize.
+- [`tools/agent.py`](../../../../src/ai_news_agent/tools/agent.py) already implements a bounded model/tool loop. Its default cap is five model turns; a single turn may request multiple tools, so this cap alone does not bound retrieval attempts, tokens, or elapsed time.
 - The runner treats digest and structured tool results as terminal. It also turns an OK observation containing nonblank `formatted_text` into a terminal conversational result, without another model evaluation of that observation.
-- [`tests/test_tool_agent.py`](../../../tests/test_tool_agent.py) deliberately covers formatted search output bypassing model paraphrasing. Preserve this behavior for listing requests; do not globally remove exact rendering to introduce research.
-- [`tools/interface_router.py`](../../../src/ai_news_agent/tools/interface_router.py) uses the runner for live open-ended session follow-ups and exposes registry tools backed by connectors. The new research source boundary is therefore an application/tool restriction, not a prompt-only instruction or an assertion that today's registry is research-restricted.
-- [`tools/schemas.py`](../../../src/ai_news_agent/tools/schemas.py) already supplies observations with status, summary, data, and caveats. Research needs additional evidence identity, provenance, extraction limitations, and citation support.
+- [`tests/test_tool_agent.py`](../../../../tests/test_tool_agent.py) deliberately covers formatted search output bypassing model paraphrasing. Preserve this behavior for listing requests; do not globally remove exact rendering to introduce research.
+- [`tools/interface_router.py`](../../../../src/ai_news_agent/tools/interface_router.py) uses the runner for live open-ended session follow-ups and exposes registry tools backed by connectors. The new research source boundary is therefore an application/tool restriction, not a prompt-only instruction or an assertion that today's registry is research-restricted.
+- [`tools/schemas.py`](../../../../src/ai_news_agent/tools/schemas.py) already supplies observations with status, summary, data, and caveats. Research needs additional evidence identity, provenance, extraction limitations, and citation support.
 - The current runner's iteration-exhaustion fallback does not provide the research-specific partial findings and saved evidence required here.
 
 The key distinction is **tool completion versus task completion**. A formatted listing may complete a listing request; a formatted tool response must not automatically complete a research question.

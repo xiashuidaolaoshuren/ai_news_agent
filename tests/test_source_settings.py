@@ -251,8 +251,8 @@ def test_fresh_schema_is_v5_with_settings_and_research_tables(tmp_path: Path) ->
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "6"
-    assert _stored_schema_version(db_path) == "6"
+    assert SCHEMA_VERSION == "7"
+    assert _stored_schema_version(db_path) == "7"
 
     names = _table_names(db_path)
     assert "source_settings" in names
@@ -263,7 +263,7 @@ def test_fresh_schema_is_v5_with_settings_and_research_tables(tmp_path: Path) ->
     assert "language" in _column_names(db_path, "digest_entries")
 
     store.init_schema()
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert not _backup_path(db_path, "3").exists()
 
 
@@ -274,7 +274,7 @@ def test_v3_schema_migrates_to_v4_keeps_rows(tmp_path: Path) -> None:
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert "research_records" in _table_names(db_path)
     _assert_v4_settings_tables(db_path)
 
@@ -330,7 +330,7 @@ def test_v3_schema_migration_creates_backup_once(tmp_path: Path) -> None:
     assert backup.exists()
     assert _stored_schema_version(backup) == "3"
     assert "source_settings" not in _table_names(backup)
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
 
     store.init_schema()
     assert backup.exists()

@@ -826,3 +826,42 @@ describe('SchedulePanel against the prototype', () => {
     wrapper.unmount()
   })
 })
+
+describe('SchedulePanel late times and retries', () => {
+  it.each(['23:46', '23:59'])('warns that %s can be missed by the 15-minute checks', async (time) => {
+    const { wrapper } = await mountPanel()
+
+    await wrapper.get('[data-od-id="schedule-time"]').setValue(time)
+
+    expect(text(wrapper, 'schedule-late-time')).toContain('23:45 or earlier')
+  })
+
+  it.each(['23:45', '08:00', '00:00'])('does not warn about %s', async (time) => {
+    const { wrapper } = await mountPanel()
+
+    await wrapper.get('[data-od-id="schedule-time"]').setValue(time)
+
+    expect(wrapper.find('[data-od-id="schedule-late-time"]').exists()).toBe(false)
+  })
+
+  it('shows when a pending retry may run, in the schedule zone, beside its error', async () => {
+    const retry = {
+      ...RECORDS[0],
+      status: 'retryable',
+      next_attempt_at: '2026-12-28T00:16:00Z',
+      error: 'The server was busy.',
+    }
+    const { wrapper } = await mountPanel(false, { records: [retry] })
+
+    const row = wrapper.get('[data-od-id="delivery-retryable"]')
+    expect(row.text()).toContain('The server was busy.')
+    expect(row.get('[data-od-id="delivery-next-attempt"]').text()).toBe('Retry after Dec 28 · 08:16')
+  })
+
+  it('shows no retry time for a record that is not waiting to retry', async () => {
+    const accepted = { ...RECORDS[0], next_attempt_at: '2026-12-28T00:16:00Z' }
+    const { wrapper } = await mountPanel(false, { records: [accepted] })
+
+    expect(wrapper.find('[data-od-id="delivery-next-attempt"]').exists()).toBe(false)
+  })
+})

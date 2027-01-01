@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Iterator
+from zoneinfo import ZoneInfo
 
 from ai_news_agent.scheduling.models import (
+    AutomationState,
     ChannelConfig,
     ChannelName,
+    CheckExecution,
     DeliveryKind,
     DeliveryRecord,
     DigestSchedule,
@@ -103,6 +106,146 @@ def _write_destination_version(
         """,
         (_destination_version_key(channel), str(int(version))),
     )
+
+
+_CROSS_MIDNIGHT_WINDOW = timedelta(minutes=30)
+
+
+def _affected_disable_dates(old_timezone: str, at_utc: datetime) -> tuple[date, ...]:
+    """Return local dates in ``old_timezone`` whose work may still be running at ``at_utc``."""
+    tz = ZoneInfo(old_timezone)
+    local_now = at_utc.astimezone(tz)
+    today = local_now.date()
+    dates = [today]
+    midnight_utc = datetime.combine(today, time(0, 0)).replace(
+        tzinfo=tz, fold=0
+    ).astimezone(UTC)
+    if at_utc - midnight_utc <= _CROSS_MIDNIGHT_WINDOW:
+        dates.append(today - timedelta(days=1))
+    return tuple(dates)
+
+
+def _find_usable_run_id_on_conn(conn: sqlite3.Connection, day: date) -> int | None:
+    if not _runs_has_scheduled_date(conn):
+        return None
+    row = conn.execute(
+        """
+        SELECT r.id
+        FROM runs r
+        JOIN digests d ON d.run_id = r.id
+        WHERE r.scheduled_date = ?
+          AND EXISTS (
+            SELECT 1 FROM digest_entries de WHERE de.digest_id = d.id
+          )
+        ORDER BY r.id DESC
+        LIMIT 1
+        """,
+        (day.isoformat(),),
+    ).fetchone()
+    return int(row[0]) if row is not None else None
+
+
+def _close_dates_for_disable(
+    conn: sqlite3.Connection, old_timezone: str, when: datetime
+) -> None:
+    """Cancel pending/retryable slots and durably close active dates on disable.
+
+    The saved timezone may have been edited after work was created, so the
+    floor also covers the date still current in the westernmost (UTC-12) zone.
+    """
+    min_date = min(
+        min(_affected_disable_dates(old_timezone, when)),
+        (when - timedelta(hours=12)).date(),
+    )
+    min_text = min_date.isoformat()
+    when_text = _format_instant(when)
+    has_deliveries = _table_exists(conn, "delivery_records")
+
+    if has_deliveries:
+        conn.execute(
+            """
+            UPDATE delivery_records SET
+              status = 'cancelled',
+              next_attempt_at = NULL,
+              updated_at = ?,
+              error_summary = 'schedule_disabled'
+            WHERE kind = 'scheduled'
+              AND status IN ('pending', 'retryable')
+              AND scheduled_date >= ?
+            """,
+            (when_text, min_text),
+        )
+
+    if not _table_exists(conn, "scheduled_runs"):
+        return
+
+    day_texts = {
+        str(row[0])
+        for row in conn.execute(
+            """
+            SELECT scheduled_date FROM scheduled_runs
+            WHERE scheduled_date >= ? AND status IN ('generated', 'generating')
+            """,
+            (min_text,),
+        )
+    }
+    if has_deliveries:
+        day_texts.update(
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT scheduled_date FROM delivery_records
+                WHERE kind = 'scheduled'
+                  AND scheduled_date >= ?
+                  AND status IN ('pending', 'retryable', 'submitting', 'accepted', 'unknown', 'cancelled')
+                """,
+                (min_text,),
+            )
+        )
+    if _runs_has_scheduled_date(conn):
+        day_texts.update(
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT r.scheduled_date
+                FROM runs r
+                JOIN digests d ON d.run_id = r.id
+                WHERE r.scheduled_date >= ?
+                  AND EXISTS (
+                    SELECT 1 FROM digest_entries de WHERE de.digest_id = d.id
+                  )
+                """,
+                (min_text,),
+            )
+        )
+
+    for day_text in sorted(day_texts):
+        run_row = conn.execute(
+            "SELECT 1 FROM scheduled_runs WHERE scheduled_date = ?",
+            (day_text,),
+        ).fetchone()
+        if run_row is not None:
+            conn.execute(
+                """
+                UPDATE scheduled_runs
+                SET delivery_closed_at = COALESCE(delivery_closed_at, ?)
+                WHERE scheduled_date = ?
+                """,
+                (when_text, day_text),
+            )
+            continue
+        marker_run_id = _find_usable_run_id_on_conn(conn, _as_date(day_text))
+        if marker_run_id is not None:
+            conn.execute(
+                """
+                INSERT INTO scheduled_runs (
+                  scheduled_date, status, generation_attempts, run_id,
+                  scheduled_for, collected_at, failed_sources_json,
+                  juya_omitted_count, reason, delivery_closed_at
+                ) VALUES (?, 'generated', 1, ?, NULL, NULL, '[]', 0, NULL, ?)
+                """,
+                (day_text, marker_run_id, when_text),
+            )
 
 
 class ScheduleStore:
@@ -201,8 +344,31 @@ class ScheduleStore:
             return None
         return DigestSchedule.from_row(row)
 
-    def save_schedule(self, schedule: DigestSchedule) -> None:
+    def save_schedule(
+        self, schedule: DigestSchedule, *, at: datetime | None = None
+    ) -> None:
+        when = datetime.now(UTC) if at is None else at
+        if when.tzinfo is None or when.utcoffset() is None:
+            raise ValueError("at must be timezone-aware")
+        when = when.astimezone(UTC)
+        if self._bound_conn is None:
+            with self.immediate_transaction() as tx:
+                tx.save_schedule(schedule, at=when)
+                tx.commit()
+            return
         with self._conn(write=True) as conn:
+            old_row = conn.execute(
+                "SELECT enabled, time_of_day, timezone FROM digest_schedule WHERE id = 1"
+            ).fetchone()
+            was_enabled = bool(old_row[0]) if old_row is not None else False
+            old_timezone = str(old_row[2]) if old_row is not None else schedule.timezone
+            new_time_text = schedule.time_of_day.strftime("%H:%M")
+            config_changed = (
+                old_row is None
+                or bool(old_row[0]) != schedule.enabled
+                or str(old_row[1]) != new_time_text
+                or str(old_row[2]) != schedule.timezone
+            )
             conn.execute(
                 """
                 INSERT INTO digest_schedule (
@@ -218,13 +384,28 @@ class ScheduleStore:
                 """,
                 (
                     int(schedule.enabled),
-                    schedule.time_of_day.strftime("%H:%M"),
+                    new_time_text,
                     schedule.timezone,
                     json.dumps([source.value for source in schedule.sources]),
                     schedule.topic,
                     _format_instant(schedule.active_from),
                 ),
             )
+            if old_row is not None and (
+                (was_enabled and not schedule.enabled)
+                or (not was_enabled and schedule.enabled)
+            ):
+                _close_dates_for_disable(conn, old_timezone, when)
+            if config_changed and _table_exists(conn, "automation_state"):
+                conn.execute(
+                    """
+                    INSERT INTO automation_state (id, config_changed_at)
+                    VALUES (1, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                      config_changed_at = excluded.config_changed_at
+                    """,
+                    (_format_instant(when),),
+                )
 
     def mark_checked(self, at: datetime) -> None:
         if at.tzinfo is None or at.utcoffset() is None:
@@ -269,8 +450,8 @@ class ScheduleStore:
                 INSERT INTO scheduled_runs (
                   scheduled_date, status, generation_attempts, run_id,
                   scheduled_for, collected_at, failed_sources_json,
-                  juya_omitted_count, reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  juya_omitted_count, reason, delivery_closed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(scheduled_date) DO UPDATE SET
                   status = excluded.status,
                   generation_attempts = excluded.generation_attempts,
@@ -279,7 +460,11 @@ class ScheduleStore:
                   collected_at = excluded.collected_at,
                   failed_sources_json = excluded.failed_sources_json,
                   juya_omitted_count = excluded.juya_omitted_count,
-                  reason = excluded.reason
+                  reason = excluded.reason,
+                  delivery_closed_at = COALESCE(
+                    scheduled_runs.delivery_closed_at,
+                    excluded.delivery_closed_at
+                  )
                 """,
                 (
                     run.scheduled_date.isoformat(),
@@ -291,8 +476,82 @@ class ScheduleStore:
                     json.dumps([source.value for source in run.failed_sources]),
                     run.juya_omitted_count,
                     run.reason,
+                    _format_instant(run.delivery_closed_at),
                 ),
             )
+
+    def restore_unstarted_generating_run(
+        self, day: date | str, previous: ScheduledRun | None
+    ) -> None:
+        """Undo the ``generating`` row of a worker that never started.
+
+        ``previous`` is restored verbatim (without it, the first-attempt row is
+        deleted), so a disable that raced admission leaves no closure behind.
+        Nothing changes once a usable digest or a delivery record exists.
+        """
+        day_value = _as_date(day)
+        with self.immediate_transaction() as tx:
+            current = tx.get_run(day_value)
+            if (
+                current is None
+                or current.status != "generating"
+                or tx.find_usable_run_id(day_value) is not None
+                or tx._has_scheduled_deliveries(day_value)
+                or (previous is None and current.generation_attempts != 1)
+            ):
+                return
+            with tx._conn(write=True) as conn:
+                conn.execute(
+                    "DELETE FROM scheduled_runs WHERE scheduled_date = ?",
+                    (day_value.isoformat(),),
+                )
+            if previous is not None:
+                tx.save_run(previous)
+            tx.commit()
+
+    def finalize_failed_generating_run(
+        self, day: date | str, updated: ScheduledRun
+    ) -> bool:
+        """Save the outcome of a generation that produced no digest.
+
+        Returns False without writing when a usable digest exists, so the caller
+        can reconcile it. A ``generating`` row ending ``failed`` or ``missed``
+        with nothing to deliver also drops its closure, so a later activation
+        may still generate for that date.
+        """
+        day_value = _as_date(day)
+        with self.immediate_transaction() as tx:
+            if tx.find_usable_run_id(day_value) is not None:
+                return False
+            current = tx.get_run(day_value)
+            reopen = (
+                current is not None
+                and current.status == "generating"
+                and updated.status in ("failed", "missed")
+                and updated.run_id is None
+                and not tx._has_scheduled_deliveries(day_value)
+            )
+            tx.save_run(updated)
+            if reopen:
+                with tx._conn(write=True) as conn:
+                    conn.execute(
+                        "UPDATE scheduled_runs SET delivery_closed_at = NULL "
+                        "WHERE scheduled_date = ?",
+                        (day_value.isoformat(),),
+                    )
+            tx.commit()
+        return True
+
+    def _has_scheduled_deliveries(self, day: date) -> bool:
+        with self._conn() as conn:
+            if not _table_exists(conn, "delivery_records"):
+                return False
+            row = conn.execute(
+                "SELECT 1 FROM delivery_records "
+                "WHERE kind = 'scheduled' AND scheduled_date = ? LIMIT 1",
+                (day.isoformat(),),
+            ).fetchone()
+        return row is not None
 
     # -- delivery channels ------------------------------------------------
 
@@ -693,28 +952,112 @@ class ScheduleStore:
                 (run_id, session_id),
             )
 
+    # -- automation state & check executions ------------------------------
+
+    def get_automation_state(self) -> AutomationState:
+        with self._conn() as conn:
+            if not _table_exists(conn, "automation_state"):
+                return AutomationState()
+            row = conn.execute(
+                "SELECT * FROM automation_state WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return AutomationState()
+        return AutomationState.from_row(row)
+
+    def save_automation_state(self, state: AutomationState) -> None:
+        with self._conn(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO automation_state (
+                  id, last_background_check_at, last_manual_check_at,
+                  background_outcome, background_reason, background_duration_ms,
+                  blocker, blocker_at, automation_id, config_changed_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  last_background_check_at = excluded.last_background_check_at,
+                  last_manual_check_at = excluded.last_manual_check_at,
+                  background_outcome = excluded.background_outcome,
+                  background_reason = excluded.background_reason,
+                  background_duration_ms = excluded.background_duration_ms,
+                  blocker = excluded.blocker,
+                  blocker_at = excluded.blocker_at,
+                  automation_id = excluded.automation_id,
+                  config_changed_at = excluded.config_changed_at
+                """,
+                (
+                    _format_instant(state.last_background_check_at),
+                    _format_instant(state.last_manual_check_at),
+                    state.background_outcome,
+                    state.background_reason,
+                    state.background_duration_ms,
+                    state.blocker,
+                    _format_instant(state.blocker_at),
+                    state.automation_id,
+                    _format_instant(state.config_changed_at),
+                ),
+            )
+
+    def save_check_execution(self, execution: CheckExecution) -> None:
+        with self._conn(write=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO check_executions (
+                  execution_id, requested_at, started_at, finished_at,
+                  status, outcome, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(execution_id) DO UPDATE SET
+                  requested_at = excluded.requested_at,
+                  started_at = excluded.started_at,
+                  finished_at = excluded.finished_at,
+                  status = excluded.status,
+                  outcome = excluded.outcome,
+                  reason = excluded.reason
+                """,
+                (
+                    execution.execution_id,
+                    _format_instant(execution.requested_at),
+                    _format_instant(execution.started_at),
+                    _format_instant(execution.finished_at),
+                    execution.status,
+                    execution.outcome,
+                    execution.reason,
+                ),
+            )
+
+    def get_check_execution(self, execution_id: str) -> CheckExecution | None:
+        with self._conn() as conn:
+            if not _table_exists(conn, "check_executions"):
+                return None
+            row = conn.execute(
+                "SELECT * FROM check_executions WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return CheckExecution.from_row(row)
+
+    def latest_check_execution(self) -> CheckExecution | None:
+        with self._conn() as conn:
+            if not _table_exists(conn, "check_executions"):
+                return None
+            row = conn.execute(
+                """
+                SELECT * FROM check_executions
+                ORDER BY requested_at DESC, rowid DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        if row is None:
+            return None
+        return CheckExecution.from_row(row)
+
     # -- usable scheduled digest lookup ----------------------------------
 
     def find_usable_run_id(self, day: date | str) -> int | None:
         day_value = _as_date(day)
         with self._conn() as conn:
-            if not _runs_has_scheduled_date(conn):
-                return None
-            row = conn.execute(
-                """
-                SELECT r.id
-                FROM runs r
-                JOIN digests d ON d.run_id = r.id
-                WHERE r.scheduled_date = ?
-                  AND EXISTS (
-                    SELECT 1 FROM digest_entries de WHERE de.digest_id = d.id
-                  )
-                ORDER BY r.id DESC
-                LIMIT 1
-                """,
-                (day_value.isoformat(),),
-            ).fetchone()
-        return int(row["id"]) if row is not None else None
+            return _find_usable_run_id_on_conn(conn, day_value)
 
 
 __all__ = ["ScheduleStore"]

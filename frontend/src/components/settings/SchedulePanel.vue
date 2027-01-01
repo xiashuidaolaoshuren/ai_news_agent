@@ -112,6 +112,10 @@ const timeError = computed(() =>
     ? 'Enter a time as HH:MM, like 08:00.'
     : '',
 )
+/** Checks run every 15 minutes, so a later time gets none before its date ends at midnight. */
+const lateTime = computed(
+  () => TIME_PATTERN.test(formTime.value) && formTime.value > '23:45',
+)
 const sourceError = computed(() =>
   attempted.value && !readOnly.value && store.scheduleDraft.sources.length === 0
     ? 'Choose at least one source.'
@@ -431,6 +435,14 @@ onUnmounted(() => {
             <AppIcon name="alert" />{{ timeError }}
           </p>
 
+          <div v-if="lateTime" class="alert alert-warn" data-od-id="schedule-late-time">
+            <AppIcon name="alert" />
+            <p>
+              Checks run every 15 minutes and none runs between 23:45 and midnight, so this digest
+              can be missed. Choose 23:45 or earlier.
+            </p>
+          </div>
+
           <template v-if="!readOnly">
             <fieldset
               class="sch-srcs"
@@ -671,7 +683,16 @@ onUnmounted(() => {
                 <td data-label="Attempts" class="num">
                   {{ record.kind === 'test' ? record.attempts : `${record.attempts} of 3` }}
                 </td>
-                <td data-label="Detail">{{ record.error ?? '' }}</td>
+                <td data-label="Detail">
+                  {{ record.error ?? '' }}
+                  <span
+                    v-if="record.status === 'retryable' && record.nextAttemptAt"
+                    class="help"
+                    data-od-id="delivery-next-attempt"
+                    >Retry after
+                    {{ formatRecordWhen({ date: null, createdAt: record.nextAttemptAt }, vm.timezone) }}</span
+                  >
+                </td>
               </tr>
             </tbody>
           </table>

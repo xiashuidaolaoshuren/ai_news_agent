@@ -1,11 +1,11 @@
 # Scheduled digest delivery (local first)
 
-Status: agreed design (grilled 2026-12-19); not implemented
+Status: in progress (Slices 1–4 implemented; Slice 5 live verification pending)
 Date: 2026-12-06 (revised 2026-12-19: rescoped to local v1, then updated with grilling decisions)
 Review: grilling completed 2026-12-19; provider-specific facts listed under [To verify before live release](#to-verify-before-live-release).
 Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Adds **Digest schedule**, **Scheduled run**, **Scheduled check**, **Delivery channel**, **Delivery attempt**, **Delivery record**, and **Scheduled digest**, and narrows **Shared-interface context** and **Provider credential**.
 Decision: [ADR-0017](../../adr/0017-local-scheduled-digest-delivery.md).
-Related: [ADR-0013](../../adr/0013-global-source-profiles.md), [ADR-0014](../../adr/0014-owner-access-and-credential-boundary.md), [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md), [Settings and credentials](2026-10-20-settings-and-credentials-design.md).
+Related: [ADR-0013](../../adr/0013-global-source-profiles.md), [ADR-0014](../../adr/0014-owner-access-and-credential-boundary.md), [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md), [Settings and credentials](archive/2026-10-20-settings-and-credentials-design.md).
 
 ## Goal and status
 

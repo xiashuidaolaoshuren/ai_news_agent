@@ -3,7 +3,7 @@
 **Created:** 2026-10-06
 **Follow-on to:** Milestone 8A.1 (`2026-09-11-milestone-8a1-web-api-and-sessions-design.md`) and Prototype Backend Alignment (`2026-10-05-prototype-backend-alignment-design.md`)
 **ADR:** `docs/adr/0010-web-story-mode-and-session-source-preferences.md`
-**Status:** draft for review. The implementation plan is written separately.
+**Status:** implemented (archived)
 
 ## Goal
 

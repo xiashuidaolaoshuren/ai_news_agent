@@ -1322,3 +1322,298 @@ def test_responses_never_contain_secrets_in_records_or_database_errors(
         response = client.get(BASE + path)
         assert PASSWORD not in response.text
     assert PASSWORD not in json.dumps(client.get(f"{BASE}/channels").json())
+
+
+# -- T2: disable closure via API PUT ----------------------------------------
+
+
+def test_put_disable_uses_old_saved_timezone_and_preserves_non_target_records(
+    tmp_path: Path,
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    # 2026-03-10 16:10 UTC == 2026-03-11 00:10 in Asia/Shanghai, 2026-03-10 16:10 in UTC.
+    now = datetime(2026, 3, 10, 16, 10, tzinfo=UTC)
+    shanghai_today = date(2026, 3, 11)
+    shanghai_yesterday = date(2026, 3, 10)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day="08:00",
+            timezone="Asia/Shanghai",
+            active_from=now - timedelta(days=2),
+        ),
+        at=now - timedelta(days=2),
+    )
+    _seed_usable_digest(application, shanghai_today)
+    _seed_usable_digest(application, shanghai_yesterday)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=shanghai_today,
+            status="generated",
+            generation_attempts=1,
+            run_id=1,
+        )
+    )
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=shanghai_yesterday,
+            status="generated",
+            generation_attempts=1,
+            run_id=2,
+        )
+    )
+    # Seed accepted, unknown, retryable, and test records.
+    retry_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=shanghai_today,
+            channel="email",
+            digest_id=1,
+            destination_fingerprint="fp-email",
+            status="retryable",
+            attempt_count=1,
+            created_at=now - timedelta(minutes=20),
+            updated_at=now - timedelta(minutes=20),
+            last_attempt_at=now - timedelta(minutes=20),
+            next_attempt_at=now + timedelta(minutes=5),
+            error_summary="temporary_failure",
+        )
+    )
+    accepted_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=shanghai_today,
+            channel="wecom",
+            digest_id=1,
+            destination_fingerprint="fp-wecom",
+            status="accepted",
+            attempt_count=1,
+            created_at=now - timedelta(minutes=20),
+            updated_at=now - timedelta(minutes=20),
+            last_attempt_at=now - timedelta(minutes=20),
+            provider_message_id="msg-ok",
+        )
+    )
+    unknown_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="scheduled",
+            scheduled_date=shanghai_today,
+            channel="whatsapp",
+            digest_id=1,
+            destination_fingerprint="fp-wa",
+            status="unknown",
+            attempt_count=1,
+            created_at=now - timedelta(minutes=20),
+            updated_at=now - timedelta(minutes=20),
+            last_attempt_at=now - timedelta(minutes=20),
+            error_summary="timeout",
+        )
+    )
+    test_id = store.insert_delivery(
+        DeliveryRecord(
+            kind="test",
+            channel="email",
+            destination_fingerprint="fp-email",
+            status="pending",
+            attempt_count=0,
+            created_at=now - timedelta(minutes=5),
+            updated_at=now - timedelta(minutes=5),
+        )
+    )
+
+    client = _client(_at(application, now))
+    # Incoming timezone is UTC, must NOT replace old saved Asia/Shanghai for closure date.
+    edit = {**SCHEDULE_BODY, "enabled": False, "timezone": "UTC", "time": "09:00"}
+    assert client.post(f"{BASE}/preview", json=edit).status_code == 200
+    assert store.get_delivery(retry_id).status == "retryable"
+    assert store.get_run(shanghai_today).delivery_closed_at is None
+
+    res = client.put(BASE, json=edit)
+    assert res.status_code == 200, res.text
+
+    assert store.get_run(shanghai_today).delivery_closed_at == now
+    # 00:10 local is within the 30-minute cross-midnight window.
+    assert store.get_run(shanghai_yesterday).delivery_closed_at == now
+    retry_after = store.get_delivery(retry_id)
+    assert retry_after.status == "cancelled"
+    assert retry_after.error_summary == "schedule_disabled"
+    assert retry_after.next_attempt_at is None
+    assert retry_after.attempt_count == 1
+    assert retry_after.updated_at == now
+    assert store.get_delivery(accepted_id).status == "accepted"
+    assert store.get_delivery(unknown_id).status == "unknown"
+    assert store.get_delivery(test_id).status == "pending"
+    assert store.get_automation_state().config_changed_at == now
+
+
+def test_put_disable_after_30m_cross_midnight_and_bare_pending_not_closed(
+    tmp_path: Path,
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    # 12:35 UTC: 2026-03-09 has ended in every timezone, including UTC-12.
+    now = datetime(2026, 3, 10, 12, 35, tzinfo=UTC)
+    yesterday = date(2026, 3, 9)
+    today = date(2026, 3, 10)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day="08:00",
+            timezone="UTC",
+            active_from=now - timedelta(days=2),
+        ),
+        at=now - timedelta(days=2),
+    )
+    _seed_usable_digest(application, yesterday)
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=yesterday,
+            status="generated",
+            generation_attempts=1,
+            run_id=1,
+        )
+    )
+    store.save_run(
+        ScheduledRun(
+            scheduled_date=today,
+            status="pending",
+            generation_attempts=0,
+            scheduled_for=datetime(2026, 3, 10, 8, 0, tzinfo=UTC),
+        )
+    )
+
+    _put_at(application, now, "08:00", enabled=False)
+
+    assert store.get_run(yesterday).delivery_closed_at is None
+    assert store.get_run(today).delivery_closed_at is None
+
+
+def test_put_disable_materializes_only_usable_orphan_not_absent_date(
+    tmp_path: Path,
+) -> None:
+    application = _app(tmp_path)
+    store = application.schedule_store
+    now = datetime(2026, 3, 10, 9, 0, tzinfo=UTC)
+    today = date(2026, 3, 10)
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day="08:00",
+            timezone="UTC",
+            active_from=now - timedelta(days=1),
+        ),
+        at=now - timedelta(days=1),
+    )
+    # Case 1: absent obligation (no digest, no run row).
+    _put_at(application, now, "08:00", enabled=False)
+    assert store.get_run(today) is None
+
+    # Case 2: usable orphan digest with no scheduled_runs row.
+    store.save_schedule(
+        DigestSchedule(
+            enabled=True,
+            time_of_day="08:00",
+            timezone="UTC",
+            active_from=now + timedelta(hours=1),
+        ),
+        at=now + timedelta(minutes=1),
+    )
+    _seed_usable_digest(application, today)
+    assert store.get_run(today) is None
+    _put_at(application, now + timedelta(minutes=2), "08:00", enabled=False)
+    orphan_row = store.get_run(today)
+    assert orphan_row is not None
+    assert orphan_row.status == "generated"
+    assert orphan_row.delivery_closed_at == now + timedelta(minutes=2)
+
+
+@pytest.mark.parametrize(
+    ("disable_at", "closes_mar_9"),
+    [
+        (datetime(2026, 3, 10, 0, 35, tzinfo=UTC), True),
+        (datetime(2026, 3, 10, 12, 35, tzinfo=UTC), False),
+    ],
+)
+def test_t2_fix1_disable_after_utc_midnight_closes_date_still_current_in_west_zone(
+    tmp_path: Path, disable_at: datetime, closes_mar_9: bool
+) -> None:
+    from ai_news_agent.delivery.channel import ChannelRegistry
+    from ai_news_agent.delivery.dispatch import dispatch_scheduled
+
+    application = _app(tmp_path)
+    store = application.schedule_store
+    mar_8, mar_9 = date(2026, 3, 8), date(2026, 3, 9)
+    store.save_schedule(
+        DigestSchedule(enabled=True, time_of_day="08:00", timezone="UTC"),
+        at=disable_at - timedelta(days=3),
+    )
+    for day in (mar_8, mar_9):
+        _seed_usable_digest(application, day)
+        store.save_run(
+            ScheduledRun(
+                scheduled_date=day,
+                status="generated",
+                generation_attempts=1,
+                run_id=store.find_usable_run_id(day),
+            )
+        )
+
+    _put_at(application, disable_at, "08:00", enabled=False)
+    reenabled_at = disable_at + timedelta(minutes=1)
+    client = _client(_at(application, reenabled_at))
+    edit = {**SCHEDULE_BODY, "time": "08:00", "timezone": "America/New_York"}
+    assert client.put(BASE, json=edit).status_code == 200
+
+    assert store.get_run(mar_8).delivery_closed_at is None
+    if not closes_mar_9:
+        assert store.get_run(mar_9).delivery_closed_at is None
+        return
+    assert store.get_run(mar_9).delivery_closed_at == disable_at
+    outcomes = dispatch_scheduled(
+        application.db_path,
+        mar_9,
+        registry=ChannelRegistry({}),
+        admitted_at=reenabled_at,
+        renderers={},
+        now_fn=lambda: reenabled_at,
+    )
+    assert outcomes
+    assert {outcome.reason for outcome in outcomes} == {"schedule_disabled"}
+
+
+def test_t2_fix4_put_schedule_samples_now_inside_immediate_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    application = _app(tmp_path)
+    clock = [datetime(2026, 3, 10, 7, 59, 59, tzinfo=UTC)]
+    application = replace(
+        application,
+        delivery_runtime=replace(
+            application.delivery_runtime, now_fn=lambda: clock[0]
+        ),
+    )
+    application.schedule_store.save_schedule(
+        DigestSchedule(enabled=False, time_of_day="08:00", timezone="UTC"),
+        at=clock[0] - timedelta(days=1),
+    )
+    client = _client(application)
+    real_transaction = ScheduleStore.immediate_transaction
+
+    @contextmanager
+    def slow_transaction(self: ScheduleStore):
+        with real_transaction(self) as tx:
+            clock[0] = datetime(2026, 3, 10, 8, 0, 1, tzinfo=UTC)
+            yield tx
+
+    monkeypatch.setattr(ScheduleStore, "immediate_transaction", slow_transaction)
+    body = {**SCHEDULE_BODY, "time": "08:00", "timezone": "UTC"}
+
+    assert client.put(BASE, json=body).status_code == 200
+
+    saved = application.schedule_store.get_schedule()
+    assert saved.active_from == datetime(2026, 3, 11, 8, 0, tzinfo=UTC)
+    state = application.schedule_store.get_automation_state()
+    assert state.config_changed_at == datetime(2026, 3, 10, 8, 0, 1, tzinfo=UTC)

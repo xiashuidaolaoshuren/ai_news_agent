@@ -1,6 +1,6 @@
 # Hybrid execution and separate records for authorized entry research
 
-Status: accepted (design; research is not implemented)
+Status: accepted
 Date: 2026-10-29
 
 The application already has a predictable digest workflow and a bounded tool-calling loop for open-ended follow-ups. Some tool responses deliberately terminate with exact formatted output. That preserves source-specific listings, but a research question may need the model to inspect a result, identify missing evidence, and choose another permitted step. Separately, silently enriching a saved entry would blur the distinction between historical digest evidence and a later investigation.
@@ -35,4 +35,4 @@ Stop with supported partial findings and unresolved gaps when evidence, permissi
 - Citation validation verifies passage availability, not the truth of the model's interpretation. Estimates and unresolved conflicts must remain visible to the user.
 - MCP adoption and framework replacement are not required. Concrete interfaces, security checks, storage, and resource accounting remain implementation work.
 
-Details and future acceptance coverage: [Agent loop and entry-bound research design](../superpowers/specs/2026-10-29-agent-loop-and-entry-research-design.md).
+Details and acceptance coverage: [Agent loop and entry-bound research design](../superpowers/specs/archive/2026-10-29-agent-loop-and-entry-research-design.md).

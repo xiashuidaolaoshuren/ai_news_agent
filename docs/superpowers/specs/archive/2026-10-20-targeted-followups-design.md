@@ -1,8 +1,8 @@
 # Targeted follow-ups, empty-digest suggestions, and conversation polish
 
-Status: agreed
+Status: implemented (archived)
 Date: 2026-10-20
-Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../GLOSSARY.md). Decisions: [ADR-0015](../../adr/0015-targeted-followups-and-request-identity.md).
+Review: agreed 2026-10-20. Vocabulary: [GLOSSARY.md](../../../../GLOSSARY.md). Decisions: [ADR-0015](../../../adr/0015-targeted-followups-and-request-identity.md).
 
 ## Goal
 

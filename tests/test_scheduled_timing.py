@@ -1068,3 +1068,33 @@ def test_saved_timezone_wins_over_process_timezone_in_subprocess() -> None:
             timeout=60,
         )
         assert completed.stdout.strip() == expected, completed.stderr
+
+
+@pytest.mark.parametrize("status", ["pending", "failed"])
+def test_t2_fix5_timing_treats_delivery_closed_non_generated_row_as_blocked(
+    status: str,
+) -> None:
+    schedule = _schedule(timezone="UTC")
+    today, yesterday = date(2026, 3, 10), date(2026, 3, 9)
+    closed_at = datetime(2026, 3, 10, 8, 5, tzinfo=UTC)
+    now = datetime(2026, 3, 10, 9, 0, tzinfo=UTC)
+    runs = {
+        day: _run(
+            day,
+            status=status,
+            generation_attempts=0 if status == "pending" else 1,
+            delivery_closed_at=closed_at,
+        )
+        for day in (yesterday, today)
+    }
+
+    assert due_target(schedule, runs, now) is None
+    assert next_due(schedule, runs, now) == datetime(2026, 3, 11, 8, 0, tzinfo=UTC)
+    assert missed_dates(schedule, runs, now) == ()
+    edit = apply_schedule_edit(
+        schedule.model_copy(update={"enabled": False}),
+        _schedule(timezone="UTC", time_of_day=time(18, 0)),
+        runs,
+        now,
+    )
+    assert edit.active_from == datetime(2026, 3, 11, 18, 0, tzinfo=UTC)

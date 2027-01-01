@@ -2,7 +2,7 @@
 
 Date: 2026-08-16  
 Amended: 2026-08-28 (Hugging Face live model-card README on rank follow-up; ADR-0006)  
-Status: approved design
+Status: implemented (archived)
 
 ## Summary
 
@@ -187,7 +187,7 @@ No default automated test performs a live external request. Optional live smoke 
 ## Milestone 6.5: Hugging Face And Zhihu Rank Deep-Dive
 
 Date: 2026-08-27  
-Status: approved design
+Status: implemented (archived)
 
 Milestone 6 left Hugging Face and Zhihu on the generic rank reprint (`Digest item N` from `DigestEntry` fields). That is a poor fit: Hugging Face digest rows are **stubs** (comparison table at digest time, skip LLM summarize), so generic follow-up hides Hub stats and **Also** variants that already live on `NewsItem.source_evidence`. Zhihu still gets an LLM entry, but the practitioner job is the official-search result (snippet, lens, relevance), not the paraphrase.
 

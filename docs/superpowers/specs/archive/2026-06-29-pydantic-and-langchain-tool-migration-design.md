@@ -1,6 +1,7 @@
 # Milestone 4: Pydantic Schema + LangChain `@tool` Registry and Shared Interface Routing Design
 
 Date: 2026-06-29
+Status: implemented (archived)
 Revised: 2026-08-02 — add sub-project 4c shared interface BaseTool routing
 Revised: 2026-08-04 — name `InterfaceToolRouter` (`tools/interface_router.py`); lock intent precedence and structured-classifier fallback policy
 
@@ -185,7 +186,7 @@ The project enforces TDD in Agent mode. The implementation plan (produced separa
 
 ## Roadmap Impact
 
-The authoritative roadmap in `docs/superpowers/specs/2026-05-02-ai-news-research-agent-design.md` is amended:
+The authoritative roadmap in `docs/superpowers/specs/archive/2026-05-02-ai-news-research-agent-design.md` is amended:
 
 | New # | Title | Old # |
 | --- | --- | --- |
