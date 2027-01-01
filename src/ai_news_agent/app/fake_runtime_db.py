@@ -43,7 +43,7 @@ def materialize_fake_db(source: Path) -> Path:
     return runtime
 
 
-_FAKE_RUNTIME_BACKUP_VERSIONS = ("1", "2", "3", "4", "5")
+_FAKE_RUNTIME_BACKUP_VERSIONS = ("1", "2", "3", "4", "5", "6")
 
 
 def remove_fake_runtime_db(runtime: Path) -> None:

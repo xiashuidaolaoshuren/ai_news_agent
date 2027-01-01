@@ -459,9 +459,10 @@ def save_schedule(
     body: ScheduleIn, application: Application = Depends(get_application)
 ) -> dict[str, Any]:
     new = _schedule_from(body)
+    now = _now(application)
     with application.schedule_store.immediate_transaction() as tx:
-        saved, _result, changed, _planning = _plan_edit(tx, new, _now(application))
-        tx.save_schedule(saved)
+        saved, _result, changed, _planning = _plan_edit(tx, new, now)
+        tx.save_schedule(saved, at=now)
         for row in changed.values():
             tx.save_run(row)
         tx.commit()

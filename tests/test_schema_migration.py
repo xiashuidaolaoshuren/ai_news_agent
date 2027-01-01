@@ -230,8 +230,8 @@ def test_fresh_init_schema_is_v4_with_request_interpretation(tmp_path: Path) -> 
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "6"
-    assert _stored_schema_version(db_path) == "6"
+    assert SCHEMA_VERSION == "7"
+    assert _stored_schema_version(db_path) == "7"
     assert "interpretation_json" in _column_names(db_path, "session_requests")
     assert "research_records" in _table_names(db_path)
 
@@ -243,7 +243,7 @@ def test_v2_database_gains_interpretation_column_and_keeps_rows(tmp_path: Path) 
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert "interpretation_json" in _column_names(db_path, "session_requests")
     assert "research_records" in _table_names(db_path)
     _assert_v4_settings_tables(db_path)
@@ -260,7 +260,7 @@ def test_v2_database_gains_interpretation_column_and_keeps_rows(tmp_path: Path) 
         con.close()
 
     store.init_schema()
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
 
 
 def test_fresh_init_schema_is_v4_with_session_tables_and_no_backup(tmp_path: Path) -> None:
@@ -268,8 +268,8 @@ def test_fresh_init_schema_is_v4_with_session_tables_and_no_backup(tmp_path: Pat
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "6"
-    assert _stored_schema_version(db_path) == "6"
+    assert SCHEMA_VERSION == "7"
+    assert _stored_schema_version(db_path) == "7"
 
     names = _table_names(db_path)
     assert "research_records" in names
@@ -287,7 +287,7 @@ def test_v1_database_migrates_in_place_preserving_rows(tmp_path: Path) -> None:
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     names = _table_names(db_path)
     assert "research_records" in names
     assert "sessions" in names
@@ -308,7 +308,7 @@ def test_v1_database_migrates_in_place_preserving_rows(tmp_path: Path) -> None:
         con.close()
 
     store.init_schema()
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
 
 
 def test_v1_upgrade_creates_sibling_backup_once(tmp_path: Path) -> None:
@@ -322,7 +322,7 @@ def test_v1_upgrade_creates_sibling_backup_once(tmp_path: Path) -> None:
     assert backup.exists()
     assert _stored_schema_version(backup) == "1"
     assert "sessions" not in _table_names(backup)
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
 
     store.init_schema()
     assert backup.exists()
@@ -404,8 +404,8 @@ def test_fresh_init_schema_is_v6_with_schedule_storage(tmp_path: Path) -> None:
     store = DigestStore(db_path)
     store.init_schema()
 
-    assert SCHEMA_VERSION == "6"
-    assert _stored_schema_version(db_path) == "6"
+    assert SCHEMA_VERSION == "7"
+    assert _stored_schema_version(db_path) == "7"
     names = _table_names(db_path)
     for table in (
         "digest_schedule",
@@ -414,6 +414,8 @@ def test_fresh_init_schema_is_v6_with_schedule_storage(tmp_path: Path) -> None:
         "delivery_records",
         "scheduled_chats",
         "research_records",
+        "automation_state",
+        "check_executions",
     ):
         assert table in names
     assert "scheduled_date" in _column_names(db_path, "runs")
@@ -442,7 +444,7 @@ def test_fresh_init_schema_is_v6_with_schedule_storage(tmp_path: Path) -> None:
     finally:
         con.close()
 
-    for version in ("1", "2", "3", "4", "5", "6"):
+    for version in ("1", "2", "3", "4", "5", "6", "7"):
         assert not _backup_path_for(db_path, version).exists()
 
 
@@ -455,7 +457,7 @@ def test_v4_database_migrates_to_v6_with_v4_backup_and_data(tmp_path: Path) -> N
 
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert "scheduled_date" in _column_names(db_path, "runs")
     assert "digest_schedule" in _table_names(db_path)
     assert backup.exists()
@@ -493,7 +495,7 @@ def test_v5_database_migrates_to_v6_preserving_data_with_v5_backup(tmp_path: Pat
 
     store.init_schema()
 
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert "scheduled_date" in _column_names(db_path, "runs")
     assert "digest_schedule" in _table_names(db_path)
     assert backup.exists()
@@ -515,7 +517,7 @@ def test_v5_database_migrates_to_v6_preserving_data_with_v5_backup(tmp_path: Pat
 
     backup_bytes = backup.read_bytes()
     store.init_schema()
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert backup.read_bytes() == backup_bytes
 
 
@@ -613,7 +615,7 @@ def test_failed_v6_migration_can_be_retried(tmp_path: Path) -> None:
 
     DigestStore(db_path).init_schema()
 
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert "scheduled_date" in _column_names(db_path, "runs")
     assert "digest_schedule" in _table_names(db_path)
     ctx = DigestStore(db_path).get_followup_context_for_digest(digest_id)
@@ -702,7 +704,7 @@ def test_two_processes_upgrade_v5_database_at_once(tmp_path: Path) -> None:
         assert returncode == 0, stderr
         assert "migrated" in stdout
 
-    assert _stored_schema_version(db_path) == "6"
+    assert _stored_schema_version(db_path) == "7"
     assert "scheduled_date" in _column_names(db_path, "runs")
     assert "digest_schedule" in _table_names(db_path)
     assert backup.exists()
@@ -740,7 +742,7 @@ def test_fake_copy_upgrades_to_v6_and_cleanup_removes_backups(tmp_path: Path) ->
     assert runtime_db.read_bytes() != b""
     DigestStore(runtime_db).init_schema()
 
-    assert _stored_schema_version(runtime_db) == "6"
+    assert _stored_schema_version(runtime_db) == "7"
     backup = runtime_db.with_name(f"{runtime_db.name}.v5.bak")
     assert backup.exists()
     assert _stored_schema_version(backup) == "5"
@@ -754,9 +756,9 @@ def test_fake_copy_upgrades_to_v6_and_cleanup_removes_backups(tmp_path: Path) ->
 
     for suffix in ("-wal", "-shm"):
         Path(f"{runtime_db}{suffix}").write_bytes(b"sidecar")
-    for version in ("1", "2", "3", "4"):
+    for version in ("1", "2", "3", "4", "6"):
         runtime_db.with_name(f"{runtime_db.name}.v{version}.bak").write_bytes(b"old")
-    unrelated = runtime_db.with_name(f"{runtime_db.name}.v6.bak")
+    unrelated = runtime_db.with_name(f"{runtime_db.name}.v7.bak")
     unrelated.write_bytes(b"keep")
 
     remove_fake_runtime_db(runtime_db)
@@ -764,7 +766,280 @@ def test_fake_copy_upgrades_to_v6_and_cleanup_removes_backups(tmp_path: Path) ->
     assert not runtime_db.exists()
     for suffix in ("-wal", "-shm"):
         assert not Path(f"{runtime_db}{suffix}").exists()
-    for version in ("1", "2", "3", "4", "5"):
+    for version in ("1", "2", "3", "4", "5", "6"):
         assert not runtime_db.with_name(f"{runtime_db.name}.v{version}.bak").exists()
+    assert unrelated.exists()
+    unrelated.unlink()
+
+
+def test_fresh_schema_is_v7_with_automation_tables_and_delivery_closed_at(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "fresh-v7.db"
+    DigestStore(db_path).init_schema()
+
+    assert SCHEMA_VERSION == "7"
+    assert _stored_schema_version(db_path) == "7"
+    assert "delivery_closed_at" in _column_names(db_path, "scheduled_runs")
+    tables = _table_names(db_path)
+    assert "automation_state" in tables
+    assert "check_executions" in tables
+
+    con = sqlite3.connect(db_path)
+    try:
+        auto_cols = {row[1] for row in con.execute("PRAGMA table_info(automation_state)")}
+        assert auto_cols == {
+            "id",
+            "last_background_check_at",
+            "last_manual_check_at",
+            "background_outcome",
+            "background_reason",
+            "background_duration_ms",
+            "blocker",
+            "blocker_at",
+            "automation_id",
+            "config_changed_at",
+        }
+        assert con.execute("SELECT id FROM automation_state").fetchall() == [(1,)]
+        exec_cols = {row[1] for row in con.execute("PRAGMA table_info(check_executions)")}
+        assert exec_cols == {
+            "execution_id",
+            "requested_at",
+            "started_at",
+            "finished_at",
+            "status",
+            "outcome",
+            "reason",
+        }
+        # Constraints enforce single automation_state row, non-negative duration, valid execution status.
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute("INSERT INTO automation_state (id) VALUES (2)")
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(
+                "UPDATE automation_state SET background_duration_ms = -1 WHERE id = 1"
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(
+                "INSERT INTO check_executions (execution_id, requested_at, status) "
+                "VALUES ('bad', '2026-12-26T00:00:00+00:00', 'bogus')"
+            )
+    finally:
+        con.close()
+
+
+def _seed_v6_database(db_path: Path) -> tuple[int, int]:
+    """Build a genuine schema 6 database with a run, digest, schedule, and delivery."""
+    from ai_news_agent.repositories.session_store import SessionStore
+
+    run_id = _seed_version_database(db_path, "5")
+    con = sqlite3.connect(db_path)
+    try:
+        store = DigestStore(db_path)
+        store._apply_v6_ddl(con)
+        con.execute(
+            "UPDATE schema_meta SET value = '6' WHERE key = 'schema_version'"
+        )
+        con.execute(
+            """
+            UPDATE digest_schedule SET
+              enabled = 1, time_of_day = '09:00', timezone = 'Asia/Shanghai',
+              sources_json = '["github"]', topic = 'agents'
+            WHERE id = 1
+            """
+        )
+        con.commit()
+    finally:
+        con.close()
+    store = DigestStore(db_path)
+    digest_id = store.save_digest(run_id, _sample_digest())
+    sessions = SessionStore(db_path)
+    sessions.create_session("sess-v6", title="Kept v6 session")
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("PRAGMA foreign_keys = ON")
+        con.execute(
+            """
+            INSERT INTO scheduled_runs (
+              scheduled_date, status, generation_attempts, run_id,
+              scheduled_for, collected_at, failed_sources_json,
+              juya_omitted_count, reason
+            ) VALUES (
+              '2026-12-26', 'generated', 1, ?,
+              '2026-12-26T01:00:00+00:00', '2026-12-26T01:05:00+00:00', '[]',
+              0, NULL
+            )
+            """,
+            (run_id,),
+        )
+        con.execute(
+            """
+            INSERT INTO delivery_records (
+              kind, scheduled_date, channel, digest_id, destination_fingerprint,
+              status, attempt_count, created_at, updated_at, last_attempt_at,
+              next_attempt_at, provider_message_id, error_summary
+            ) VALUES (
+              'scheduled', '2026-12-26', 'email', ?, 'fp-email',
+              'retryable', 1, '2026-12-26T01:06:00+00:00',
+              '2026-12-26T01:06:00+00:00', '2026-12-26T01:06:00+00:00',
+              '2026-12-26T01:21:00+00:00', NULL, 'temporary_failure'
+            )
+            """,
+            (digest_id,),
+        )
+        con.commit()
+    finally:
+        con.close()
+    assert _stored_schema_version(db_path) == "6"
+    return run_id, digest_id
+
+
+class _BrokenV7MigrationStore(DigestStore):
+    migration_hook_ran = False
+
+    def _apply_v7_ddl(self, conn: sqlite3.Connection) -> None:
+        type(self).migration_hook_ran = True
+        super()._apply_v7_ddl(conn)
+        raise RuntimeError("v7 migration failed")
+
+
+def test_v6_database_migrates_to_v7_preserving_data_with_v6_backup(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "v6.db"
+    run_id, digest_id = _seed_v6_database(db_path)
+    backup = _backup_path_for(db_path, "6")
+
+    DigestStore(db_path).init_schema()
+
+    assert _stored_schema_version(db_path) == "7"
+    assert "delivery_closed_at" in _column_names(db_path, "scheduled_runs")
+    assert "automation_state" in _table_names(db_path)
+    assert "check_executions" in _table_names(db_path)
+    assert backup.exists()
+    assert _stored_schema_version(backup) == "6"
+    assert "delivery_closed_at" not in _column_names(backup, "scheduled_runs")
+    assert "automation_state" not in _table_names(backup)
+
+    con = sqlite3.connect(db_path)
+    try:
+        assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+        sr = con.execute(
+            "SELECT run_id, status, delivery_closed_at FROM scheduled_runs "
+            "WHERE scheduled_date = '2026-12-26'"
+        ).fetchone()
+        assert sr == (run_id, "generated", None)
+        dr = con.execute(
+            "SELECT digest_id, status, attempt_count, error_summary "
+            "FROM delivery_records WHERE scheduled_date = '2026-12-26'"
+        ).fetchone()
+        assert dr == (digest_id, "retryable", 1, "temporary_failure")
+        sched = con.execute(
+            "SELECT enabled, timezone, topic FROM digest_schedule WHERE id = 1"
+        ).fetchone()
+        assert sched == (1, "Asia/Shanghai", "agents")
+        assert con.execute("SELECT id FROM automation_state").fetchall() == [(1,)]
+    finally:
+        con.close()
+
+    # Reopening is idempotent and does not touch the v6 backup.
+    backup_bytes = backup.read_bytes()
+    DigestStore(db_path).init_schema()
+    assert _stored_schema_version(db_path) == "7"
+    assert backup.read_bytes() == backup_bytes
+
+
+def test_failed_v7_migration_rolls_back_and_retries_cleanly(tmp_path: Path) -> None:
+    import shutil
+
+    db_path = tmp_path / "v6-fail.db"
+    _seed_v6_database(db_path)
+    stale_source = tmp_path / "stale-v6.db"
+    _seed_version_database(stale_source, "5")
+    con = sqlite3.connect(stale_source)
+    try:
+        DigestStore(stale_source)._apply_v6_ddl(con)
+        con.execute("UPDATE schema_meta SET value = '6' WHERE key = 'schema_version'")
+        con.commit()
+    finally:
+        con.close()
+    backup = _backup_path_for(db_path, "6")
+    shutil.copyfile(stale_source, backup)
+
+    _BrokenV7MigrationStore.migration_hook_ran = False
+    with pytest.raises(RuntimeError, match="v7 migration failed"):
+        _BrokenV7MigrationStore(db_path).init_schema()
+
+    assert _BrokenV7MigrationStore.migration_hook_ran
+    assert _stored_schema_version(db_path) == "6"
+    assert "delivery_closed_at" not in _column_names(db_path, "scheduled_runs")
+    assert "automation_state" not in _table_names(db_path)
+    # Stale backup was refreshed from the real live v6 DB.
+    con = sqlite3.connect(backup)
+    try:
+        assert con.execute("SELECT COUNT(*) FROM scheduled_runs").fetchone()[0] == 1
+    finally:
+        con.close()
+
+    # Retry succeeds.
+    DigestStore(db_path).init_schema()
+    assert _stored_schema_version(db_path) == "7"
+    assert "delivery_closed_at" in _column_names(db_path, "scheduled_runs")
+    assert "automation_state" in _table_names(db_path)
+    assert "check_executions" in _table_names(db_path)
+
+
+def test_dry_run_and_cli_read_schema_6_without_upgrading_or_mutating(
+    tmp_path: Path,
+) -> None:
+    import io
+
+    from ai_news_agent.cli import main
+    from ai_news_agent.scheduling.preview import dry_run
+
+    db_path = tmp_path / "ro-v6.db"
+    _seed_v6_database(db_path)
+    before_bytes = db_path.read_bytes()
+    before_files = sorted(p.name for p in tmp_path.iterdir())
+
+    result = dry_run(db_path, now=datetime(2026, 12, 26, 2, 0, tzinfo=UTC))
+    assert result.due is False
+    assert result.reason == "not_due"
+
+    buf = io.StringIO()
+    exit_code = main(
+        ["scheduled-run", "--db-path", str(db_path), "--dry-run"],
+        stdout=buf,
+    )
+    assert exit_code == 0, buf.getvalue()
+
+    assert _stored_schema_version(db_path) == "6"
+    assert db_path.read_bytes() == before_bytes
+    assert sorted(p.name for p in tmp_path.iterdir()) == before_files
+
+
+def test_fake_runtime_db_cleanup_removes_v6_backup_and_keeps_v7_sentinel(
+    tmp_path: Path,
+) -> None:
+    from ai_news_agent.app.fake_runtime_db import (
+        materialize_fake_db,
+        remove_fake_runtime_db,
+    )
+
+    source = tmp_path / "proto-v6.sqlite"
+    _seed_v6_database(source)
+    runtime_db = materialize_fake_db(source)
+    assert _stored_schema_version(runtime_db) == "6"
+    DigestStore(runtime_db).init_schema()
+    assert _stored_schema_version(runtime_db) == "7"
+    v6_backup = _backup_path_for(runtime_db, "6")
+    assert v6_backup.exists()
+    unrelated = _backup_path_for(runtime_db, "7")
+    unrelated.write_bytes(b"keep")
+
+    remove_fake_runtime_db(runtime_db)
+
+    assert not runtime_db.exists()
+    assert not v6_backup.exists()
     assert unrelated.exists()
     unrelated.unlink()

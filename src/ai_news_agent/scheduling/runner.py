@@ -636,7 +636,12 @@ def _inspect_delivery_work(
     try:
         run_store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
         run = run_store.get_run(day)
-        if run is not None and run.status == "generated" and run.run_id is not None:
+        if (
+            run is not None
+            and run.status == "generated"
+            and run.run_id is not None
+            and run.delivery_closed_at is None
+        ):
             usable_store = _bounded_store(db_path, deadline, monotonic_fn=monotonic_fn)
             has_usable = usable_store.find_usable_run_id(day) == run.run_id
         else:
@@ -1001,6 +1006,43 @@ def _failure_reason(
     return "generation_failed"
 
 
+def _restore_unstarted_attempt(
+    db_path: Path,
+    day: date,
+    existing: ScheduledRun | None,
+) -> None:
+    """Undo a generating row when disabled/closed before worker admission."""
+    store = ScheduleStore(db_path)
+    with store.immediate_transaction() as tx:
+        current = tx.get_run(day)
+        if current is None or current.status != "generating":
+            tx.commit()
+            return
+        if existing is not None:
+            tx.save_run(existing)
+        elif current.generation_attempts == 1:
+            assert tx._bound_conn is not None
+            if current.delivery_closed_at is None:
+                tx._bound_conn.execute(
+                    "DELETE FROM scheduled_runs WHERE scheduled_date = ? "
+                    "AND status = 'generating' AND generation_attempts = 1 "
+                    "AND delivery_closed_at IS NULL",
+                    (day.isoformat(),),
+                )
+            else:
+                tx.save_run(
+                    current.model_copy(
+                        update={
+                            "status": "pending",
+                            "generation_attempts": 0,
+                            "run_id": None,
+                            "reason": "schedule_disabled",
+                        }
+                    )
+                )
+        tx.commit()
+
+
 def _revert_unstarted_attempt(
     db_path: Path,
     day: date,
@@ -1348,6 +1390,18 @@ def _reconcile_generating_rows(
     runs = store.list_runs()
     recovered: dict[date, ScheduledRun] = {}
     for run_day, run in list(runs.items()):
+        if (
+            run.status == "generated"
+            and run.delivery_closed_at is not None
+            and run.collected_at is None
+            and run.run_id is not None
+        ):
+            updated = _save_generated_from_marker(
+                db_path, run_day, run, run.run_id
+            )
+            runs[run_day] = updated
+            recovered[run_day] = updated
+            continue
         if run.status not in ("generating", "failed", "pending"):
             continue
         marker = store.find_usable_run_id(run_day)
@@ -1518,36 +1572,67 @@ def _run_generation_check(
         )
         return CheckOutcome("failed", reason=llm_reason, scheduled_date=day)
 
-    # Re-sample after the credential preflight so a slow lookup that crosses
-    # midnight cannot write a generating row for the previous local date.
+    # Re-sample after the credential preflight and re-check eligibility under
+    # a short BEGIN IMMEDIATE transaction so a concurrent disable, re-enable,
+    # closure, or midnight crossing cannot start generation for a stale target.
     start_now = _require_aware(now_fn() if now_fn is not None else now)
-    if not can_start(schedule, day, start_now):
-        missed_runs = dict(runs)
-        if day not in missed_runs:
-            missed_runs[day] = ScheduledRun(
-                scheduled_date=day,
-                status="pending",
-                generation_attempts=0,
-                scheduled_for=target.scheduled_for,
-            )
-        _mark_missed_dates(db, schedule, missed_runs, start_now)
-        return CheckOutcome("not_due", reason="not_due")
     now_utc = start_now
-
-    attempts = (existing.generation_attempts if existing is not None else 0) + 1
-    ScheduleStore(db).save_run(
-        ScheduledRun(
-            scheduled_date=day,
-            status="generating",
-            generation_attempts=attempts,
-            run_id=None,
-            scheduled_for=target.scheduled_for,
-            collected_at=start_now,
-            failed_sources=(),
-            juya_omitted_count=0,
-            reason=None,
-        )
+    abort_outcome: CheckOutcome | None = None
+    tx_store = (
+        ScheduleStore(db)
+        if time.monotonic() >= worker_deadline
+        else _bounded_store(db, deadline)
     )
+    with tx_store.immediate_transaction() as tx:
+        tx_schedule = tx.get_schedule()
+        if tx_schedule is None:
+            abort_outcome = CheckOutcome("not_due", reason="no_schedule")
+        elif not tx_schedule.enabled:
+            abort_outcome = CheckOutcome("not_due", reason="disabled")
+        elif not can_start(tx_schedule, day, start_now):
+            missed_runs = dict(tx.list_runs())
+            if day not in missed_runs:
+                missed_runs[day] = ScheduledRun(
+                    scheduled_date=day,
+                    status="pending",
+                    generation_attempts=0,
+                    scheduled_for=target.scheduled_for,
+                )
+            for missed_row in missed_run_rows(tx_schedule, missed_runs, start_now).values():
+                tx.save_run(missed_row)
+            tx.commit()
+            abort_outcome = CheckOutcome("not_due", reason="not_due")
+        else:
+            tx_runs = tx.list_runs()
+            tx_existing = tx_runs.get(day)
+            tx_target = due_target(tx_schedule, tx_runs, start_now)
+            if (
+                (tx_existing is not None and tx_existing.delivery_closed_at is not None)
+                or tx_target is None
+                or tx_target.scheduled_date != day
+            ):
+                abort_outcome = CheckOutcome("not_due", reason="not_due")
+            else:
+                existing = tx_existing
+                attempts = (
+                    tx_existing.generation_attempts if tx_existing is not None else 0
+                ) + 1
+                tx.save_run(
+                    ScheduledRun(
+                        scheduled_date=day,
+                        status="generating",
+                        generation_attempts=attempts,
+                        run_id=None,
+                        scheduled_for=tx_target.scheduled_for,
+                        collected_at=start_now,
+                        failed_sources=(),
+                        juya_omitted_count=0,
+                        reason=None,
+                    )
+                )
+                tx.commit()
+    if abort_outcome is not None:
+        return abort_outcome
 
     if time.monotonic() >= worker_deadline:
         return _classify_or_recover(
@@ -1599,7 +1684,31 @@ def _run_generation_check(
                 deadline=deadline,
             )
         admit_now = _require_aware(now_fn() if now_fn is not None else now)
-        if not can_start(schedule, day, admit_now):
+        admit_store = _bounded_store(db, deadline)
+        admit_schedule = admit_store.get_schedule()
+        admit_run = admit_store.get_run(day)
+        if (
+            admit_schedule is None
+            or not admit_schedule.enabled
+            or (admit_run is not None and admit_run.delivery_closed_at is not None)
+        ):
+            try:
+                admit_send.close()
+            except Exception:
+                pass
+            _stop_worker(proc, deadline=stop_deadline)
+            try:
+                result_recv.close()
+            except Exception:
+                pass
+            _restore_unstarted_attempt(db, day, existing)
+            return CheckOutcome(
+                "not_due",
+                reason="disabled"
+                if admit_schedule is None or not admit_schedule.enabled
+                else "not_due",
+            )
+        if not can_start(admit_schedule, day, admit_now):
             try:
                 admit_send.close()
             except Exception:

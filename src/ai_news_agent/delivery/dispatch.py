@@ -154,6 +154,7 @@ def _cancelled_outcome(
     record: DeliveryRecord | None,
     *,
     attempt_count: int = 0,
+    reason: str = "destination_changed",
 ) -> DispatchOutcome:
     return DispatchOutcome(
         channel=channel,
@@ -164,8 +165,8 @@ def _cancelled_outcome(
         attempt_count=(
             record.attempt_count if record is not None else attempt_count
         ),
-        reason="destination_changed",
-        detail="destination_changed",
+        reason=reason,
+        detail=reason,
     )
 
 
@@ -201,6 +202,8 @@ def _cancel_claim(
     claimed_attempt: int,
     previous: DeliveryRecord | None,
     at: datetime,
+    *,
+    reason: str = "destination_changed",
 ) -> DeliveryRecord | None:
     """Turn an unsubmitted claim into a terminal cancelled slot."""
     with store.immediate_transaction() as tx:
@@ -218,7 +221,7 @@ def _cancel_claim(
             "status": "cancelled",
             "provider_message_id": None,
             "next_attempt_at": None,
-            "error_summary": "destination_changed",
+            "error_summary": reason,
             "updated_at": at,
         }
         if previous is None:
@@ -563,6 +566,12 @@ def dispatch_scheduled(
         )
         return outcomes
     digest_id, digest, run = loaded
+    if run.delivery_closed_at is not None:
+        outcomes.extend(
+            _skip(name, "schedule_disabled", day=scheduled_date)
+            for name in CHANNEL_ORDER
+        )
+        return outcomes
 
     for name in CHANNEL_ORDER:
         if _deadline_passed(deadline, monotonic_fn):
@@ -797,6 +806,36 @@ def dispatch_scheduled(
                 abort_outcome = _skip(name, "not_startable", day=scheduled_date)
             if abort_outcome is None and _deadline_passed(deadline, monotonic_fn):
                 abort_outcome = _skip(name, "deadline", day=scheduled_date)
+            if abort_outcome is None:
+                tx_run = tx.get_run(scheduled_date)
+                if tx_run is not None and tx_run.delivery_closed_at is not None:
+                    slot = tx.get_scheduled_delivery(scheduled_date, name)
+                    if (
+                        slot is not None
+                        and slot.id is not None
+                        and slot.status in ("pending", "retryable")
+                    ):
+                        cancelled = slot.model_copy(
+                            update={
+                                "status": "cancelled",
+                                "provider_message_id": None,
+                                "next_attempt_at": None,
+                                "error_summary": "schedule_disabled",
+                                "updated_at": now_claim,
+                            }
+                        )
+                        tx.update_delivery(cancelled)
+                        tx.commit()
+                        abort_outcome = _cancelled_outcome(
+                            name,
+                            scheduled_date,
+                            cancelled,
+                            reason="schedule_disabled",
+                        )
+                    else:
+                        abort_outcome = _skip(
+                            name, "schedule_disabled", day=scheduled_date
+                        )
             tx_config = None
             if abort_outcome is None:
                 try:
@@ -1122,7 +1161,31 @@ def dispatch_scheduled(
             _undo_claim(store, claimed_id, claimed_attempt, previous)
             outcomes.append(_invalid_config_outcome(name, day=scheduled_date))
             continue
+        boundary_run = store.get_run(scheduled_date)
         now_boundary = _require_aware(now_fn(), "now_fn()")
+        if boundary_run is not None and boundary_run.delivery_closed_at is not None:
+            if previous is not None:
+                cancelled_record = _cancel_claim(
+                    store,
+                    claimed_id,
+                    claimed_attempt,
+                    previous,
+                    now_boundary,
+                    reason="schedule_disabled",
+                )
+                outcomes.append(
+                    _cancelled_outcome(
+                        name,
+                        scheduled_date,
+                        cancelled_record,
+                        attempt_count=previous.attempt_count,
+                        reason="schedule_disabled",
+                    )
+                )
+            else:
+                _undo_claim(store, claimed_id, claimed_attempt, None)
+                outcomes.append(_skip(name, "schedule_disabled", day=scheduled_date))
+            continue
         if post_config is not None and post_config.destination_fingerprint is not None:
             try:
                 post_identity = destination_identity(post_config.destination_fingerprint)
@@ -1273,7 +1336,13 @@ def dispatch_scheduled(
                     else "retry_window_closed"
                 )
             elif result.kind == "retryable" and final_status == "cancelled":
-                reason = "destination_changed"
+                reason = (
+                    record.error_summary
+                    if record is not None
+                    and record.error_summary
+                    in ("schedule_disabled", "destination_changed")
+                    else "destination_changed"
+                )
             outcomes.append(
                 DispatchOutcome(
                     channel=name,
@@ -1349,6 +1418,24 @@ def _undo_claim(
             return
         if previous is None:
             tx.delete_delivery(record_id)
+        elif (
+            current.kind == "scheduled"
+            and current.scheduled_date is not None
+            and (run := tx.get_run(current.scheduled_date)) is not None
+            and run.delivery_closed_at is not None
+            and previous.status in ("pending", "retryable")
+        ):
+            tx.update_delivery(
+                previous.model_copy(
+                    update={
+                        "status": "cancelled",
+                        "provider_message_id": None,
+                        "next_attempt_at": None,
+                        "error_summary": "schedule_disabled",
+                        "updated_at": current.updated_at,
+                    }
+                )
+            )
         else:
             tx.update_delivery(previous)
         tx.commit()
@@ -1419,6 +1506,12 @@ def _finalize_scheduled(
                     != current.destination_fingerprint
                 )
             )
+            run_now = (
+                tx.get_run(current.scheduled_date)
+                if current.scheduled_date is not None
+                else None
+            )
+            date_closed = run_now is not None and run_now.delivery_closed_at is not None
             next_at: datetime | None = None
             status = "failed"
             summary = error_text
@@ -1428,6 +1521,9 @@ def _finalize_scheduled(
             elif destination_changed:
                 status = "cancelled"
                 summary = "destination_changed"
+            elif date_closed:
+                status = "cancelled"
+                summary = "schedule_disabled"
             elif attempt < 3:
                 floor = (
                     timedelta(minutes=15)

@@ -24,6 +24,14 @@ DeliveryStatus = Literal[
     "skipped",
 ]
 TlsMode = Literal["implicit", "starttls"]
+CheckExecutionStatus = Literal[
+    "pending",
+    "running",
+    "completed",
+    "already_running",
+    "failed",
+    "interrupted",
+]
 
 
 class _Record(BaseModel):
@@ -177,9 +185,11 @@ class ScheduledRun(_Record):
     failed_sources: tuple[SourceKind, ...] = ()
     juya_omitted_count: int = Field(default=0, ge=0)
     reason: str | None = None
+    delivery_closed_at: datetime | None = None
 
     @classmethod
     def from_row(cls, row: Any) -> "ScheduledRun":
+        keys = row.keys()
         return cls(
             scheduled_date=row["scheduled_date"],
             status=row["status"],
@@ -192,6 +202,9 @@ class ScheduledRun(_Record):
             ),
             juya_omitted_count=row["juya_omitted_count"],
             reason=row["reason"],
+            delivery_closed_at=(
+                row["delivery_closed_at"] if "delivery_closed_at" in keys else None
+            ),
         )
 
 
@@ -247,10 +260,61 @@ class DeliveryRecord(_Record):
         )
 
 
+class AutomationState(_Record):
+    last_background_check_at: datetime | None = None
+    last_manual_check_at: datetime | None = None
+    background_outcome: str | None = None
+    background_reason: str | None = None
+    background_duration_ms: int | None = Field(default=None, ge=0)
+    blocker: str | None = None
+    blocker_at: datetime | None = None
+    automation_id: str | None = None
+    config_changed_at: datetime | None = None
+
+    @classmethod
+    def from_row(cls, row: Any) -> "AutomationState":
+        return cls(
+            last_background_check_at=row["last_background_check_at"],
+            last_manual_check_at=row["last_manual_check_at"],
+            background_outcome=row["background_outcome"],
+            background_reason=row["background_reason"],
+            background_duration_ms=row["background_duration_ms"],
+            blocker=row["blocker"],
+            blocker_at=row["blocker_at"],
+            automation_id=row["automation_id"],
+            config_changed_at=row["config_changed_at"],
+        )
+
+
+class CheckExecution(_Record):
+    execution_id: str
+    requested_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    status: CheckExecutionStatus
+    outcome: str | None = None
+    reason: str | None = None
+
+    @classmethod
+    def from_row(cls, row: Any) -> "CheckExecution":
+        return cls(
+            execution_id=row["execution_id"],
+            requested_at=row["requested_at"],
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+            status=row["status"],
+            outcome=row["outcome"],
+            reason=row["reason"],
+        )
+
+
 __all__ = [
+    "AutomationState",
     "ChannelConfig",
     "ChannelName",
     "ChannelSettings",
+    "CheckExecution",
+    "CheckExecutionStatus",
     "DeliveryKind",
     "DeliveryRecord",
     "DeliveryStatus",
