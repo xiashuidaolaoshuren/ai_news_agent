@@ -92,7 +92,7 @@ Follow the slices and **Blocked by**, not task numbers: T8 (coverage notices) si
 
 #### T2 — Schema 7 and cancel on disable
 
-- [ ] **Do:** Upgrade to schema 7, and make turning the schedule off cancel today's unfinished delivery for good.
+- [x] **Do:** Upgrade to schema 7, and make turning the schedule off cancel today's unfinished delivery for good.
 - **Category:** backend — migration + dispatch safety
 - **Produces:** `scheduled_runs.delivery_closed_at`; an `automation_state` row (background and manual check times, background outcome, redacted reason and duration, blocker and its time, automation identity, config change time); a `check_executions` table.
 - **Acceptance:** First, a failing test for each case: disable with a `retryable` slot then re-enable the same day; disable after generation but before any submission then re-enable. Neither sends. Disabling marks retryable slots `cancelled` with a reason and closes the date for every channel, including channels with no slot. `accepted` and `unknown` slots are unchanged. A submission already in flight is recorded normally. A schema 6 database upgrades with data intact and a schema 6 backup. Dry run still reads schema 6 without upgrading.
